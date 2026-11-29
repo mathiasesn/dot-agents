@@ -1,0 +1,33 @@
+Tier 3 live evaluation: create-verification-skill
+  environment: docker
+  agents/models: codex
+  plan: attempts=3, with-skill=yes, baseline=yes, timeout=2x
+[00:00:00] configuration: running
+[00:00:00] configuration: ready - evaluation config validated
+[00:00:00] model-resolution: running
+[00:00:00] model-resolution: complete - agent models resolved
+  plan update: agents/models=codex=gpt-6.1-sol, provider=openai, attempts=3, with-skill=yes, baseline=yes, concurrency=4, max-agents=1, timeout=2x
+[00:00:00] environment-preflight: running - docker
+[00:00:00] environment-preflight: complete - docker
+[00:00:00] credential-validation: running
+[00:00:00] credential-validation: complete - credentials and selected models verified
+[00:00:01] with-skill-tasks: running
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+WARNING  Skipping unreadable SKILL.md repo link: ../../.agents/skills/verify-   
+[00:00:01] with-skill-tasks: ready - task inputs staged
+[00:00:01] baseline-tasks: running
+[00:00:01] baseline-tasks: ready - baseline inputs staged
+[00:00:01] configuration: complete - Planned: 60 attempts (10 cases × 3 attempts × 2 agent arms total)
+  plan update: agents/models=codex=gpt-6.1-sol, provider=openai, tasks=10, cases=10, attempts=3, with-skill=yes, baseline=yes, concurrency=4, max-agents=1, timeout=2x, matrix-trials=60, preflight-trials=0, containers=60, max-scaled-top-level-agent-timeout=600s
+[00:00:01] docker-images: delegated - image preparation delegated to Harbor during task execution
+[00:00:01] agent-runtime-preflight: skipped - disabled by default; enable with --agent-runtime-preflight or harbor.agent_runtime_preflight
+[00:00:01] agent:codex: running - with-skill + baseline
+[00:01:01] still running: agent:codex

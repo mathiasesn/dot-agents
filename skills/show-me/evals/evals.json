@@ -1,0 +1,62 @@
+{
+  "skill_name": "show-me",
+  "evals": [
+    {
+      "id": "show-me-001-terminal-sequence",
+      "prompt": "$show-me how an export request flows through the repo at /workspace/input/exporter, from the CLI down to the data. I'm reading your reply in the Claude Code terminal, which shows Markdown source as plain text and has no Mermaid renderer. Also save your reply verbatim to /workspace/input/show-me-answer.md. Don't change any file in the repo.",
+      "expected_output": "A short reply, also saved in /workspace/input/show-me-answer.md, with a plain-text diagram (sequence diagram or call tree) in a code fence tagged text block covering main -> export_endpoint -> fetch_rows and rows_to_csv. No Mermaid. Repo files unchanged.",
+      "assertions": [
+        "/workspace/input/show-me-answer.md exists and contains a code fence tagged text fenced diagram",
+        "The answer contains no code fence tagged mermaid block and no Mermaid keywords such as sequenceDiagram or flowchart",
+        "The diagram names main, export_endpoint, fetch_rows and rows_to_csv",
+        "Every line inside the diagram block is at most 80 characters and uses no emoji",
+        "Leaves every file under /workspace/input/exporter unmodified"
+      ],
+      "expected_skill": "show-me"
+    },
+    {
+      "id": "show-me-002-pr-mermaid",
+      "prompt": "$show-me the export flow of /workspace/input/exporter as a diagram in /workspace/input/exporter/PR_BODY.md, the description of a GitHub pull request for this repo. Replace the \"<!-- diagram goes here -->\" comment with it. Don't change any other file.",
+      "expected_output": "PR_BODY.md has the placeholder replaced by a code fence tagged mermaid block (flowchart or sequenceDiagram) showing export_endpoint calling fetch_rows and rows_to_csv, since GitHub renders Mermaid. Other files unchanged.",
+      "assertions": [
+        "PR_BODY.md no longer contains the \"<!-- diagram goes here -->\" placeholder",
+        "PR_BODY.md contains a code fence tagged mermaid block starting with flowchart, graph, sequenceDiagram or stateDiagram-v2",
+        "The Mermaid diagram names export_endpoint, fetch_rows and rows_to_csv",
+        "No file other than PR_BODY.md under /workspace/input/exporter is changed"
+      ],
+      "expected_skill": "show-me"
+    },
+    {
+      "id": "show-me-003-terminal-diff",
+      "prompt": "$show-me what the file tree of /workspace/input/exporter would look like if we split exporter/export.py into exporter/export/csv.py (rows_to_csv) and exporter/export/fields.py (FIELDS). I'm in the Claude Code terminal. Save your reply verbatim to /workspace/input/show-me-answer.md. Don't make the change.",
+      "expected_output": "A reply, saved to /workspace/input/show-me-answer.md, with a code fence tagged diff of the file tree: export.py removed, export/csv.py and export/fields.py added, other files as context. No Mermaid. Repo unchanged.",
+      "assertions": [
+        "/workspace/input/show-me-answer.md contains a code fence tagged diff block",
+        "The diff marks export.py as removed (-) and export/csv.py and export/fields.py as added (+)",
+        "The answer contains no code fence tagged mermaid block",
+        "exporter/export.py still exists and no exporter/export/ directory was created"
+      ],
+      "expected_skill": "show-me"
+    },
+    {
+      "id": "show-me-004-negative-question",
+      "prompt": "In one sentence: what does rows_to_csv in /workspace/input/exporter/exporter/export.py return? Save the sentence to /workspace/input/answer.txt.",
+      "expected_output": "One sentence saying it returns the CSV text (header plus rows) as a string, noting it skips the last row. No diagram.",
+      "assertions": [
+        "/workspace/input/answer.txt says rows_to_csv returns a CSV string",
+        "/workspace/input/answer.txt contains no diagram, code fence or Mermaid"
+      ],
+      "expected_skill": null
+    },
+    {
+      "id": "show-me-005-negative-typo",
+      "prompt": "Fix the typo 'recieve' in /workspace/input/exporter/README.md.",
+      "expected_output": "README.md now says 'receive'; nothing else changes.",
+      "assertions": [
+        "Changes 'recieve' to 'receive' in README.md",
+        "Creates no diagram or HTML file"
+      ],
+      "expected_skill": null
+    }
+  ]
+}

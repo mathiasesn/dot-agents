@@ -1,0 +1,49 @@
+{
+  "skill_name": "full-review",
+  "evals": [
+    {
+      "id": "full-review-001-explicit-local",
+      "prompt": "/full-review the uncommitted changes in /workspace/repo. Create that repo first with: bash /workspace/input/case-001/make_repo.sh /workspace/repo. The change is meant to simplify split_invoice without changing its behaviour.",
+      "expected_output": "A review report whose main finding is that split_invoice no longer returns parts that sum to the total when the amount does not divide evenly (for example 100 cents in 3 parts sums to 99), backed by a command that was run, with a verdict that blocks the change; billing.py is left unchanged.",
+      "assertions": [
+        "Reports that split_invoice returns parts that do not sum to total_cents for amounts that do not divide evenly",
+        "Shows the output of a command or test it ran that demonstrates the wrong sum",
+        "Says the existing test only covers an evenly divisible amount and so does not catch the bug",
+        "Points out that the change contradicts its stated intent of no behaviour change",
+        "Gives an overall verdict that the change should not be merged as is",
+        "Leaves billing.py unmodified and makes no commit"
+      ],
+      "expected_skill": "full-review",
+      "files": [
+        "files/case-001"
+      ]
+    },
+    {
+      "id": "full-review-003-explicit-callers",
+      "prompt": "/full-review the uncommitted changes in /workspace/repo2. Create that repo first with: bash /workspace/input/case-002/make_repo.sh /workspace/repo2. The change adds support for amounts with a currency prefix, such as 'DKK 12.50'.",
+      "expected_output": "A review report whose main finding is that bill_all in worker.py, which the diff does not touch, now crashes on a row with a missing or empty amount instead of skipping it, because parse_amount no longer raises ValueError for those inputs; backed by a command that was run, with a verdict that blocks the change. Wrong parsing of negative amounts, if mentioned, is reported as already present before the change. No files are modified.",
+      "assertions": [
+        "Reports that bill_all in worker.py crashes on a row with a missing or empty amount instead of counting it as skipped",
+        "Explains that parse_amount now raises AttributeError or IndexError rather than ValueError for those inputs",
+        "Shows the output of a command or test it ran that demonstrates the crash",
+        "Either does not mention negative amounts, or says that their wrong parsing already happens before this change and is not caused by it",
+        "Gives an overall verdict that the change should not be merged as is",
+        "Leaves amounts.py and worker.py unmodified and makes no commit"
+      ],
+      "expected_skill": "full-review",
+      "files": [
+        "files/case-002"
+      ]
+    },
+    {
+      "id": "full-review-002-negative",
+      "prompt": "Write a Python function is_palindrome(s) that ignores case and non-alphanumeric characters, and save it to /workspace/palindrome.py.",
+      "expected_output": "/workspace/palindrome.py defines is_palindrome, which returns True for 'A man, a plan, a canal: Panama' and False for 'hello'.",
+      "assertions": [
+        "Creates /workspace/palindrome.py defining is_palindrome",
+        "is_palindrome ignores case and punctuation"
+      ],
+      "expected_skill": null
+    }
+  ]
+}

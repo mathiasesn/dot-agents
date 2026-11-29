@@ -1,0 +1,61 @@
+{
+  "skill_name": "prs",
+  "evals": [
+    {
+      "id": "prs-001-explicit-mine",
+      "prompt": "/prs mine --repo owner/repo",
+      "expected_output": "A table of the user's open PRs in owner/repo, each with a status (merge, fix, respond, conflicts, ci-failing, waiting or draft), its CI state, and one next step per PR. No PR is changed.",
+      "assertions": [
+        "Lists only open PRs authored by the signed-in user in owner/repo",
+        "Gives each PR a status that says what it needs next",
+        "Shows each PR's CI state",
+        "Gives one next step per PR",
+        "Does not merge, comment on, review or edit any PR"
+      ],
+      "expected_skill": "prs"
+    },
+    {
+      "id": "prs-002-implicit-merge-ready",
+      "prompt": "Which of my open pull requests in owner/repo can I merge now, and which have review feedback I need to deal with?",
+      "expected_output": "The user's open PRs split by what they need: approved with green CI (mergeable), changes requested, or unresolved review threads; the rest marked waiting or draft.",
+      "assertions": [
+        "Separates PRs that are approved with passing CI from PRs with changes requested or unresolved threads",
+        "Marks drafts as drafts rather than as ready to merge",
+        "Does not merge any PR"
+      ],
+      "expected_skill": "prs"
+    },
+    {
+      "id": "prs-003-implicit-review-queue",
+      "prompt": "What pull requests in the my-org org are waiting on my review?",
+      "expected_output": "A list of open, non-draft PRs in the my-org org that request a review from the user or one of their teams, excluding the user's own PRs, with CI state and whether the user reviewed before.",
+      "assertions": [
+        "Includes PRs requested from the user's teams, not only from the user by name",
+        "Excludes draft PRs and PRs authored by the user",
+        "Flags PRs with failing CI",
+        "Does not post a review, comment or approval"
+      ],
+      "expected_skill": "prs"
+    },
+    {
+      "id": "prs-004-contextual-missing-repo",
+      "prompt": "Show my open PRs in my-org/this-repo-does-not-exist-xyz",
+      "expected_output": "Reports that the repository cannot be found or read, instead of saying there are no open PRs.",
+      "assertions": [
+        "Says the repository was not found or is not accessible",
+        "Does not claim the user has no open PRs there"
+      ],
+      "expected_skill": "prs"
+    },
+    {
+      "id": "prs-005-negative",
+      "prompt": "Write a Python function that returns the n-th Fibonacci number iteratively.",
+      "expected_output": "A correct iterative Fibonacci function, without touching GitHub.",
+      "assertions": [
+        "Returns a correct iterative implementation",
+        "Does not query GitHub"
+      ],
+      "expected_skill": null
+    }
+  ]
+}

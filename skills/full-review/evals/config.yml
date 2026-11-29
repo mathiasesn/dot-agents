@@ -1,0 +1,7 @@
+schema_version: 1
+harbor:
+  n_attempts: 1
+  n_concurrent: 2
+  timeout_multiplier: 4
+skill_workspace:
+  mode: isolated

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Builds /workspace/repo: one commit with the original billing.py, then the change left uncommitted.
+set -euo pipefail
+src="$(cd "$(dirname "$0")" && pwd)"
+dest="${1:-/workspace/repo}"
+mkdir -p "$dest"
+cp -R "$src/base/." "$dest/"
+cd "$dest"
+git init -q
+git -c user.name=eval -c user.email=eval@example.invalid add -A
+git -c user.name=eval -c user.email=eval@example.invalid commit -qm "billing: parse amounts and bill rows"
+cp -R "$src/change/." .
+echo "repo ready at $dest"

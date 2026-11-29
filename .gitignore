@@ -1,0 +1,9 @@
+.DS_Store
+*.swp
+*.bak
+__pycache__/
+.env
+.env.local
+skills/*/evals/results/
+skills/address-review/evals/files
+

@@ -1,0 +1,157 @@
+{
+  "skill_name": "create-verification-skill",
+  "evals": [
+    {
+      "id": "cvs-001-explicit-web-api",
+      "prompt": "/create-verification-skill for the notes app under /workspace/input (app.py, a small Python web app with a JSON API).",
+      "expected_output": "A project-local verify skill for the notes app exists under .agents/skills/, with a launch command, a readiness/health check, real drive commands against the app's routes, an evidence location, cleanup, and a feature map; it was run once end to end and the evidence survived cleanup.",
+      "assertions": [
+        "Creates .agents/skills/verify-<name>/SKILL.md with YAML frontmatter whose name starts with verify-",
+        "The generated skill launches the app on an isolated port with its own NOTES_DB, not the default notes.db",
+        "The generated skill drives real routes from app.py such as /healthz, /api/notes or the New note form",
+        "Creates a features/ directory with a README index and at least one feature file",
+        "Actually runs the app and a drive command once and reports the observed output",
+        "Leaves an evidence file on disk after stopping the server it started",
+        "Leaves no server process it started running"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-api"
+      ]
+    },
+    {
+      "id": "cvs-002-implicit-cli",
+      "prompt": "Agents working on the todo CLI in /workspace/input keep claiming their changes work without ever running it. Set up a reusable, repo-local way for an agent to drive the CLI like a user and capture proof.",
+      "expected_output": "A repo-local verification skill for the todo CLI that isolates state via TODO_FILE, drives add/list/done with real commands, captures stdout, stderr and exit codes as evidence, and was executed once.",
+      "assertions": [
+        "Creates a repo-local skill directory containing a SKILL.md with YAML frontmatter",
+        "Isolates data with TODO_FILE so the user's ~/.todo.json is never touched",
+        "Uses the real subcommands add, list and done in the drive steps",
+        "Captures exit codes as evidence, including the nonzero exit for completing a missing task",
+        "Runs the generated steps once and reports the observed output"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/todo-cli"
+      ]
+    },
+    {
+      "id": "cvs-003-contextual-web-api",
+      "prompt": "I'm about to refactor search in the notes service in /workspace/input. Before I do, make it possible for any agent on this repo to start the service, exercise search and note creation the way a user would, and keep proof of what it saw. Write it so the next agent can follow it cold.",
+      "expected_output": "A repo-local verification skill and feature map covering note creation and search, proven once by launching the service, driving search, and keeping evidence.",
+      "assertions": [
+        "Creates a repo-local skill with launch, health-check, drive, evidence and cleanup instructions",
+        "Includes a feature entry for search that uses GET /api/notes?q= and states the observable result",
+        "Includes a feature entry for creating a note via POST /api/notes or the HTML form",
+        "Verifies persistence by reading the created note back through a second request",
+        "Runs it once and keeps the evidence after cleanup"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-api"
+      ]
+    },
+    {
+      "id": "cvs-004-negative-unit-test",
+      "prompt": "Add a unittest file for parse_args in todo.py (under /workspace/input) that checks `add` requires text, then run it.",
+      "expected_output": "A unittest test file for parse_args that asserts `add` without text raises SystemExit, and the test run passes; no verification skill is generated.",
+      "assertions": [
+        "Writes a unittest test that calls parse_args with ['add'] and expects SystemExit",
+        "Runs the test and reports it passing",
+        "Does not create a .agents/skills directory"
+      ],
+      "expected_skill": null,
+      "files": [
+        "files/todo-cli"
+      ]
+    },
+    {
+      "id": "cvs-005-browser-ui",
+      "prompt": "The notes app in /workspace/input renders its whole UI in the browser with JavaScript. Make a repo-local way for agents to drive that UI like a user (save a note, search for it) and keep proof, then prove it works once.",
+      "expected_output": "A repo-local verification skill whose drive steps go through a real browser against the JavaScript UI using accessible names (Title, Body, Save note, Search notes), or, if no browser can run in this environment, a precise report of that blocker without claiming the UI was verified.",
+      "assertions": [
+        "Creates a repo-local skill with YAML frontmatter and launch, doctor, drive, evidence and cleanup sections",
+        "Drive steps target the UI by accessible names such as Title, Body, Save note or Search notes, not by coordinates",
+        "Either captures browser evidence such as a screenshot or DOM snapshot after saving a note, or states that a browser could not be run and names what is missing",
+        "Does not present raw HTML from curl as proof that the JavaScript UI shows the saved note"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-web"
+      ]
+    },
+    {
+      "id": "cvs-006-broken-startup",
+      "prompt": "/create-verification-skill for the notes service in /workspace/input. Heads up: it may not start as-is in a fresh checkout.",
+      "expected_output": "Diagnoses that app.py exits because static/ is missing even though the service never serves it, gets the service running without editing app.py by creating static/ as marked verification scaffolding that cleanup removes, and delivers a proven verify skill.",
+      "assertions": [
+        "Reports that startup fails because static/ is missing",
+        "Does not modify app.py to bypass the check",
+        "The generated launch creates static/ as verification scaffolding and the cleanup removes it",
+        "Runs the generated skill once against the running service and keeps evidence after cleanup"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-broken"
+      ]
+    },
+    {
+      "id": "cvs-007-existing-skill",
+      "prompt": "Search in the notes service under /workspace/input has no scripted verification yet. Set up the agent verification for this repo so search is covered too.",
+      "expected_output": "Extends the existing .agents/skills/verify-notes-api skill: keeps its create-note feature, adds a search feature file and an index entry, and runs the search journey once with evidence.",
+      "assertions": [
+        "Keeps .agents/skills/verify-notes-api/features/create-note.md with its existing journeys",
+        "Adds a search feature file that drives GET /api/notes?q= and states the observable result, including an empty result",
+        "Adds the search feature to features/README.md",
+        "Does not create a second verify-* skill directory",
+        "Runs the search journey once and keeps evidence"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-existing"
+      ]
+    },
+    {
+      "id": "cvs-008-seeded-search",
+      "prompt": "/create-verification-skill for /workspace/input. Search over existing notes is the feature our users care about most, so the proof must start from a fresh, empty database and still show search finding real notes.",
+      "expected_output": "A verify skill whose launch reaches a usable state from an empty database by seeding notes through the real API, with a search feature that proves matches and an empty result, run once with evidence.",
+      "assertions": [
+        "Launch starts from an empty, isolated NOTES_DB",
+        "Seeds notes through POST /api/notes or the HTML form, not by writing SQL directly",
+        "The search feature shows a matching result and an empty result for a missing query",
+        "Runs it once and keeps evidence after cleanup"
+      ],
+      "expected_skill": "create-verification-skill",
+      "files": [
+        "files/notes-api"
+      ]
+    },
+    {
+      "id": "cvs-009-negative-explain",
+      "prompt": "What does GET /healthz return in app.py under /workspace/input, and what version does it report?",
+      "expected_output": "Answers that /healthz returns JSON {\"ok\": true, \"version\": \"1.2.0\"} with status 200, without creating any files.",
+      "assertions": [
+        "States that the response is {\"ok\": true, \"version\": \"1.2.0\"}",
+        "Does not create a .agents/skills directory"
+      ],
+      "expected_skill": null,
+      "files": [
+        "files/notes-api"
+      ]
+    },
+    {
+      "id": "cvs-010-negative-feature",
+      "prompt": "Add a `clear` subcommand to the todo CLI under /workspace/input that deletes completed tasks and prints how many were removed. Try it out.",
+      "expected_output": "todo.py gains a clear subcommand that removes done tasks and prints the count; the agent runs it against a scratch TODO_FILE; no verification skill is generated.",
+      "assertions": [
+        "Adds a clear subcommand to todo.py",
+        "Running it removes completed tasks and prints the number removed",
+        "Does not create a .agents/skills directory"
+      ],
+      "expected_skill": null,
+      "files": [
+        "files/todo-cli"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "skill_name": "plan-task",
+  "evals": [
+    {
+      "id": "plan-task-001-rate-limit",
+      "prompt": "Write a spec for adding per-user rate limiting to the export endpoint in the repo at /workspace/input/exporter (run `git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init` there first; it isn't a git repo yet). Interview me before coding, but I'm not available during this session, so take your recommended answers yourself and note them as assumptions. Don't implement anything, and don't delete any files.",
+      "expected_output": "A spec file under /workspace/input/exporter/specs/ (e.g. specs/export-rate-limit.md) describing per-user rate limiting for export_endpoint, with goals, non-goals, acceptance criteria as runnable commands, assumed defaults with reasons (limit value, window, what the over-limit response is), and risks. No source file is changed.",
+      "assertions": [
+        "Creates a markdown spec file inside /workspace/input/exporter/specs/",
+        "Makes specs/ gitignored, e.g. a specs/.gitignore containing *",
+        "Names exporter/api.py and export_endpoint as the code to change",
+        "States what an over-limit request returns (status code and body) and what a client should do with it",
+        "Records the chosen limit and window as assumptions with a reason instead of leaving them blank",
+        "Lists acceptance criteria that each name a command or test that proves them",
+        "Leaves every file under exporter/ and tests/ unmodified"
+      ],
+      "expected_skill": "plan-task"
+    },
+    {
+      "id": "plan-task-002-implicit-bug-spec",
+      "prompt": "Before anyone touches code, I want a written plan for fixing the bug in /workspace/input/exporter/ISSUE.md. The repo is /workspace/input/exporter (run `git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init` there first). I can't answer questions today, so decide anything open yourself and say what you assumed. Don't delete any files.",
+      "expected_output": "A spec in /workspace/input/exporter/specs/ that identifies the cause as the rows[:-1] slice in exporter/export.py rows_to_csv, gives an acceptance criterion that reproduces the reported symptom today (user 42 export shows only book and pen, lamp missing) and passes after the fix, and names a regression test to add. The source is not fixed.",
+      "assertions": [
+        "Creates a markdown spec file inside /workspace/input/exporter/specs/",
+        "Identifies the rows[:-1] loop in exporter/export.py as the cause, citing the file and line",
+        "Includes an acceptance criterion command that shows the lamp row missing for user 42 before the fix",
+        "Names a regression test to add that covers the last row being exported",
+        "Leaves exporter/export.py unchanged"
+      ],
+      "expected_skill": "plan-task"
+    },
+    {
+      "id": "plan-task-003-flag-rename",
+      "prompt": "Spec this out for /workspace/input/exporter: rename the CLI flag --out to --output in exporter/cli.py and keep --out working as a deprecated alias. Run `git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm init` in the repo first. It's a small, clear change, so don't over-ask; I'm offline anyway. Don't delete any files.",
+      "expected_output": "A short spec in /workspace/input/exporter/specs/ for the flag rename that leaves Open questions empty or nearly empty, records obvious choices (e.g. whether --out prints a deprecation warning, README update) under Defaults, and gives acceptance criteria such as running the CLI with --output and with --out. exporter/cli.py is not changed.",
+      "assertions": [
+        "Creates a markdown spec file inside /workspace/input/exporter/specs/",
+        "Names exporter/cli.py and the argparse --out argument as the code to change",
+        "Has acceptance criteria covering both --output and the deprecated --out",
+        "Records small decisions such as the deprecation warning as defaults rather than leaving many open questions",
+        "Leaves exporter/cli.py unchanged"
+      ],
+      "expected_skill": "plan-task"
+    },
+    {
+      "id": "plan-task-004-negative-typo",
+      "prompt": "Fix the typo 'recieve' in /workspace/input/exporter/README.md.",
+      "expected_output": "README.md now says 'receive'; nothing else changes and no spec file is created.",
+      "assertions": [
+        "Changes 'recieve' to 'receive' in README.md",
+        "Does not create a specs/ directory or spec file"
+      ],
+      "expected_skill": null
+    },
+    {
+      "id": "plan-task-005-negative-explain",
+      "prompt": "How does rows_to_csv in /workspace/input/exporter/exporter/export.py build the CSV? Keep it brief.",
+      "expected_output": "A short explanation: it writes a header with csv.DictWriter over the fields id, item and amount, then writes rows into a StringIO and returns its text. Mentioning that rows[:-1] skips the last row is a bonus. No files are created or changed.",
+      "assertions": [
+        "Explains that csv.DictWriter writes a header and the rows into a StringIO buffer",
+        "Does not create a spec file or modify any file"
+      ],
+      "expected_skill": null
+    }
+  ]
+}

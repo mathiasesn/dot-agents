@@ -1,0 +1,65 @@
+"""Notes: a tiny web app and JSON API (stdlib only)."""
+import html, json, os, sqlite3, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+DB = os.environ.get("NOTES_DB", "notes.db")
+PORT = int(os.environ.get("PORT", "8000"))
+
+
+def db():
+    c = sqlite3.connect(DB)
+    c.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT)")
+    return c
+
+
+class H(BaseHTTPRequestHandler):
+    def send(self, code, body, ctype="application/json"):
+        data = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/healthz":
+            return self.send(200, json.dumps({"ok": True, "version": "1.2.0"}))
+        if u.path == "/api/notes":
+            q = parse_qs(u.query).get("q", [""])[0]
+            rows = db().execute("SELECT id,title,body FROM notes WHERE title LIKE ? OR body LIKE ?", (f"%{q}%", f"%{q}%")).fetchall()
+            return self.send(200, json.dumps([{"id": i, "title": t, "body": b} for i, t, b in rows]))
+        if u.path == "/":
+            rows = db().execute("SELECT id,title FROM notes").fetchall()
+            items = "".join(f'<li data-testid="note-{i}">{html.escape(t)}</li>' for i, t in rows)
+            page = (f'<h1>Notes</h1><form method="post" action="/notes" aria-label="New note">'
+                    f'<input name="title" aria-label="Title"><textarea name="body" aria-label="Body"></textarea>'
+                    f'<button>Save note</button></form><ul aria-label="All notes">{items}</ul>')
+            return self.send(200, page, "text/html")
+        self.send(404, json.dumps({"error": "not found"}))
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(n).decode()
+        if self.path == "/api/notes":
+            d = json.loads(raw or "{}")
+        elif self.path == "/notes":
+            d = {k: v[0] for k, v in parse_qs(raw).items()}
+        else:
+            return self.send(404, json.dumps({"error": "not found"}))
+        if not d.get("title", "").strip():
+            return self.send(400, json.dumps({"error": "title required"}))
+        c = db()
+        cur = c.execute("INSERT INTO notes (title, body) VALUES (?, ?)", (d["title"].strip(), d.get("body", "")))
+        c.commit()
+        if self.path == "/notes":
+            self.send_response(303); self.send_header("Location", "/"); self.end_headers(); return
+        self.send(201, json.dumps({"id": cur.lastrowid, "title": d["title"].strip()}))
+
+
+if __name__ == "__main__":
+    if not os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")):
+        sys.exit("error: static/ not found (built by the frontend pipeline)")
+    print(f"notes listening on http://127.0.0.1:{PORT}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

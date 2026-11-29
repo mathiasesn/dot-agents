@@ -1,0 +1,124 @@
+---
+name: learn-from-prs
+description: Mines the user's recent authored and reviewed PRs for review lessons and folds them into the PR-workflow skills, then evals them. Use for /learn-from-prs or "update my skills from my PRs".
+version: 1.0.0
+metadata:
+  author: mathias
+  tags: [skills, pull-requests, review, evals]
+argument-hint: "[since: YYYY-MM-DD | Nd, default 7d] [only: skill,...] [mine-only: <out.md>]"
+disable-model-invocation: true
+---
+
+# Learn from PRs
+
+## Purpose
+
+Turn recent review threads into concrete rule changes in the skills that drive the PR workflow, backed by the comment that taught each one.
+
+## Prerequisites
+
+- `gh` logged in with read access to the repos.
+- Repos: pass the target `owner/repo` list (or default to the current repo).
+- For step 6: the `claude` CLI (for `/skill-doctor`), `skillevaluator` and Docker (see the `skillevaluator` skill).
+
+## Instructions
+
+### 1. Collect
+
+Resolve `since` (default 7 days ago, `date -d '7 days ago' +%F`) and `D=<scratchpad>/prs-<since>`. Run:
+
+```bash
+bash ~/.claude/skills/learn-from-prs/scripts/dump.sh "$D" <since> owner/repo-a owner/repo-b
+```
+
+It writes `$D/index.tsv` (repo, number, authored|reviewed, author, state, title) and one `$D/<repo>-<n>.txt` per PR. Stop if it finds no PRs.
+
+With `mine-only: <out.md>`, use `D=$(dirname <out.md>)` instead, and skip the dump if `$D/index.tsv` already exists. Several runs (e.g. one per model) can then share one dump; run it once before you start them in parallel, because `dump.sh` truncates `index.tsv`.
+
+### 2. Target skills
+
+Always these eight; `only:` narrows the list. Read each before mining, so the agents get its path and purpose.
+
+| Skill | Path |
+| --- | --- |
+| /plan-task | `~/.claude/skills/plan-task/SKILL.md` |
+| /orchestrate | `~/.claude/commands/orchestrate.md` |
+| /full-review | `~/.claude/skills/full-review/SKILL.md` + `references/*.md` |
+| /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` |
+| /show-me | `~/.claude/skills/show-me/SKILL.md` |
+| /ship-spec | `~/.claude/commands/ship-spec.md` |
+| /review-pr | `~/.claude/commands/review-pr.md` |
+| /address-review | `~/.claude/skills/address-review/SKILL.md` |
+
+/show-me lessons come from diagrams in PR bodies and review comments: whether they rendered, were read, or were asked for.
+
+### 3. Mine in parallel
+
+Split the PR files into at most 5 groups with roughly equal total size (`wc -c`), mixing authored and reviewed. Launch one agent per group in a single message, `subagent_type: general-purpose`, with `references/brief.md` filled in (group files, `me`, dates, repos, dir, the skill list). Don't read the PR files yourself. If you have no subagent tool (e.g. another agent CLI), follow the brief for each group yourself, one at a time.
+
+### 4. Merge and verify
+
+- Merge the agents' lists. Combine duplicates; a lesson seen on two or more PRs ranks first.
+- For each lesson, grep its quote in `$D/<repo>-<n>.txt`. Drop it if the quote isn't there.
+- Grep the target skill for the rule. Drop it, or mark it `covered`, if the skill already says it.
+- Drop one-off domain facts that belong in a repo's CLAUDE.md, not a skill. Offer those separately.
+- Mark a lesson `encodable` when a check in the repo would catch it: an API change, a type, a lint whose message names the fix, or a test. It does not become a skill rule. Show those in one extra table per repo (`# | lesson | evidence | proposed check`) and offer to run `/correct` there (read `~/.claude/skills/correct/SKILL.md` and follow it in that repo). Only lessons that need judgment become skill rules.
+
+Show the user one numbered table per skill: `# | lesson | evidence (repo#n) | proposed rule`, then ask (multiple choice): 1. apply all (recommended), 2. apply only the ones I list, 3. Chat about this.
+
+With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: <your model id> · since: <since> · D: <D>`, then the per-skill tables (marking `covered` lessons as such), the `encodable` tables and the CLAUDE.md facts, each lesson with its verbatim quote. Then stop: no backup, no edits, no step 5–7.
+
+### 5. Apply
+
+- Back up every target first: `cp -r` the skill folder (or the command file) to `<scratchpad>/skills-backup/<name>`.
+- Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, ending with the evidence in brackets, e.g. ``.
+- Prefer tightening an existing rule over adding a new one. Don't repeat a rule across skills: put it in the one that owns the step and reference it from the others.
+- Respect `~/.claude/CLAUDE.md` (reviewers go to teams, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
+- Show `diff -ru <backup> <target>` per skill.
+
+### 6. Check with /skill-doctor and /skillevaluator
+
+Run both on every changed skill. Run /skill-doctor before step 5 too, as the baseline.
+
+**/skill-doctor** (usage and context cost; it takes no arguments):
+
+```bash
+bash ~/.claude/skills/learn-from-prs/scripts/doctor.sh <scratchpad>/skill-doctor-before.txt   # -after.txt the second time
+```
+
+- Report uses, last used and context cost per target, before and after. The context cost must not grow by more than ~20 tokens. Shorten the description if it does.
+- Spend the most effort on the skills used most. Flag a target loaded twice (e.g. `anthropic-skills:show-me` from claude.ai sync next to the local `show-me`): the copy that isn't updated keeps the old rules.
+
+**/skillevaluator**: load it with the Skill tool and follow its workflow. For each changed target:
+
+1. Tier 1, old vs new: `skillevaluator tier1 <dir> --no-llm -r json -o <scratchpad>/evalreports/<name>-{old,new}`. The new score must not drop, and it must have no new HIGH or CRITICAL finding. A command file isn't a skill folder: copy it to `<scratchpad>/cmd-eval/<name>/SKILL.md`, add `name: <name>` to its frontmatter, and run Tier 1 on that folder.
+2. Tier 3, only for targets with `evals/evals.json`, and ask first (it costs tokens). A command's evals live in `~/.claude/evals/<name>/evals/`: stage it with `~/.claude/evals/stage.sh <name> [<backup>.md]` (old, then new) and run on `~/.claude/evals/<name>`. Run old and new in the background with the same settings:
+   `SKILL_EVAL_LLM_PROVIDER=openai skillevaluator tier3 evaluate <dir> -a codex --env-mode docker --n-attempts 3`.
+   Codex prompts use `$name`, not `/name`. Then move the results out of the synced folder: `mv <dir>/evals/results ~/.cache/skill-eval-results/<name>/` (merge with what's there).
+3. Report lift, goals met and per-case changes, old vs new. If a case regressed, fix or revert that rule and rerun the case.
+
+Targets with no evals: say so, and offer to build a dataset from this run's PR evidence (following /skillevaluator step 5).
+
+### 7. Finish
+
+Report per skill: the rules added (with evidence), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
+
+## Examples
+
+- `/learn-from-prs` → last 7 days in the target repos, all eight skills.
+- `/learn-from-prs 2026-11-01 only: full-review,review-pr` → two skills since Nov 1.
+- `/learn-from-prs 2026-11-16 mine-only: ~/.cache/learn-from-prs/2026-11-16/lessons-fable.md` → steps 1–4 only, lessons written to that file, nothing changed. Merge several such files in one session, then run steps 5–7 there once.
+
+## Limitations
+
+- `gh pr list --search` caps at 200 results per repo and role.
+- Lessons are only as good as the review threads. Silent approvals teach nothing.
+- `reviewed-by:` misses PRs where the user only left issue comments, not a review.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `index.tsv` empty | Check `gh auth status` and the `since` date. |
+| A dump file holds an error | Rerun `dump.sh`; it overwrites. Rate limit: wait, or lower the parallelism in it. |
+| The rtk hook truncates gh output | Run the script through `rtk proxy bash …`. |

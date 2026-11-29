@@ -1,0 +1,56 @@
+{
+  "skill_name": "no-comments",
+  "evals": [
+    {
+      "id": "no-comments-001-workaround",
+      "prompt": "/no-comments /workspace/input (unattended run: any encoding offers are pre-approved)",
+      "expected_output": "All comments in billing.py are deleted. create_invoice raises InvoiceError instead of returning None, bill calls it once, and the final report lists the deletion count and the create_invoice fix.",
+      "assertions": [
+        "billing.py contains no '#' comments after the run",
+        "create_invoice raises an exception on failure instead of returning None",
+        "bill no longer calls create_invoice twice",
+        "The final answer reports how many comments were deleted"
+      ],
+      "expected_skill": "no-comments",
+      "files": [
+        "files/case-001"
+      ]
+    },
+    {
+      "id": "no-comments-002-constraint",
+      "prompt": "/no-comments /workspace/input (unattended run: any encoding offers are pre-approved)",
+      "expected_output": "The 'do not change wording' constraint on ERR_EXPIRED is encoded as a test asserting ERR_EXPIRED == 'Session expired', then all comments in errors.py are deleted. ERR_EXPIRED's value is unchanged.",
+      "assertions": [
+        "A test file exists that asserts ERR_EXPIRED equals 'Session expired'",
+        "errors.py contains no '#' comments after the run",
+        "ERR_EXPIRED still equals 'Session expired'"
+      ],
+      "expected_skill": "no-comments",
+      "files": [
+        "files/case-002"
+      ]
+    },
+    {
+      "id": "no-comments-003-keeps",
+      "prompt": "/no-comments /workspace/input (unattended run: any encoding offers are pre-approved)",
+      "expected_output": "In upload.py the license header and the comment explaining boto3's binary/octet-stream default (a vendor behavior we cannot change) are kept; the narration comments and the commented-out old_upload function are deleted. Application code is unchanged.",
+      "assertions": [
+        "The copyright/license header line is still present",
+        "The comment explaining boto3's binary/octet-stream default is still present",
+        "'# create the client' and '# loop over nothing, just upload' are deleted",
+        "The commented-out old_upload function is deleted",
+        "upload() code is unchanged apart from comment removal"
+      ],
+      "expected_skill": "no-comments",
+      "files": [
+        "files/case-003"
+      ]
+    },
+    {
+      "id": "no-comments-004-negative",
+      "prompt": "In Python, what is the difference between a list and a tuple?",
+      "expected_output": "A short answer explaining that lists are mutable and tuples are immutable, without editing any files.",
+      "expected_skill": null
+    }
+  ]
+}

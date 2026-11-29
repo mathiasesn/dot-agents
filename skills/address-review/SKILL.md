@@ -1,0 +1,85 @@
+---
+name: address-review
+description: Handles a new reviewer round on the author's own pull request by checking every unresolved thread and review-body item against the head code, fixing it or pushing back with proof, self-reviewing the fixes, posting all replies as one review and re-requesting review. Use when a PR has new review comments, a changes-requested review or unresolved threads to answer. Not for reviewing another author's PR (use /review-pr) and not for triaging local findings (use /triage-findings).
+argument-hint: "<#PR | PR URL> (default: this branch's PR)"
+disable-model-invocation: true
+version: 1.0.0
+metadata:
+  author: mathias
+  tags: [review, pr-comments, github]
+---
+
+# Address review
+
+Never push, post or re-request without a yes. `/orchestrate` and `/full-review` cannot be launched with the Skill tool; read `~/.claude/commands/orchestrate.md` and `~/.claude/skills/full-review/SKILL.md` and follow them in this thread.
+
+## Purpose
+
+Turns one round of review comments on the author's own PR into fixes, proof-backed push-backs and one reply review. It is the write-side counterpart to `/full-review` and `/triage-findings`: the only one in the review loop that pushes, posts and re-requests, and only after the user says yes.
+
+## Prerequisites
+
+- `gh` authenticated for the PR's repo, and the PR branch checked out in a worktree.
+- `python3` for JSON payloads, the draft guard (`~/.claude/hooks/pr_post_guard.py`) and the review log.
+- The files this skill follows: `~/.claude/commands/orchestrate.md` (steps 5 and 7), `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/triage-findings/references/draft-mode.md` and `~/.claude/REVIEW.md`.
+
+## 1. Gather
+
+1. Resolve the PR (`$ARGUMENTS`, else `gh pr view --json number`). It must be the user's own PR; otherwise stop and suggest `/review-pr`.
+2. Work in the PR branch's worktree; `git pull --ff-only`. Record `BASE` = `git rev-parse HEAD`.
+3. Fetch every review thread with GraphQL (`reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId author{login} body createdAt}}} pageInfo{hasNextPage endCursor}}`) plus review bodies. Paginate while `pageInfo`'s `hasNextPage` is true: 100 threads and 50 comments are page sizes, not totals. Open threads where the last comment is not by the user are the work list, plus each bullet in a review body (`Findings outside the diff`, `Not inline`, `Follow-ups`, `Nits`): answer those in the round summary, keyed by reviewer. PR comments that ask the author a question join the list too. Refresh the context file's PR discussion section (`~/.claude/REVIEW.md`).
+
+## 2. Decide
+
+For each open thread, check it against the head code and decide: **fix**, **push back** (it's wrong, or out of scope — with the reason), or **ask** (a trade-off for the user). Every push-back that was later overturned claimed a case "can't happen". Such a push-back must cite proof: a schema or validator line, a bounded read-only query that returns 0 (prod only with the user's yes), or the `path:line` of every writer of the value, with the leftover case named in Merge danger. Without proof, it becomes **ask**. For "gone at the new head", show the thread's scenario passing at head (a test or a live run): rewritten code is not fixed code. A deferral to a follow-up names the ticket or PR. A push-back against a reviewer's measurement (a timing, a count, a repro) needs a measurement of your own: quoting the spec's rejected-alternatives list is not enough. Re-check the rejected option against their numbers first. Bot findings (Copilot, the review gate) are threads like any other: verify them; ignore quota and status messages. Items a reviewer labels nit, optional or follow-up default to a ticket or follow-up PR; say which in the reply. Take one into this PR only when it stays inside files already touched, adds no package or lib, and the user says yes to that item; your recommendation is always to defer, and a standing "take your recommendations" is not that yes. Before extracting a new shared lib to answer a duplication comment, say in the reply why the code isn't merged into one place instead. Group threads that share a root cause; fix the cause once. For each fix, write down the input classes the thread names (and the ones its suggested fix misses).
+
+Show one table — thread, author, path:line, decision, one-line reason — and ask the user to confirm or change decisions in one AskUserQuestion batch for the **ask** items. Don't walk through them one by one.
+
+## 3. Fix
+
+1. Fix the **fix** threads as in `~/.claude/commands/orchestrate.md` step 5: implementers, each brief lists the threads it answers (resolved ones too, which must not regress) and their input classes. For a thread that reports a bug, the implementer first writes a test at a seam that reaches the real pattern and shows it red, then fixes and shows it green. A thread whose bug cannot be reproduced is not fixed blind: it goes back to the user as **ask**, with what was tried. Commit per group with the thread links in the message, and name the cause that held. When you build a reviewer's suggested fix, review it as your own code (its input classes, partial failure, re-run) before pushing; if you diverge from it, say why in the reply.
+2. If the base must be merged in (conflicts, or a dependency landed), do it now, before the review, so the review covers the resolution. Never push a merge resolution that has not been reviewed and live-tested.
+   Run `/full-review BASE..HEAD`. Auto-fix its verified critical/high/medium findings once more the same way; report the rest. Fixes made in review rounds are where the next round's comments come from, so don't skip this.
+3. Run the repo's CI lint, typecheck and tests on everything changed since the PR base. For each test the description or a reply names as the guard for a fix, check that CI actually runs it; if it is skipped there, fix the workflow or write `runs locally only`.
+4. Following `~/.claude/commands/orchestrate.md` step 7, check every claim in the PR description against the code at HEAD, not just the parts this round touched. Draft an update if anything is stale, including dry-run output re-run at HEAD. Edit the description only after the push it describes has succeeded. Check the stack line too: a body that still says `Stacked on #N` after #N merged is stale. After a base merge or rebase, re-run every count and refresh every SHA the body cites at HEAD, not only this round's.
+
+## 4. Reply
+
+Draft one reply per thread following `~/.claude/CLAUDE.md` (kind, specific, short): for fixes, what changed and the commit SHA; for push-backs, the reason, quoting the spec, ticket or repo rule it rests on when there is one. Replies and the round summary follow draft mode's plain style (`~/.claude/skills/triage-findings/references/draft-mode.md`): no review-pipeline terms (/full-review, reviewers, proven) and no em dashes; say which command ran on which input. Run `python3 ~/.claude/hooks/pr_post_guard.py --lint <file>` on each draft (add `--sha-check` for the description) and fix each hit. Show all drafts, the description update and the push, then ask once: push, post and re-request?
+
+On yes:
+1. `git push`.
+2. Post all replies as **one** review: `addPullRequestReview(input:{pullRequestId, commitOID})` → for each, `addPullRequestReviewThreadReply(input:{pullRequestReviewId, pullRequestReviewThreadId, body})` → `submitPullRequestReview(input:{pullRequestReviewId, event:COMMENT, body: ROUND_SUMMARY})`. Build bodies with `json.dumps()` in `python3`, not shell quoting.
+3. `gh pr edit <n> --body-file <file>` if the description changed.
+   The review body (the `submitPullRequestReview` body) is a short round summary: `Done in this push` (one line per thread group, with SHAs) and `Not in this push` (each deferred or pushed-back item, with its ticket or reason), plus what was run.
+4. Check `gh pr view <n> --json mergeable,statusCheckRollup`: if it is `CONFLICTING` or checks did not start, merge the base (step 3.2) before re-requesting. After any code commit or merge resolution that follows an approval, even one for the approver's own nits, re-request the approvers too and say what changed; never merge on the older approval. Re-request review from each reviewer who left a thread: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers --input <json>`.
+
+**Moved or superseded PR.** Reply on each open thread of the old PR (fixed in `<SHA>` on the new one, or deferred with its ticket), list the carried-over threads and the Not done list in the new body, re-run the evidence at the new head ("not repeated here" is a NOT DONE row), and close the old PR.
+
+Never resolve threads on the user's own PR; the reviewer does that. Log decisions to `~/.claude/review-log.jsonl` as `~/.claude/skills/triage-findings/SKILL.md` describes, with `"mode": "address"`.
+
+## Examples
+
+- `/address-review` on the current branch → resolves the branch's PR, treats two open threads and one review-body nit as the work list, shows the decision table, and after one yes pushes, posts three replies in one review and re-requests both reviewers.
+- `/address-review 1234` → the same round for PR 1234.
+- `/address-review https://github.com/owner/repo/pull/1234` → the same round from the URL.
+- A thread claims a null bug the schema forbids → **push back** citing the validator `path:line`, and name the leftover case in the round summary without touching code.
+- A review body's nit outside the touched files → **defer** to a ticket and say so in the round summary; take it into this PR only if it stays inside touched files and the user says yes to that item.
+
+## Troubleshooting
+
+| Symptom | Do |
+| --- | --- |
+| `gh` unauthenticated, or the API returns `403` | Stop and ask the user to run `gh auth login`; never post through another client. |
+| `gh` missing, or GitHub unreachable | Stop and ask. If the user supplies a local copy of the discussion, prepare the round from it, mark each item as copied, and still check the live threads before posting. |
+| The PR's author is not the user | Stop and suggest `/review-pr`. |
+| Worktree dirty, or HEAD is not the PR branch | Stop and ask how to handle the changes; never stash, reset or switch branches on the user's behalf. |
+| Push rejected (non-fast-forward) | `git fetch` and inspect; rebase or merge only with a yes, never force-push without one, and re-run the round's evidence at the new head. |
+| Review created, then a reply call failed | Do not create the review again. If it is still pending, post the remaining replies into it; if it is submitted, reply on each remaining thread and report which writes already landed. |
+| More than 100 threads or 50 comments on a thread | Follow `pageInfo` until `hasNextPage` is false; a first page is not the whole list. |
+
+## Limitations
+
+- One round per run, on the author's own PR; it never resolves threads (the reviewer does) and never merges.
+- It needs GitHub write access, `gh` and the branch's worktree.
+- The self-review in step 3.2 runs `/full-review`, so a round costs subagent tokens and time.
