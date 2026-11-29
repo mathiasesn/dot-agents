@@ -4,12 +4,41 @@ Single Git-backed source of truth for agent skills, commands, subagents, global 
 
 ## Layout
 
-- `skills/` — Shared Agent Skills (`<name>/SKILL.md`, live-linked across all harnesses).
-- `commands/` — Reusable slash-command prompts (linked for Claude/Pi/OpenCode; generated as skills in Antigravity).
-- `agents/` — Subagent definitions (linked for Claude; translated to Antigravity frontmatter/tool names).
-- `instructions/` — `AGENTS.md` (harness-neutral), `CLAUDE.md`, `REVIEW.md`, `RTK.md`.
-- `mcp.json` — Canonical MCP servers (no hardcoded secrets).
-- `sync.sh` — Idempotent sync script (`scripts/sync.py`).
+```mermaid
+flowchart TB
+    REPO["dot-agents/"]
+    REPO --> SKILLS["skills/\nAgent Skills (SKILL.md)"]
+    REPO --> CMDS["commands/\nSlash-command workflows"]
+    REPO --> AGENTS["agents/\nSubagent definitions"]
+    REPO --> INST["instructions/\nAGENTS.md, CLAUDE.md, REVIEW.md, RTK.md"]
+    REPO --> MCP["mcp.json\nCanonical MCP servers"]
+    REPO --> SYNC["sync.sh -> scripts/sync.py\nIdempotent multi-harness wiring"]
+```
+
+## How `sync.sh` wires each harness
+
+```mermaid
+flowchart LR
+    REPO["~/code/dot-agents"]
+
+    REPO -->|"skills.json pointer (live)"| AGY_S["Antigravity Skills\n~/.gemini/config/skills.json"]
+    REPO -->|"generate plugin (commands, agents, rules, mcp)"| AGY_P["Antigravity Plugin\n~/.gemini/config/plugins/dot-agents/"]
+    REPO -->|"per-item symlinks + merge ~/.claude.json"| CC["Claude Code\n~/.claude/"]
+    REPO -->|"per-item symlinks (skills, AGENTS.md)"| CX["Codex\n~/.codex/"]
+    REPO -->|"symlinks + merge mcp.json"| PI["Pi\n~/.pi/agent/"]
+    REPO -->|"per-item symlinks + opencode.json"| OC["OpenCode\n~/.config/opencode/"]
+```
+
+## Update flow
+
+```mermaid
+flowchart TD
+    CHANGE{"What changed?"}
+    CHANGE -->|"Edit existing skill, instruction, command, or agent"| LIVE["Live immediately via symlinks\n(Claude Code, Codex, Pi, OpenCode)\nand skills.json (Antigravity skills)"]
+    CHANGE -->|"Edit Antigravity plugin inputs\n(commands, agents, rules, mcp.json)"| RESYNC["Re-run ./sync.sh"]
+    CHANGE -->|"Add or remove a skill, command, or agent"| RESYNC
+    RESYNC --> PRUNE["Links new items, regenerates plugin,\nand prunes stale Antigravity entries"]
+```
 
 ## Usage
 
