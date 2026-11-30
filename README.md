@@ -70,10 +70,10 @@ git -C ~/code/dot-agents config core.hooksPath .githooks
 `sync.sh` also sets `core.hooksPath` for the checkout, so the secret guard is active.
 It honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
 
-It installs skills, commands, agents, instructions and MCP servers. It does not create the
+It installs skills, commands, agents, Claude Code workflows, instructions and MCP servers. It does not create the
 user-specific files some skills read: `~/.claude/TASK-CONTEXT.md`,
 `~/.claude/hooks/pr_post_guard.py`, `~/.claude/hooks/block-destructive-git.py`,
-`~/.claude/workflows/full-review-fanout.js`, `~/.claude/evals/stage.sh`, and the
+`~/.claude/evals/stage.sh`, and the
 `claude-sync` skill. Create them before using plan-task, orchestrate, full-review,
 ship-spec, address-review or learn-from-prs; those skills stop and name a missing file.
 Scripts run from their skill directory; a few older examples spell out

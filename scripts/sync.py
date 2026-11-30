@@ -355,7 +355,9 @@ class Syncer:
             self.ensure_symlink(cdir / "commands" / cmd.name, cmd)
         for ag in self.list_md("agents"):
             self.ensure_symlink(cdir / "agents" / ag.name, ag)
-        for d in (cdir / "skills", cdir / "commands", cdir / "agents"):
+        for wf in sorted((REPO / "workflows").glob("*.js")):
+            self.ensure_symlink(cdir / "workflows" / wf.name, wf)
+        for d in (cdir / "skills", cdir / "commands", cdir / "agents", cdir / "workflows"):
             self._prune_links(d)
         for inst in ["CLAUDE.md", "AGENTS.md", "REVIEW.md", "RTK.md"]:
             src = REPO / "instructions" / inst
