@@ -10,3 +10,4 @@ test_accounts.json
 release-test.config.json
 **/release-test.config.json
 
+skills/*/evals/*.log

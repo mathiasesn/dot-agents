@@ -9,7 +9,7 @@
 #   decide.sh max 0.910  0.902  0.001    -> worse
 #
 # Prints exactly one word: better | equal | worse
-# and mirrors it in the exit code: 0=better, 1=equal, 2=worse.
+# and mirrors it in the exit code: 0=better, 1=equal, 2=worse; 3=usage error.
 #   - "better": improved by MORE than the margin -> keep + commit.
 #   - "equal":  within +/- margin (noise) -> keep ONLY if it also simplifies
 #               code (the simplicity bias), else revert.
@@ -17,8 +17,9 @@
 # An empty or non-numeric <new> (no metric extracted, or nan/inf) is always "worse".
 set -u
 
-dir="${1:?usage: decide.sh <min|max> <best> <new> [margin]}"
-best="${2:?missing best metric}"
+if [ "$#" -lt 2 ]; then echo "usage: decide.sh <min|max> <best> <new> [margin]" >&2; exit 3; fi
+dir="$1"
+best="$2"
 new="${3-}"
 margin="${4:-0}"
 
@@ -26,7 +27,7 @@ case "$dir" in min|max) ;; *) echo "decide.sh: direction must be min|max, got '$
 
 num='^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$'
 [[ $best =~ $num ]] || { echo "decide.sh: best must be numeric, got '$best'" >&2; exit 3; }
-[[ $margin =~ $num ]] || { echo "decide.sh: margin must be numeric, got '$margin'" >&2; exit 3; }
+[[ $margin =~ $num && $margin != -* ]] || { echo "decide.sh: margin must be a number >= 0, got '$margin'" >&2; exit 3; }
 
 # Failed iteration (no metric, or nan/inf from a diverged run) counts as worse,
 # so the loop reverts and moves on. awk would otherwise treat these as numbers.

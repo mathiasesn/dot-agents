@@ -57,6 +57,9 @@ def validate_item(idx, item):
     seed = item.get("seed", False)
     if not isinstance(seed, bool):
         errs.append("`seed` must be a boolean")
+    for tag in ("category", "difficulty"):
+        if item.get(tag) is not None and not isinstance(item[tag], str):
+            errs.append(f"`{tag}` must be a string")
 
     g = item["_grading"]
     method = g.get("method")
@@ -164,7 +167,7 @@ def build_readme(spec, records, methods_used, categories):
 
     lines.append("## What's in here\n")
     lines.append(f"- `{name}.jsonl` — {n} examples, one JSON object per line.")
-    lines.append(f"- {seeds} of them are calibration/seed items (`\"seed\": true`), "
+    lines.append(f"- {seeds} calibration/seed item(s) (`\"seed\": true`), "
                  "hand-labeled during creation to anchor the rest.")
     if categories:
         cats = ", ".join(f"{c} ({k})" for c, k in sorted(categories.items()))
@@ -206,11 +209,13 @@ def main():
 
     if not os.path.isfile(args.spec):
         fail(f"spec file not found: {args.spec}")
-    with open(args.spec) as f:
+    with open(args.spec, encoding="utf-8") as f:
         try:
             spec = json.load(f)
         except json.JSONDecodeError as e:
             fail(f"spec is not valid JSON: {e}")
+    if not isinstance(spec, dict):
+        fail(f"spec must be a JSON object, got {type(spec).__name__}")
 
     name = spec.get("name")
     if not name or not re.match(r"^[a-z0-9][a-z0-9._-]*$", str(name)):
@@ -237,9 +242,9 @@ def main():
             norm, method = validate_item(i, item)
         except ValueError as e:
             fail(str(e))
-        if norm["id"] in seen_ids:
+        if str(norm["id"]) in seen_ids:  # 1 and "1" are the same id to a reader
             fail(f"duplicate id: {norm['id']}")
-        seen_ids.add(norm["id"])
+        seen_ids.add(str(norm["id"]))
         methods_used.add(method)
         if norm.get("category"):
             categories[norm["category"]] = categories.get(norm["category"], 0) + 1
@@ -253,11 +258,11 @@ def main():
         fail(f"refusing to overwrite {', '.join(existing)} (pick another name or pass --force)")
     os.makedirs(ds_dir, exist_ok=True)
 
-    with open(jsonl_path, "w") as f:
+    with open(jsonl_path, "w", encoding="utf-8") as f:
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
-    with open(readme_path, "w") as f:
+    with open(readme_path, "w", encoding="utf-8") as f:
         f.write(build_readme(spec, records, methods_used, categories))
 
     seeds = sum(1 for r in records if r.get("seed"))

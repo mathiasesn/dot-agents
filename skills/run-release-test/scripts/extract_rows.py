@@ -16,7 +16,10 @@ from pathlib import Path
 
 
 def load_body(path: Path) -> str:
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        sys.exit(f"Cannot read {path}: {e.strerror}")
     try:
         return json.loads(text)["data"]["body"]["value"]
     except (json.JSONDecodeError, KeyError, TypeError):
@@ -61,6 +64,9 @@ def main() -> None:
     if empty or dupes:
         sys.exit(f"Bad IDs. Rows without an ID (_id): {empty}. IDs used more than once: {dupes}.")
 
+    # Group files from an earlier run would otherwise look current.
+    for old in out_dir.glob("group-*.json"):
+        old.unlink()
     with open(out_dir / "release-test.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()

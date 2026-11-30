@@ -48,6 +48,8 @@ if [ "$EST_TOKENS" -gt "$CEIL" ]; then
     echo "status:          OVER the ~$((CEIL / 1000))k hard ceiling — compaction recommended"
 elif [ "$EST_TOKENS" -gt "$MAX" ]; then
     echo "status:          above the $RANGE target range — consider compacting"
+elif [ "$EST_TOKENS" -lt "$MIN" ]; then
+    echo "status:          BELOW the $RANGE target range — check it is complete, not truncated"
 else
     echo "status:          within healthy range ($RANGE target)"
 fi

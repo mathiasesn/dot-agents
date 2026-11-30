@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from prs import CLAIM_BODY, active_claimers, claim, status
+from prs import CLAIM_BODY, active_claimers, claim, is_claim, status
 
 now = datetime(2026, 11, 17, 12, tzinfo=UTC)
 claims = [('ann', '2026-11-17T10:00:00Z'), ('bob', '2026-11-16T10:00:00Z'), ('cat', '2026-11-17T09:00:00Z'), ('dev', '2026-11-17T11:00:00Z')]
@@ -57,4 +57,6 @@ def fake_gh(*args, **kwargs):
 
 assert claim(Args(), fake_gh) == 0
 assert any(a[0] == 'api' and a[1] == '-X' and a[2] == 'POST' for a in calls)
+assert is_claim(CLAIM_BODY, 'MEMBER') and is_claim(CLAIM_BODY, 'COLLABORATOR')
+assert not is_claim(CLAIM_BODY, 'NONE') and not is_claim(CLAIM_BODY, None) and not is_claim('hi', 'OWNER')
 print('ok')

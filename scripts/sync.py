@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -40,7 +41,7 @@ CLAUDE_TOOL_MAP = {
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
         self.actions: list[str] = []
@@ -49,9 +50,15 @@ class Syncer:
         self.actions.append(msg)
         print(msg)
 
+    def _backup_path(self, dst: Path) -> Path:
+        # Mirror the full path for destinations outside HOME so same-named files
+        # (e.g. CLAUDE_CONFIG_DIR/AGENTS.md and CODEX_HOME/AGENTS.md) don't collide.
+        if dst.is_relative_to(HOME):
+            return self.backup_root / dst.relative_to(HOME)
+        return self.backup_root / "_abs" / dst.relative_to(dst.anchor)
+
     def _backup(self, dst: Path):
-        rel = dst.relative_to(HOME) if dst.is_relative_to(HOME) else Path(dst.name)
-        bpath = self.backup_root / rel
+        bpath = self._backup_path(dst)
         if self.dry_run:
             self.log(f"  [dry-run] backup {dst} -> {bpath}")
             return
@@ -60,8 +67,7 @@ class Syncer:
         self.backed_up += 1
 
     def _backup_copy(self, dst: Path):
-        rel = dst.relative_to(HOME) if dst.is_relative_to(HOME) else Path(dst.name)
-        bpath = self.backup_root / rel
+        bpath = self._backup_path(dst)
         bpath.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(dst, bpath)
         self.backed_up += 1
@@ -82,12 +88,14 @@ class Syncer:
 
     def ensure_symlink(self, dst: Path, src: Path):
         if dst.is_symlink():
-            if Path(os.readlink(dst)) == src:
+            old = Path(os.readlink(dst))
+            if old == src:
                 return
             if self.dry_run:
-                self.log(f"  [dry-run] relink {dst} -> {src}")
+                self.log(f"  [dry-run] relink {dst} (was -> {old}) -> {src}")
                 return
             dst.unlink()
+            self.log(f"  unlink {dst} (was -> {old})")
         elif dst.exists():
             self._backup(dst)
         if self.dry_run:
@@ -139,8 +147,30 @@ class Syncer:
                 f"error: {path}: expected a JSON object, got {type(data).__name__}",
                 file=sys.stderr,
             )
-            return {}
+            raise SystemExit(1)
         return data
+
+    def json_configs(self, harness: str) -> list[Path]:
+        """JSON files a harness reads; validated before any harness writes."""
+        return {
+            "antigravity": [HOME / ".gemini" / "config" / "skills.json"],
+            "claude": [self.claude_json_path()],
+            "codex": [],
+            "pi": [self.pi_dir() / "mcp.json"],
+            "opencode": [HOME / ".config" / "opencode" / "opencode.json"],
+        }[harness]
+
+    def claude_dir(self) -> Path:
+        return self._config_dir("CLAUDE_CONFIG_DIR", HOME / ".claude")
+
+    def claude_json_path(self) -> Path:
+        # Claude Code reads $CLAUDE_CONFIG_DIR/.claude.json when the variable is set.
+        if os.environ.get("CLAUDE_CONFIG_DIR"):
+            return self.claude_dir() / ".claude.json"
+        return HOME / ".claude.json"
+
+    def pi_dir(self) -> Path:
+        return self._config_dir("PI_CODING_AGENT_DIR", HOME / ".pi" / "agent")
 
     @staticmethod
     def _config_dir(env: str, default: Path) -> Path:
@@ -210,17 +240,15 @@ class Syncer:
         cleaned = []
         seen = set()
         for entry in entries:
-            if not isinstance(entry, dict) or not entry.get("path"):
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                 continue
-            path = Path(entry["path"]).expanduser()
-            if not path.exists():
-                continue
-            key = str(path.resolve())
+            # Entries whose path is missing (e.g. an unmounted dir) are kept.
+            key = str(Path(entry["path"]).expanduser().resolve())
             if key in seen:
                 continue
             seen.add(key)
             cleaned.append(entry)
-        if not any(e.get("path") == target_path for e in cleaned):
+        if str((REPO / "skills").resolve()) not in seen:
             cleaned.append({"path": target_path})
         if skills_cfg.get("entries") != cleaned:
             skills_cfg["entries"] = cleaned
@@ -348,7 +376,7 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_claude(self):
         self.log("[claude]")
-        cdir = self._config_dir("CLAUDE_CONFIG_DIR", HOME / ".claude")
+        cdir = self.claude_dir()
         for sk in self.list_skills():
             self.ensure_symlink(cdir / "skills" / sk.name, sk)
         for cmd in self.list_md("commands"):
@@ -364,8 +392,8 @@ class Syncer:
             if src.is_file():
                 self.ensure_symlink(cdir / inst, src)
 
-        # Merge MCP servers into ~/.claude.json without touching other keys
-        cjson_path = HOME / ".claude.json"
+        # Merge MCP servers into .claude.json without touching other keys
+        cjson_path = self.claude_json_path()
         cjson = self.load_json(cjson_path)
         servers = cjson.get("mcpServers")
         if not isinstance(servers, dict):
@@ -395,15 +423,21 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_pi(self):
         self.log("[pi]")
-        pdir = self._config_dir("PI_CODING_AGENT_DIR", HOME / ".pi" / "agent")
+        pdir = self.pi_dir()
         for sk in self.list_skills():
             self.ensure_symlink(pdir / "skills" / sk.name, sk)
         self._prune_links(pdir / "skills")
         # Keep AGENTS.md and prompts links for fresh machines too.
-        if not (pdir / "AGENTS.md").exists():
-            self.ensure_symlink(pdir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
-        if not (pdir / "prompts").exists():
-            self.ensure_symlink(pdir / "prompts", REPO / "commands")
+        for name, src in (
+            ("AGENTS.md", REPO / "instructions" / "AGENTS.md"),
+            ("prompts", REPO / "commands"),
+        ):
+            dst = pdir / name
+            if dst.exists() or dst.is_symlink():
+                if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
+                    self.log(f"  skip {dst} (exists, not managed by dot-agents)")
+            else:
+                self.ensure_symlink(dst, src)
 
         mcp_path = pdir / "mcp.json"
         pmcp = self.load_json(mcp_path)
@@ -501,11 +535,23 @@ def main():
         ap.error(f"Unknown harness(es): {', '.join(unknown)}")
 
     syncer = Syncer(dry_run=args.dry_run)
+    # Validate every JSON config up front so a bad file aborts before any write.
+    syncer.load_json(REPO / "mcp.json")
     for h in targets:
-        getattr(syncer, f"sync_{h}")()
+        for path in syncer.json_configs(h):
+            syncer.load_json(path)
 
-    if syncer.backed_up:
-        print(f"\nBacked up {syncer.backed_up} existing item(s) to {syncer.backup_root}")
+    if not args.dry_run and (REPO / ".git").exists():
+        subprocess.run(
+            ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"], check=False
+        )
+
+    try:
+        for h in targets:
+            getattr(syncer, f"sync_{h}")()
+    finally:
+        if syncer.backed_up:
+            print(f"\nBacked up {syncer.backed_up} existing item(s) to {syncer.backup_root}")
     print("Done.")
 
 

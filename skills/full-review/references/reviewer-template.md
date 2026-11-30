@@ -18,6 +18,7 @@ Rules:
 - The diff is where to start, not the limit of what you may read. Read every touched function in full, and open any file in the repo that helps: callers, sibling files that do the same job, tests, deploy files, and the installed source of changed dependencies. Find that source with `python -c 'import pkg; print(pkg.__file__)'`, `.venv/lib/*/site-packages/<pkg>` or `node_modules/<pkg>`, never with `find /` or `find ~`.
 - A problem on an unchanged line counts when it is in a touched file and the change makes it reachable, more likely or more costly.
 - Never use `run_in_background`. Wrap any command that may run long in `timeout` (e.g. `timeout 120`), except servers the live tester starts and stops itself.
+- Run every `git` command that checks out or creates a worktree of another author's code with `-c core.hooksPath=/dev/null`, so the PR's own hooks never run on the host.
 - Never delete a directory tree (`rm -r`, `rm -rf`), not even your own temp dirs; put scratch files under the scratchpad and leave them there.
 - Never print secrets. Read env files for key names only (`cut -d= -f1 .env`), never `cat`, `grep` or `sed` their values. Blank `SLACK_*` and other outbound-message keys in any copied `.env`.
 - REPORT ONLY. Do not edit files, commit, push, or post reviews or comments anywhere (GitHub included).

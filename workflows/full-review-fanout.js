@@ -10,9 +10,10 @@ export const meta = {
 }
 
 const A = args || {}
-const missing = ['repoDir', 'diffCmd', 'contextFile', 'scratchpad', 'reviewers'].filter(k => !A[k])
+// skillDir must be absolute: agents Read the references by this path, and Read needs no `~`.
+const missing = ['repoDir', 'diffCmd', 'contextFile', 'scratchpad', 'reviewers', 'skillDir'].filter(k => !A[k])
 if (missing.length) throw new Error(`full-review-fanout: missing args ${missing.join(', ')}`)
-const SKILL = A.skillDir || '~/.claude/skills/full-review'
+const SKILL = A.skillDir
 
 // SKILL.md "Models"
 const SONNET = { model: 'sonnet', effort: 'high' }
@@ -22,8 +23,13 @@ const REVIEWER_MODEL = { context: OPUS, 'code-review': OPUS }
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
 const lower = s => SEVERITIES[Math.min(SEVERITIES.indexOf(s) + 1, SEVERITIES.length - 1)]
 
+const errors = {}
 const run = async (prompt, opts) => {
-  try { return await agent(prompt, { agentType: 'general-purpose', ...opts }) } catch { return null }
+  try { return await agent(prompt, { agentType: 'general-purpose', ...opts }) } catch (e) {
+    errors[opts.label] = String(e?.message || e)
+    log(`${opts.label} failed: ${errors[opts.label]}`)
+    return null
+  }
 }
 const retryOnce = async f => (await f()) ?? (await f())
 
@@ -38,8 +44,8 @@ const scope = [
 // ---- Step 2
 phase('Review')
 const raw = await parallel(A.reviewers.map(r => () =>
-  run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET) })
-    .then(out => ({ key: r.key, out: out ?? 'REVIEWER FAILED: agent returned nothing' }))))
+  retryOnce(() => run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET) }))
+    .then(out => ({ key: r.key, out: out ?? `REVIEWER FAILED: ${errors[`review:${r.key}`] || 'agent returned nothing'}` }))))
 
 // ---- merge-and-verify.md items 1-2 (barrier: dedup needs every reviewer's output)
 phase('Merge')
@@ -118,7 +124,7 @@ const checkPrompt = items =>
   `You are a proof checker. Read ${SKILL}/references/verifier.md and follow its "## Proof checker" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${scope}\n\nFindings:\n\n${items.map(f => `${block(f)}\n**Proof:** ${f.proof}\n**Verifier saw:** ${f.detail}`).join('\n\n')}`
 const byN = res => Object.fromEntries((res?.results || []).map(r => [r.n, r]))
 
-let verifyFailed = false, checkFailed = false
+let verifyFailed = false, checkFailed = false, secondLookFailed = false
 
 // ---- merge-and-verify.md item 3: pipeline, no barrier between batches
 const verified = findings.length === 0 ? [] : (await pipeline(batches,
@@ -135,8 +141,13 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
     const redo = rows.filter(f => !f.failed && ['critical', 'high'].includes(f.severity) && ['REFUTED', 'UNVERIFIED', 'NOT REPRODUCED'].includes(f.verdict))
       .map(f => ({ ...f, earlier: `${f.verdict}: ${f.detail}` }))
     if (!redo.length) return rows
-    const m = byN(await run(verifyPrompt(redo, 'Earlier verdict (may be wrong):'), { label: `second-look:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...OPUS }))
-    return rows.map(f => m[f.n] ? { ...f, ...m[f.n], secondLook: true } : f)
+    const res = await retryOnce(() => run(verifyPrompt(redo, 'Earlier verdict (may be wrong):'), { label: `second-look:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...OPUS }))
+    if (!res) secondLookFailed = true
+    const m = byN(res)
+    const redone = new Set(redo.map(f => f.n))
+    // The second look replaces the Sonnet row; its proof and regression must not leak through.
+    return rows.map(({ proof, regression, ...f }) => !redone.has(f.n) ? { ...f, proof, regression }
+      : { ...f, ...(m[f.n] || { verdict: 'UNVERIFIED', detail: res ? 'second look gave no verdict' : 'second look failed' }), secondLook: true })
   },
   async (rows, _, i) => {
     const proven = rows.filter(f => f.verdict === 'PROVEN')
@@ -147,7 +158,7 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
     return rows.map(f => f.verdict !== 'PROVEN' ? f
       : { ...f, check: res ? (m[f.n] || { verdict: 'REJECTED', detail: 'checker gave no verdict' }) : null })
   },
-)).flatMap((rows, i) => rows ?? batches[i].map(f => ({ ...f, verdict: 'UNVERIFIED', detail: 'verifier failed', failed: true })))
+)).flatMap((rows, i) => rows ?? (verifyFailed = true, batches[i].map(f => ({ ...f, verdict: 'UNVERIFIED', detail: 'verifier failed', failed: true }))))
 
 // Sort by verdict (merge-and-verify.md item 3)
 const sorted = verified.map(f => {
@@ -177,7 +188,7 @@ log(`${findings.length} merged findings: ${count('main')} main, ${count('preexis
 
 return {
   reviewers: merged.reviewers,
-  verifyFailed, proofCheckFailed: checkFailed,
+  verifyFailed, proofCheckFailed: checkFailed, secondLookFailed,
   liveHeader: merged.liveHeader,
   leftovers: merged.leftovers,
   semgrepSuppressed: merged.semgrepSuppressed,

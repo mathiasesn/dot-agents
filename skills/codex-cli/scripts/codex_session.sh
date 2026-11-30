@@ -33,7 +33,8 @@ usage:
   codex_session.sh show   --state-dir DIR <target>
   codex_session.sh reset  --state-dir DIR <target>
 
-Quote the prompt — it must be a single argument.
+Flags go before <target>. Quote the prompt — it must be a single argument; a prompt
+that starts with "-" works as is (everything after <target> is positional).
 EOF
     exit 64
 }
@@ -47,20 +48,20 @@ MODEL=""
 EFFORT=""
 SKIP_GIT_CHECK=""
 
-ARGS=()
+need_value() { [ $# -ge 2 ] || { echo "error: $1 needs a value" >&2; exit 64; }; }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --state-dir) STATE_DIR="$2"; shift 2 ;;
-        --sandbox) SANDBOX="$2"; shift 2 ;;
-        --model) MODEL="$2"; shift 2 ;;
-        --effort) EFFORT="$2"; shift 2 ;;
+        --state-dir) need_value "$@"; STATE_DIR="$2"; shift 2 ;;
+        --sandbox) need_value "$@"; SANDBOX="$2"; shift 2 ;;
+        --model) need_value "$@"; MODEL="$2"; shift 2 ;;
+        --effort) need_value "$@"; EFFORT="$2"; shift 2 ;;
         --skip-git-repo-check) SKIP_GIT_CHECK=1; shift ;;
         --) shift; break ;;
         -*) echo "error: unknown flag: $1" >&2; exit 64 ;;
-        *) ARGS+=("$1"); shift ;;
+        *) break ;;  # <target>: everything from here on is positional
     esac
 done
-ARGS+=("$@")
+ARGS=("$@")
 
 # Fail fast on missing dependencies and bad values — cheaper than a failed
 # (or worse, half-completed) codex run.
@@ -127,7 +128,7 @@ case "$SUBCOMMAND" in
         codex exec \
             "${EXEC_FLAGS[@]}" \
             -o "$LAST_FILE" \
-            "$PROMPT" \
+            -- "$PROMPT" \
             </dev/null \
             >"$EVENTS_FILE" \
             2>"$EVENTS_FILE.stderr" || {
@@ -159,7 +160,7 @@ case "$SUBCOMMAND" in
             "${EXEC_FLAGS[@]}" \
             -o "$LAST_FILE" \
             resume "$THREAD_ID" \
-            "$PROMPT" \
+            -- "$PROMPT" \
             </dev/null \
             >>"$EVENTS_FILE" \
             2>>"$EVENTS_FILE.stderr" || {

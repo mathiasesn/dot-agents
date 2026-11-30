@@ -3,6 +3,10 @@
 set -euo pipefail
 src="$(cd "$(dirname "$0")" && pwd)"
 dest="${1:-/workspace/repo}"
+if [ -e "$dest/.git" ]; then
+  echo "make_repo.sh: $dest already has a repo; pass a new destination" >&2
+  exit 1
+fi
 mkdir -p "$dest"
 cp -R "$src/base/." "$dest/"
 cd "$dest"

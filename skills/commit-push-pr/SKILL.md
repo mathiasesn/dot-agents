@@ -9,7 +9,7 @@ disable-model-invocation: true
 Follow the built-in commit and PR rules (attribution lines, HEREDOC messages). This skill only adds the rules below.
 
 ## Stop conditions
-- `git status` is clean: say so and stop.
+- `git status` is clean and nothing is unpushed (`git log @{u}..` is empty, or with no upstream, no commits ahead of the base): say so and stop. A clean tree with unpushed commits still gets pushed and a PR.
 - `gh pr view` finds a PR for this branch: push only and report that PR's URL. Do not create a second one.
 - A pre-commit hook fails: fix the cause and make a new commit. Never use `--no-verify` and never amend a commit you have already pushed.
 

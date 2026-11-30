@@ -51,7 +51,7 @@ After listing, stop. To act on a PR (fix, merge) the user asks separately. Revie
 
 ## Claiming
 
-A claim is a short PR comment carrying `<!-- review-queue:claim -->`. It is active for 24 hours, or until the claimer submits a review. The author's own claim never counts.
+A claim is a short PR comment carrying `<!-- review-queue:claim -->`. It counts only from someone with write access (owner, member or collaborator), and is active for 24 hours, or until the claimer submits a review. The author's own claim never counts.
 
 1. When the user picks a PR to review, or asks to claim one, claim it. Skip it for my own PRs or when the user says not to claim.
 

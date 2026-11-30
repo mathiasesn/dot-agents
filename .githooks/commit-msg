@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Block commit messages that contain internal names or secrets.
+set -euo pipefail
+# shellcheck source=patterns.sh
+. "$(dirname "$0")/patterns.sh"
+if grep -v '^#' "$1" | grep -aEiq -e "$PATTERN"; then
+  echo "ERROR: commit message matches blocked internal/secret pattern:" >&2
+  grep -v '^#' "$1" | grep -aEin -e "$PATTERN" >&2
+  exit 1
+fi

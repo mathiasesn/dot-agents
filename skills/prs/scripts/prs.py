@@ -27,6 +27,12 @@ from datetime import UTC, datetime
 
 CLAIM_MARKER = '<!-- review-queue:claim -->'
 CLAIM_BODY = f'Reviewing this one (claimed with /prs).\n\n{CLAIM_MARKER}'
+# Only people with write access can claim; anyone else could hide a PR from the queue.
+CLAIM_ASSOCIATIONS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
+
+
+def is_claim(body: str | None, association: str | None) -> bool:
+    return CLAIM_MARKER in (body or '') and association in CLAIM_ASSOCIATIONS
 CLAIM_HOURS = 24
 
 QUERY = """
@@ -41,7 +47,7 @@ query($q: String!, $me: String!) {
         reviewDecision mergeable
         reviewThreads(first: 100) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } }
         reviews(last: 50) { nodes { author { login } submittedAt } }
-        comments(last: 100) { nodes { author { login } body createdAt } }
+        comments(last: 100) { nodes { author { login } authorAssociation body createdAt } }
         timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt } } }
         myReviews: reviews(author: $me, last: 1) { nodes { state } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -74,10 +80,10 @@ def claim(a, gh) -> int:
     me = gh('api', 'user', '--jq', '.login').strip()
     base = f'repos/{a.repo}/issues/{a.number}'
     comments = [json.loads(line) for line in gh(
-        'api', '--paginate', f'{base}/comments', '--jq', '.[] | {id, login: .user.login, body, created_at}'
+        'api', '--paginate', f'{base}/comments', '--jq', '.[] | {id, login: .user.login, body, created_at, association: .author_association}'
     ).splitlines()]
-    claims = [c for c in comments if CLAIM_MARKER in (c['body'] or '')]
-    mine = [c['id'] for c in claims if c['login'] == me]
+    mine = [c['id'] for c in comments if c['login'] == me and CLAIM_MARKER in (c['body'] or '')]
+    claims = [c for c in comments if is_claim(c['body'], c['association'])]
     if a.mode == 'release':
         for cid in mine:
             gh('api', '-X', 'DELETE', f'repos/{a.repo}/issues/comments/{cid}')
@@ -195,7 +201,7 @@ def main() -> int:
         rerequested = bool(requested) and requested[-1] > max(others, default='')
         author = (n['author'] or {}).get('login')
         claimed_by = active_claimers(
-            [(c['author']['login'], c['createdAt']) for c in n['comments']['nodes'] if c['author'] and CLAIM_MARKER in (c['body'] or '')],
+            [(c['author']['login'], c['createdAt']) for c in n['comments']['nodes'] if c['author'] and is_claim(c['body'], c.get('authorAssociation'))],
             [(r['author']['login'], r['submittedAt']) for r in n['reviews']['nodes'] if r['author'] and r['submittedAt']],
             author, datetime.now(UTC),
         )

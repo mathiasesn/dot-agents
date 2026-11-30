@@ -7,7 +7,7 @@ description: >-
   prepare a PDF for an LLM/RAG pipeline, or import a PDF into notes (Obsidian,
   Notion, etc.). Trigger it even when the user just hands over a .pdf and asks for
   its contents in Markdown, and even if they don't say the word "MarkItDown".
-allowed-tools: Bash(markitdown *), Bash(uvx *), Bash(which *), Bash(pip install *), Bash(python3 -m pip install *), Bash(python3 -m markitdown *)
+allowed-tools: Bash(markitdown *), Bash(uvx --from 'markitdown[pdf]' markitdown *), Bash(which *), Bash(python3 -m markitdown *)
 ---
 
 # PDF to Markdown

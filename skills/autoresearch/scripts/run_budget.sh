@@ -6,7 +6,8 @@
 #   run_budget.sh 300 run.log -- uv run train.py
 #
 # Exit status: the command's own status, or 124 if it hit the time budget
-# (same convention as coreutils `timeout`). A timeout is not a failure of the
+# (same convention as coreutils `timeout`), or 137 if it also ignored SIGTERM and
+# was killed after the 10s grace period. Treat both 124 and 137 as "hit the budget". A timeout is not a failure of the
 # harness — partial output is still in the log and the metric may be present.
 set -u
 
@@ -21,6 +22,11 @@ shift 3
 if [ "$#" -eq 0 ]; then
   echo "run_budget.sh: no command given after --" >&2
   exit 2
+fi
+
+if ! { : >> "$logfile"; } 2>/dev/null; then
+  echo "run_budget.sh: cannot write logfile $logfile" >&2
+  exit 1
 fi
 
 start=$(date +%s)

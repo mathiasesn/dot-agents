@@ -11,6 +11,7 @@ flowchart TB
     REPO --> CMDS["commands/\nSlash-command workflows"]
     REPO --> AGENTS["agents/\nSubagent definitions"]
     REPO --> INST["instructions/\nAGENTS.md, CLAUDE.md, REVIEW.md, RTK.md"]
+    REPO --> WF["workflows/\nClaude Code workflow scripts"]
     REPO --> MCP["mcp.json\nCanonical MCP servers"]
     REPO --> SYNC["sync.sh -> scripts/sync.py\nIdempotent multi-harness wiring"]
 ```
@@ -37,7 +38,7 @@ flowchart TD
     CHANGE -->|"Edit existing skill or instruction"| LIVE["Live immediately via symlinks\n(Claude Code, Codex, Pi, OpenCode)\nand skills.json (Antigravity skills)"]
     CHANGE -->|"Edit existing command or agent"| RESYNC["Re-run ./sync.sh"]
     CHANGE -->|"Edit Antigravity plugin inputs\n(commands, agents, rules, mcp.json)"| RESYNC
-    CHANGE -->|"Add or remove a skill, command, or agent"| RESYNC
+    CHANGE -->|"Add or remove a skill, command, agent or workflow"| RESYNC
     RESYNC --> PRUNE["Links new items, regenerates plugin,\nand prunes stale Antigravity entries"]
 ```
 
@@ -57,7 +58,8 @@ Antigravity plugin. Codex receives skills and `AGENTS.md` only.
 ./sync.sh --only antigravity,claude
 ```
 
-Any replaced non-symlink file or directory is backed up to `~/.dot-agents-backup/<timestamp>/`.
+Any replaced non-symlink file or directory is backed up to `~/.dot-agents-backup/<timestamp>/`
+(paths outside `~` under `_abs/`). A replaced symlink is logged with its old target.
 
 ## Bootstrapping a remote machine
 
@@ -67,14 +69,19 @@ git -C ~/code/dot-agents config core.hooksPath .githooks
 ~/code/dot-agents/sync.sh
 ```
 
-`sync.sh` also sets `core.hooksPath` for the checkout, so the secret guard is active.
+`sync.sh` also sets `core.hooksPath` for the checkout (except with `--dry-run`), so the secret guard is active.
+The hooks check generic secret shapes; internal names (hosts, repos, companies) go one ERE per line in the
+untracked `~/.config/dot-agents/blocked-patterns` (or `$DOT_AGENTS_BLOCKLIST`), so copy that file to every machine.
 It honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
 
 It installs skills, commands, agents, Claude Code workflows, instructions and MCP servers. It does not create the
 user-specific files some skills read: `~/.claude/TASK-CONTEXT.md`,
 `~/.claude/hooks/pr_post_guard.py`, `~/.claude/hooks/block-destructive-git.py`,
+`~/.claude/hooks/pr_code_container.py` (blocks another author's PR code on the host),
 `~/.claude/evals/stage.sh`, and the
 `claude-sync` skill. Create them before using plan-task, orchestrate, full-review,
 ship-spec, address-review or learn-from-prs; those skills stop and name a missing file.
+These hooks are Claude Code only: Codex, Pi, OpenCode and Antigravity get none of these guards,
+so the review skills' isolation rules are prose there.
 Scripts run from their skill directory; a few older examples spell out
 `~/.claude/skills/...`, which only exists in a Claude Code install.

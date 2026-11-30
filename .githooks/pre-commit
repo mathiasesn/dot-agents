@@ -2,25 +2,33 @@
 # Prevent internal company repo names, hostnames, SSH keys, or secrets from entering this public repo.
 set -euo pipefail
 
-PATTERN='(-----BEGIN [A-Z ]*PRIVATE KEY-----|ssh-(rsa|ed25519|dss) |github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-(proj-[A-Za-z0-9_-]{20,}|ant-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})'
+# shellcheck source=patterns.sh
+. "$(dirname "$0")/patterns.sh"
 
-# Check staged diff (added lines only), skipping this hook itself. Read the
+# Check staged diff (added lines only), the hooks included. Read the
 # diff as text and keep every added line inside a hunk, including content that
 # starts with '+' and NUL-containing binary content.
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-git diff --cached -U0 --text -- . ':!.githooks/pre-commit' |
+git diff --cached -U0 --text |
   awk '/^diff --git /{h=0} /^@@/{h=1; next} h && /^\+/{print}' > "$tmp"
-if [ -s "$tmp" ] && grep -aEiq "$PATTERN" "$tmp"; then
+if [ -s "$tmp" ] && grep -aEiq -e "$PATTERN" "$tmp"; then
   echo "ERROR: staged changes match blocked internal/secret pattern:" >&2
-  grep -aEin "$PATTERN" "$tmp" >&2
+  grep -aEin -e "$PATTERN" "$tmp" >&2
   exit 1
 fi
 
-# Run the PR helper tests when their sources are staged.
-if git diff --cached --name-only | grep -q '^skills/prs/scripts/'; then
-  if ! python3 skills/prs/scripts/test_prs.py >/dev/null; then
-    echo "ERROR: skills/prs/scripts/test_prs.py failed" >&2
+# Run a test when its sources are staged. The tests need Python 3.11+, so use uv
+# when it is there rather than whatever python3 the host has.
+run_py() {
+  if command -v uv >/dev/null; then uv run -q --no-project --python '>=3.11' python "$@"; else python3 "$@"; fi
+}
+staged=$(git diff --cached --name-only)
+check() {  # check <path regex> <test file>
+  if grep -qE "$1" <<<"$staged" && ! run_py "$2" >/dev/null; then
+    echo "ERROR: $2 failed" >&2
     exit 1
   fi
-fi
+}
+check '^skills/prs/scripts/' skills/prs/scripts/test_prs.py
+check '^(scripts/|sync\.sh|\.githooks/)' scripts/test_sync.py
