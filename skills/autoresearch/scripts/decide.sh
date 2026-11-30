@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Decide whether a new metric beats the best-so-far, given the optimization
-# direction and a noise margin. Float-safe (awk), so the loop never depends on
-# the agent doing floating-point arithmetic by hand across many iterations.
+# direction and a noise margin. Uses Python 3 exact rational arithmetic, so the
+# loop never depends on floating-point rounding or hand arithmetic.
 #
 # Usage: decide.sh <min|max> <best> <new> [margin]
 #   decide.sh min 1.2840 1.2715 0.0005   -> better
@@ -30,14 +30,22 @@ num='^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$'
 [[ $margin =~ $num && $margin != -* ]] || { echo "decide.sh: margin must be a number >= 0, got '$margin'" >&2; exit 3; }
 
 # Failed iteration (no metric, or nan/inf from a diverged run) counts as worse,
-# so the loop reverts and moves on. awk would otherwise treat these as numbers.
+# so the loop reverts and moves on.
 [[ $new =~ $num ]] || { echo worse; exit 2; }
 
-awk -v dir="$dir" -v best="$best" -v new="$new" -v m="$margin" 'BEGIN {
-  # "imp" is the improvement measured in the good direction (always: bigger = better).
-  if (dir == "min") imp = best - new; else imp = new - best;
-  if      (imp >  m) { print "better"; ex = 0 }
-  else if (imp < -m) { print "worse";  ex = 2 }
-  else               { print "equal";  ex = 1 }
-  exit ex
-}'
+python3 - "$dir" "$best" "$new" "$margin" <<'PY'
+import sys
+from fractions import Fraction
+
+direction, best, new, margin = sys.argv[1:]
+best, new, margin = map(Fraction, (best, new, margin))
+improvement = best - new if direction == "min" else new - best
+if improvement > margin:
+    print("better")
+    sys.exit(0)
+if improvement < -margin:
+    print("worse")
+    sys.exit(2)
+print("equal")
+sys.exit(1)
+PY

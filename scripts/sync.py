@@ -53,8 +53,10 @@ class Syncer:
     def _backup_path(self, dst: Path) -> Path:
         # Mirror the full path for destinations outside HOME so same-named files
         # (e.g. CLAUDE_CONFIG_DIR/AGENTS.md and CODEX_HOME/AGENTS.md) don't collide.
-        if dst.is_relative_to(HOME):
-            return self.backup_root / dst.relative_to(HOME)
+        dst = dst.parent.resolve() / dst.name
+        home = HOME.resolve()
+        if dst.is_relative_to(home):
+            return self.backup_root / dst.relative_to(home)
         return self.backup_root / "_abs" / dst.relative_to(dst.anchor)
 
     def _backup(self, dst: Path):
@@ -424,16 +426,35 @@ class Syncer:
     def sync_pi(self):
         self.log("[pi]")
         pdir = self.pi_dir()
-        for sk in self.list_skills():
+        skills = self.list_skills()
+        old_roots = set()
+        for sk in skills:
+            link = pdir / "skills" / sk.name
+            if link.is_symlink() and not link.exists():
+                target = Path(os.readlink(link))
+                if (
+                    target.is_absolute()
+                    and target.name == sk.name
+                    and target.parent.name == "skills"
+                ):
+                    old_roots.add(target.parent.parent)
+        for sk in skills:
             self.ensure_symlink(pdir / "skills" / sk.name, sk)
         self._prune_links(pdir / "skills")
         # Keep AGENTS.md and prompts links for fresh machines too.
-        for name, src in (
-            ("AGENTS.md", REPO / "instructions" / "AGENTS.md"),
-            ("prompts", REPO / "commands"),
+        for name, relative in (
+            ("AGENTS.md", Path("instructions/AGENTS.md")),
+            ("prompts", Path("commands")),
         ):
             dst = pdir / name
-            if dst.exists() or dst.is_symlink():
+            src = REPO / relative
+            if (
+                dst.is_symlink()
+                and not dst.exists()
+                and any(Path(os.readlink(dst)) == root / relative for root in old_roots)
+            ):
+                self.ensure_symlink(dst, src)
+            elif dst.exists() or dst.is_symlink():
                 if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
                     self.log(f"  skip {dst} (exists, not managed by dot-agents)")
             else:
@@ -542,9 +563,14 @@ def main():
             syncer.load_json(path)
 
     if not args.dry_run and (REPO / ".git").exists():
-        subprocess.run(
-            ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"], check=False
-        )
+        try:
+            subprocess.run(
+                ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"],
+                check=True,
+            )
+        except (subprocess.CalledProcessError, OSError) as e:
+            print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
+            raise SystemExit(1)
 
     try:
         for h in targets:

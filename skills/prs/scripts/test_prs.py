@@ -1,6 +1,20 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
 from datetime import UTC, datetime
+from unittest.mock import patch
 
-from prs import CLAIM_BODY, active_claimers, claim, is_claim, status
+import prs
+from prs import (
+    CLAIM_BODY,
+    active_claimers,
+    claim,
+    is_claim,
+    rerequested_changes,
+    status,
+)
 
 now = datetime(2026, 11, 17, 12, tzinfo=UTC)
 claims = [('ann', '2026-11-17T10:00:00Z'), ('bob', '2026-11-16T10:00:00Z'), ('cat', '2026-11-17T09:00:00Z'), ('dev', '2026-11-17T11:00:00Z')]
@@ -27,6 +41,64 @@ assert status(pr(draft=True), 'mine') == 'draft'
 assert status(pr(open_threads=1, decision='REVIEW_REQUIRED'), 'mine') == 'respond'
 assert status(pr(claimed_by=['other']), 'review') == 'taken'
 assert status(pr(my_last_review=True), 'review') == 're-review'
+
+
+def review(login, state, day):
+    return {'author': {'login': login}, 'state': state, 'submittedAt': f'2025-01-{day:02}T00:00:00Z'}
+
+
+def request(reviewer, day):
+    return {'requestedReviewer': reviewer, 'createdAt': f'2025-01-{day:02}T00:00:00Z'}
+
+
+alice = {'__typename': 'User', 'login': 'alice'}
+bob = {'__typename': 'User', 'login': 'bob'}
+team = {'__typename': 'Team', 'slug': 'alice', 'organization': {'login': 'example'}}
+changes = [review('alice', 'CHANGES_REQUESTED', 2)]
+assert not rerequested_changes(changes, [request(bob, 3)], 'me')
+assert not rerequested_changes(changes, [request(team, 3)], 'me')
+assert not rerequested_changes(changes, [request(None, 3)], 'me')
+assert not rerequested_changes(changes, [request({'login': 'alice'}, 3)], 'me')
+assert not rerequested_changes(changes, [request({'__typename': 'Bot', 'login': 'alice'}, 3)], 'me')
+assert not rerequested_changes(changes, [request(alice, 2)], 'me')
+assert rerequested_changes(changes, [request(alice, 3)], 'me')
+assert rerequested_changes(changes + [review('bob', 'APPROVED', 4)], [request(alice, 3)], 'me')
+assert not rerequested_changes(changes + [review('alice', 'APPROVED', 4)], [request(alice, 3)], 'me')
+assert rerequested_changes(changes + [review('alice', 'COMMENTED', 4)], [request(alice, 3)], 'me')
+assert not rerequested_changes(changes + [review('bob', 'CHANGES_REQUESTED', 2)], [request(alice, 3)], 'me')
+assert rerequested_changes(changes + [review('bob', 'CHANGES_REQUESTED', 2)], [request(alice, 3), request(bob, 3)], 'me')
+assert not rerequested_changes([review('me', 'CHANGES_REQUESTED', 2)], [request({'__typename': 'User', 'login': 'me'}, 3)], 'me')
+
+# Exercise the GraphQL-to-status path with realistic user and team event shapes.
+node = {
+    'number': 1, 'title': 'Example', 'url': 'https://example.invalid/1', 'headRefName': 'branch',
+    'isDraft': False, 'createdAt': '2025-01-01T00:00:00Z', 'updatedAt': '2025-01-03T00:00:00Z',
+    'additions': 1, 'deletions': 1, 'repository': {'nameWithOwner': 'example/repo'},
+    'author': {'login': 'me'}, 'reviewDecision': 'CHANGES_REQUESTED', 'mergeable': 'MERGEABLE',
+    'reviewThreads': {'nodes': []}, 'reviews': {'nodes': changes}, 'comments': {'nodes': []},
+    'timelineItems': {'nodes': []}, 'myReviews': {'nodes': []},
+    'commits': {'nodes': [{'commit': {'statusCheckRollup': {'state': 'SUCCESS'}}}]},
+}
+
+
+def fake_search(cmd, **kwargs):
+    if cmd[2] == 'user':
+        result = 'me\n'
+    else:
+        query = next(arg for arg in cmd if arg.startswith('query='))
+        assert 'requestedReviewer { __typename ... on User { login } }' in query
+        assert 'reviews(last: 50) { nodes { author { login } submittedAt state } pageInfo { hasPreviousPage } }' in query
+        result = json.dumps({'data': {'search': {'issueCount': 1, 'nodes': [node]}}})
+    return subprocess.CompletedProcess(cmd, 0, result, '')
+
+
+for reviewer, truncated, expected in ((alice, False, 'waiting'), (bob, False, 'fix'), (team, False, 'fix'), (alice, True, 'fix')):
+    node['reviews']['pageInfo'] = {'hasPreviousPage': truncated}
+    node['timelineItems']['nodes'] = [request(reviewer, 3)]
+    output = io.StringIO()
+    with patch.object(sys, 'argv', ['prs.py', 'mine', '--json']), patch.object(prs.subprocess, 'run', side_effect=fake_search), contextlib.redirect_stdout(output):
+        assert prs.main() == 0
+    assert json.loads(output.getvalue())['prs'][0]['status'] == expected
 
 
 class Args:

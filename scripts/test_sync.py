@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,12 +17,27 @@ class SyncTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.home)
+        self.repo = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.repo)
+        for pattern in (
+            "scripts/sync.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
+            "commands/*.md", "agents/*.md", "workflows/*.js",
+        ):
+            for src in REPO.glob(pattern):
+                dst = self.repo / src.relative_to(REPO)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
 
-    def sync(self, *args, env=None, ok=True):
+    def sync(self, *args, env=None, ok=True, cwd=None, script=None):
         e = {k: v for k, v in os.environ.items()
-             if k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
-        e.update(HOME=str(self.home), **(env or {}))
-        r = subprocess.run(["python3", str(SYNC), *args], env=e, capture_output=True, text=True)
+             if not k.startswith("GIT_")
+             and k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
+        e.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        e.update(env or {})
+        r = subprocess.run(
+            [sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
+            env=e, cwd=cwd, capture_output=True, text=True, check=False,
+        )
         if ok:
             self.assertEqual(r.returncode, 0, r.stderr)
         return r
@@ -29,7 +45,7 @@ class SyncTest(unittest.TestCase):
     def test_links_and_idempotent(self):
         self.sync()
         handoff = self.home / ".claude" / "skills" / "handoff"
-        self.assertEqual(handoff.resolve(), REPO / "skills" / "handoff")
+        self.assertEqual(handoff.resolve(), self.repo / "skills" / "handoff")
         self.assertNotIn("link ", self.sync().stdout)
 
     def test_dry_run_writes_nothing(self):
@@ -47,11 +63,82 @@ class SyncTest(unittest.TestCase):
         texts = sorted(p.read_text() for p in (self.home / ".dot-agents-backup").rglob("AGENTS.md"))
         self.assertEqual(texts, ["mine-claude", "mine-codex"])
 
+    def test_relative_config_backups_survive_multiple_runs(self):
+        cwd = self.home / "work" / "nested"
+        cwd.mkdir(parents=True)
+        cfg = self.home / "cfg"
+        cfg.mkdir()
+        agents = cfg / "AGENTS.md"
+        env = {"CODEX_HOME": "../../cfg"}
+        agents.write_text("original")
+        self.sync("--only", "codex", env=env, cwd=cwd)
+        agents.unlink()
+        agents.write_text("later")
+        self.sync("--only", "codex", env=env, cwd=cwd)
+        root = self.home / ".dot-agents-backup"
+        backups = list(root.glob("*/cfg/AGENTS.md"))
+        self.assertEqual(sorted(p.read_text() for p in backups), ["later", "original"])
+
+    def test_backup_resolves_parent_without_following_leaf(self):
+        real = self.home / "real"
+        real.mkdir()
+        alias = self.home / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        (real / "AGENTS.md").write_text("original")
+        stale = self.home / ".gemini" / "config" / "plugins" / "dot-agents" / "agents" / "stale.md"
+        stale.parent.mkdir(parents=True)
+        stale.symlink_to(self.home / "missing")
+        home_alias = self.home / "home-alias"
+        home_alias.symlink_to(self.home, target_is_directory=True)
+        self.sync("--only", "codex,antigravity",
+                  env={"CODEX_HOME": str(alias), "HOME": str(home_alias)})
+        root = self.home / ".dot-agents-backup"
+        self.assertEqual([p.read_text() for p in root.glob("*/real/AGENTS.md")], ["original"])
+        backup = next(root.iterdir()) / ".gemini/config/plugins/dot-agents/agents/stale.md"
+        self.assertTrue(backup.is_symlink())
+        self.assertEqual(backup.readlink(), self.home / "missing")
+
     def test_claude_json_follows_config_dir(self):
         cdir = self.home / "cc"
         self.sync("--only", "claude", env={"CLAUDE_CONFIG_DIR": str(cdir)})
         self.assertIn("mcpServers", json.loads((cdir / ".claude.json").read_text()))
         self.assertFalse((self.home / ".claude.json").exists())
+
+    def test_git_config_failure_aborts_before_harness_writes(self):
+        repo = self.home / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SYNC, repo / "scripts" / "sync.py")
+        shutil.copy2(REPO / "mcp.json", repo / "mcp.json")
+        script = repo / "scripts" / "sync.py"
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"],
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], env=env, check=True)
+        (repo / ".git" / "config.lock").touch()
+        result = self.sync("--only", "codex", script=script, ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not lock config file", result.stderr)
+        self.assertIn("failed to configure Git hooks", result.stderr)
+        self.assertNotIn("Done.", result.stdout)
+        self.assertFalse((self.home / ".codex").exists())
+        self.sync("--dry-run", "--only", "codex", script=script)
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_missing_git_and_archive_without_git(self):
+        repo = self.home / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SYNC, repo / "scripts" / "sync.py")
+        shutil.copy2(REPO / "mcp.json", repo / "mcp.json")
+        script = repo / "scripts" / "sync.py"
+        env = {"PATH": str(self.home / "empty-path")}
+        (repo / ".git").mkdir()
+        result = self.sync("--only", "codex", script=script, env=env, ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to configure Git hooks", result.stderr)
+        self.assertFalse((self.home / ".codex").exists())
+        self.sync("--dry-run", "--only", "codex", script=script, env=env)
+        (repo / ".git").rename(repo / "not-git")
+        self.sync("--only", "codex", script=script, env=env)
+        self.assertTrue((self.home / ".codex" / "AGENTS.md").is_symlink())
 
     def test_bad_json_aborts_before_any_write(self):
         for bad in ("{bad", "[1,2]"):
@@ -65,11 +152,61 @@ class SyncTest(unittest.TestCase):
         cfg = self.home / ".gemini" / "config" / "skills.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"entries": [
-            {"path": 5}, {"path": "/nonexistent/x"}, {"path": str(REPO / "skills")}]}))
+            {"path": 5}, {"path": "/nonexistent/x"}, {"path": str(self.repo / "skills")}]}))
         self.sync("--only", "antigravity")
         self.sync("--only", "antigravity")
         paths = [e["path"] for e in json.loads(cfg.read_text())["entries"]]
-        self.assertEqual(paths, ["/nonexistent/x", str(REPO / "skills")])
+        self.assertEqual(paths, ["/nonexistent/x", str(self.repo / "skills")])
+
+    def test_pi_repairs_links_after_repo_moves(self):
+        old = self.home / "old"
+        (old / "scripts").mkdir(parents=True)
+        (old / "skills" / "handoff").mkdir(parents=True)
+        (old / "instructions").mkdir()
+        (old / "commands").mkdir()
+        shutil.copy2(SYNC, old / "scripts" / "sync.py")
+        shutil.copy2(REPO / "mcp.json", old / "mcp.json")
+        (old / "skills" / "handoff" / "SKILL.md").write_text("skill")
+        (old / "instructions" / "AGENTS.md").write_text("instructions")
+        self.sync("--only", "pi", script=old / "scripts" / "sync.py")
+        new = self.home / "new"
+        old.rename(new)
+        pi = self.home / ".pi" / "agent"
+        self.sync("--dry-run", "--only", "pi", script=new / "scripts" / "sync.py")
+        self.assertFalse((pi / "AGENTS.md").exists())
+        self.sync("--only", "pi", script=new / "scripts" / "sync.py")
+        self.assertEqual((pi / "AGENTS.md").resolve(), new / "instructions" / "AGENTS.md")
+        self.assertEqual((pi / "prompts").resolve(), new / "commands")
+        self.assertEqual((pi / "skills" / "handoff").resolve(), new / "skills" / "handoff")
+
+    def test_pi_preserves_custom_paths(self):
+        pi = self.home / ".pi" / "agent"
+        (pi / "skills").mkdir(parents=True)
+        (pi / "skills" / "handoff").symlink_to(self.home / "old" / "skills" / "handoff")
+        agents = pi / "AGENTS.md"
+        prompts = pi / "prompts"
+        agents.symlink_to(self.home / "unrelated" / "instructions" / "AGENTS.md")
+        prompts.symlink_to(self.home / "old" / "custom-commands")
+        self.sync("--only", "pi")
+        self.assertEqual(agents.readlink(), self.home / "unrelated" / "instructions" / "AGENTS.md")
+        self.assertEqual(prompts.readlink(), self.home / "old" / "custom-commands")
+        prompts.unlink()
+        custom = self.home / "custom"
+        custom.mkdir()
+        prompts.symlink_to(custom)
+        skill = pi / "skills" / "handoff"
+        skill.unlink()
+        skill.symlink_to(self.home / "old" / "skills" / "handoff")
+        self.sync("--only", "pi")
+        self.assertEqual(prompts.readlink(), custom)
+        agents.unlink()
+        prompts.unlink()
+        agents.write_text("custom instructions")
+        prompts.mkdir()
+        self.sync("--only", "pi")
+        self.assertEqual(agents.read_text(), "custom instructions")
+        self.assertTrue(prompts.is_dir())
+        self.assertFalse(prompts.is_symlink())
 
     def test_relink_logs_old_target(self):
         link = self.home / ".codex" / "skills" / "handoff"

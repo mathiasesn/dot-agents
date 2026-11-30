@@ -6,9 +6,9 @@
 #   run_budget.sh 300 run.log -- uv run train.py
 #
 # Exit status: the command's own status, or 124 if it hit the time budget
-# (same convention as coreutils `timeout`), or 137 if it also ignored SIGTERM and
-# was killed after the 10s grace period. Treat both 124 and 137 as "hit the budget". A timeout is not a failure of the
-# harness — partial output is still in the log and the metric may be present.
+# (same convention as coreutils `timeout`), or 137 if killed during escalation.
+# Treat both 124 and 137 as "hit the budget". Partial output is still in the log
+# and the metric may be present.
 set -u
 
 budget="${1:?usage: run_budget.sh <seconds> <logfile> -- <command...>}"
@@ -30,14 +30,29 @@ if ! { : >> "$logfile"; } 2>/dev/null; then
 fi
 
 start=$(date +%s)
-# --kill-after gives a SIGKILL grace period if the command ignores SIGTERM.
-timeout --kill-after=10s "$budget" "$@" 2>&1 | tee "$logfile"
-pipe_status=("${PIPESTATUS[@]}")
-status="${pipe_status[0]}"
-log_status="${pipe_status[1]:-0}"
-if [ "$log_status" -ne 0 ]; then
-  echo "run_budget.sh: cannot write logfile $logfile" >&2
-  exit 1
+completion_marker=$(mktemp) || { echo "run_budget.sh: cannot create completion marker" >&2; exit 1; }
+trap 'rm -f "$completion_marker"' EXIT
+# Timeout supervises the pipeline, not just the command. Its process group also
+# contains children that inherit the pipe after their parent has exited.
+# shellcheck disable=SC2016 # The quoted script is expanded by the child shell.
+timeout --kill-after=10s "$budget" bash -c '
+  logfile=$1; completion_marker=$2; shift 2
+  "$@" 2>&1 | tee "$logfile"
+  pipe_status=("${PIPESTATUS[@]}")
+  if [ "${pipe_status[1]}" -ne 0 ]; then
+    echo "run_budget.sh: cannot write logfile $logfile" >&2
+    exit 1
+  fi
+  printf done > "$completion_marker"
+  exit "${pipe_status[0]}"
+' bash "$logfile" "$completion_marker" "$@" <&0 &
+timeout_pid=$!
+wait "$timeout_pid"
+status=$?
+if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ ! -s "$completion_marker" ]; then
+  # The pipeline shell may have died before a TERM-resistant child. Escalate
+  # after timeout returns rather than leaving that child running indefinitely.
+  kill -KILL -- "-$timeout_pid" 2>/dev/null || :
 fi
 end=$(date +%s)
 

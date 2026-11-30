@@ -48,6 +48,7 @@ so an injected page can otherwise become code execution as you.
 
 ## Phase 1 — Set up the harness
 
+- Check that the isolated environment has GNU `timeout` and Python 3 for the helper scripts.
 - Stop unless `git status --porcelain` is empty: uncommitted work would ride onto the branch and the
   first revert's `git reset --hard` would delete it. Ask the user to commit or stash, or run the loop
   in a worktree (git-worktree skill).
@@ -90,7 +91,7 @@ Each iteration:
    notice.
 
 4. **Measure** — extract the metric from `run.log` via the agreed pattern. A run that errored or hit
-   the budget (exit 124) with no extractable metric is a **failed iteration** — pass an empty metric to
+   the budget (exit 124 or 137) with no extractable metric is a **failed iteration** — pass an empty metric to
    `decide.sh` and it returns "worse".
 
 5. **Decide vs the best-so-far metric** (the metric of the last `baseline`/`keep(better)` row in

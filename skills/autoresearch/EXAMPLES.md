@@ -65,8 +65,8 @@ git add train.py && git commit -q -m "iter N: <hypothesis>"
 git reset --hard HEAD && git clean -fd -- train.py   # restores train.py; excluded results.tsv/run.log survive
 ```
 
-`decide.sh` does the float comparison and margin logic so the loop never relies on
-hand-done arithmetic; an empty or non-numeric `$new` (errored, budget-hit or diverged-to-`nan` run) returns `worse`.
+`decide.sh` uses Python 3 to compare decimal inputs exactly, including at the noise margin.
+An empty or non-numeric `$new` (errored, budget-hit or diverged-to-`nan` run) returns `worse`.
 
 ## Adapting to non-ML targets
 

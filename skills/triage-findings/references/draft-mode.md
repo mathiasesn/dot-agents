@@ -4,6 +4,8 @@ Read in full when Step 0 picks draft mode (SKILL.md). Step numbers below refer t
 
 Needs a PR. If the report's target is not a PR and the argument names none, ask for it. Read `gh pr view <n> --json headRefOid,files,url` and the diff (`gh pr diff <n>`), and the existing review threads and review bodies (bot ones included) so you don't repeat a point someone already made. Default such a finding to **n** as a new comment; when you have a run that adds to an open thread or body point, offer it as a reply in that thread instead. /review-pr posts these with its thread replies.
 
+**Draft-only handoff from `/review-pr`:** Use only the reproduced rows and evidence provided by the caller, pinned to its `HEAD_SHA`. Apply the comment rules below to propose an event, body, inline comments (with anchors) and thread replies; return them to the caller with any gaps. Do not prompt the user, ask for approval, write files or logs, or make GitHub writes. Do not run new tests or mutations; use only the caller's evidence and omit unverified claims or untested suggestions. Skip the interactive finding-by-finding questions, the latest-head check and the entire Post section below. The caller alone selects the final draft, seeks approval, checks the current head and publishes. Ordinary interactive draft mode still follows the rest of this file.
+
 ### Present one finding at a time
 
 Re-read the code at the PR head (the report's **Repo dir**, or `git show <headRefOid>:<path>`). Show:

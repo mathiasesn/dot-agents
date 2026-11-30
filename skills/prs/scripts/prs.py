@@ -46,9 +46,14 @@ query($q: String!, $me: String!) {
         author { login }
         reviewDecision mergeable
         reviewThreads(first: 100) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } }
-        reviews(last: 50) { nodes { author { login } submittedAt } }
+        reviews(last: 50) { nodes { author { login } submittedAt state } pageInfo { hasPreviousPage } }
         comments(last: 100) { nodes { author { login } authorAssociation body createdAt } }
-        timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt } } }
+        timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
+          nodes { ... on ReviewRequestedEvent {
+            createdAt
+            requestedReviewer { __typename ... on User { login } }
+          } }
+        }
         myReviews: reviews(author: $me, last: 1) { nodes { state } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       }
@@ -73,6 +78,32 @@ def active_claimers(claims: list[tuple[str, str]], reviews: list[tuple[str, str]
         and last_review.get(login, '') < at
         and (now - datetime.fromisoformat(at)).total_seconds() < CLAIM_HOURS * 3600
     })
+
+
+def rerequested_changes(reviews: list[dict], requests: list[dict], me: str) -> bool:
+    """Every outstanding change requester must have a newer individual request."""
+    latest: dict[str, tuple[str, str]] = {}
+    for review in reviews:
+        login = (review.get('author') or {}).get('login')
+        at, state = review.get('submittedAt'), review.get('state')
+        if not login or login.lower() == me.lower() or not at or state not in ('CHANGES_REQUESTED', 'APPROVED'):
+            continue
+        login = login.lower()
+        if login not in latest or at > latest[login][0]:
+            latest[login] = (at, state)
+    outstanding = {login: at for login, (at, state) in latest.items() if state == 'CHANGES_REQUESTED'}
+    requested: dict[str, str] = {}
+    for event in requests:
+        if not event:
+            continue
+        reviewer = event.get('requestedReviewer') or {}
+        if reviewer.get('__typename') != 'User':
+            continue  # A team request does not identify which member reviewed.
+        login, at = reviewer.get('login'), event.get('createdAt')
+        if login and at:
+            login = login.lower()
+            requested[login] = max(requested.get(login, ''), at)
+    return bool(outstanding) and all(requested.get(login, '') > at for login, at in outstanding.items())
 
 
 def claim(a, gh) -> int:
@@ -195,10 +226,9 @@ def main() -> int:
         if not n:
             continue
         commit = (n['commits']['nodes'] or [{}])[0].get('commit') or {}
-        # Review re-requested after the last review by someone else: the ball is back with reviewers.
-        others = [r['submittedAt'] for r in n['reviews']['nodes'] if (r['author'] or {}).get('login') != me and r['submittedAt']]
-        requested = [e['createdAt'] for e in n['timelineItems']['nodes'] if e]
-        rerequested = bool(requested) and requested[-1] > max(others, default='')
+        rerequested = not n['reviews'].get('pageInfo', {}).get('hasPreviousPage') and rerequested_changes(
+            n['reviews']['nodes'], n['timelineItems']['nodes'], me,
+        )
         author = (n['author'] or {}).get('login')
         claimed_by = active_claimers(
             [(c['author']['login'], c['createdAt']) for c in n['comments']['nodes'] if c['author'] and is_claim(c['body'], c.get('authorAssociation'))],

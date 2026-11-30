@@ -82,8 +82,9 @@ the screenshots.
 3. The script writes these files to the run folder:
    - `release-test.csv`: all rows
    - `group-<type>.json`: one file per `Type`
-4. The script stops with an error if a row has no ID or if two rows have the same ID. If it
-   stops, show the error to the user and do not continue.
+4. The script stops with an error for malformed CSV, inconsistent row widths, missing or
+   duplicate IDs, or invalid or colliding group filenames. These validation failures leave
+   earlier output unchanged. If it stops, show the error to the user and do not continue.
 
 Run every row, unless its `Test method` cell tells you not to:
 
@@ -184,12 +185,19 @@ jq 'map_values(del(.password))' <accounts-file>
   prints the code it ran, with the typed text, so throw its output away and print only whether
   it worked (a failed `fill` exits with 1):
 
-  Before any fill, read the current page origin and require it to equal the configured
-  staging origin. If it differs, fail the row without filling the password:
+  Before any fill, read the current page origin and require it to equal the origin of the
+  configured staging URL. If the command, parsing or comparison fails, fail the row without
+  filling the password. Shell-quote the configured URL when substituting it below:
 
   ```bash
-  origin=$(npx -y @playwright/cli@0.1.22 -s=rt-<type> eval 'location.origin' 2>/dev/null)
-  [ "$origin" = "<config.staging_url without its trailing slash>" ] || { echo "origin check failed"; exit 1; }
+  origin=$(npx -y @playwright/cli@0.1.22 -s=rt-<type> --raw eval 'location.origin' 2>/dev/null) || { echo "origin check failed"; exit 1; }
+  node -e '
+    try {
+      const actual = JSON.parse(process.argv[1]);
+      const url = new URL(process.argv[2]);
+      if (typeof actual !== "string" || !["http:", "https:"].includes(url.protocol) || actual !== url.origin) process.exit(1);
+    } catch { process.exit(1); }
+  ' "$origin" '<config.staging_url>' || { echo "origin check failed"; exit 1; }
   ```
 
   ```bash

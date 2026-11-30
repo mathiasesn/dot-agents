@@ -63,7 +63,6 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
     if (l === 'verify:2') return null
     if (l === 'verify:3') return res([7, 'NOT REPRODUCED', 'passed', '/sonnet/run.sh', true, 'no'], [8, 'REFUTED', 'nah'], [9, 'CONFIRMED', 'quoted', null, false])
     if (l === 'second-look:3') { if (t === 1) return null; return res([7, 'PROVEN', 'real crash']) }
-    if (l === 'proof-check:3') { assert.doesNotMatch(prompt, /\/sonnet\/run\.sh/); return res([7, 'UPHELD', 'ok']) }
     unexpected(l)
   })
   assert.deepEqual([tries['verify:2'], tries['second-look:3']], [2, 2])
@@ -71,10 +70,26 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
   assert.deepEqual([out.verifyFailed, out.proofCheckFailed, out.secondLookFailed], [true, false, false])
   assert.deepEqual([by[1].bucket, by[2].bucket, by[3].bucket, by[3].verified], ['dropped', 'unverified', 'unverified', 'no (verifier gave no verdict for this finding)'])
   assert.deepEqual([4, 5, 6].map(n => [by[n].bucket, by[n].verified]), [4, 5, 6].map(() => ['unverified', 'no (verifier failed)']))
-  assert.deepEqual([by[7].bucket, by[7].verified, by[7].regression], ['main', 'proven: real crash', 'unknown'])
+  assert.deepEqual([by[7].bucket, by[7].verified, by[7].regression], ['unverified', 'no (proven without a proof path)', 'unknown'])
   assert.deepEqual([by[8].bucket, by[8].verified], ['unverified', 'no (second look gave no verdict)'])
   assert.deepEqual([by[9].bucket, by[9].verified], ['main', 'quoted'])
-  assert.ok(prompts['proof-check:3'])
+  assert.ok(!calls.includes('proof-check:3'), 'second look must not reuse the stale Sonnet proof')
+}
+
+// Proof paths: missing and blank never reach the checker; valid paths still do.
+{
+  const { out, by, calls, prompts } = await runWf((l, prompt) => {
+    if (l === 'merge') return merged([F('medium', 'a.py', true), F('medium', 'a.py', true), F('medium', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'missing'], [2, 'PROVEN', 'blank', '  \t'], [3, 'PROVEN', 'valid', '/p/run.sh', true, 'yes'])
+    if (l === 'proof-check:1') { assert.match(prompt, /\*\*Proof:\*\* \/p\/run\.sh/); assert.doesNotMatch(prompt, /^1\. |^2\. /m); return res([3, 'UPHELD', 'ok']) }
+    unexpected(l)
+  })
+  assert.ok(calls.includes('proof-check:1'))
+  assert.deepEqual([out.verifyFailed, out.proofCheckFailed], [false, false])
+  assert.deepEqual([by[1].bucket, by[1].verified], ['unverified', 'no (proven without a proof path)'])
+  assert.deepEqual([by[2].bucket, by[2].verified], ['unverified', 'no (proven without a proof path)'])
+  assert.deepEqual([by[3].bucket, by[3].verified], ['main', 'proven: valid (proof: /p/run.sh)'])
+  assert.ok(prompts['proof-check:1'])
 }
 
 // C: second look and proof checker fail; a checker that skips a finding rejects it

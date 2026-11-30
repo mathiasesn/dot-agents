@@ -33,7 +33,7 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 - `references/context-checklist.md`: the context reviewer's `<SKILL NOTES>`.
 - `references/security-notes.md`: the security reviewer's `<SKILL NOTES>` (Semgrep and extra checks).
 - `references/live-tester.md`: the live tester's `<SKILL NOTES>`.
-- `references/runner.Dockerfile`: the `full-review-runner:py3.12` image (Python 3.12, ffmpeg, git) that runs another author's PR code.
+- `references/runner.Dockerfile`: the `full-review-runner:py3.12` image (Python 3.12, ffmpeg, git) for another author's Python PR code; the live tester notes also specify a pinned npm runner.
 - `tests/fanout-harness.mjs`: stub run of the workflow; run `node tests/fanout-harness.mjs` after editing `~/.claude/workflows/full-review-fanout.js`.
 - `references/merge-and-verify.md`: parse, merge, verify and sort by verdict, done by hand only without the workflow (Step 3.1).
 - `references/verifier.md`: verifier and proof checker rules, with the evidence each finding kind needs.

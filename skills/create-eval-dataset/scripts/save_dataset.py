@@ -148,8 +148,16 @@ def validate_item(idx, item):
 
 def build_readme(spec, records, methods_used, categories):
     name = spec["name"]
-    task = spec.get("task_description", "").strip()
-    readme = spec.get("readme") or {}
+    task = spec.get("task_description", "")
+    if not isinstance(task, str):
+        fail("task_description must be a string")
+    task = task.strip()
+    readme = spec.get("readme", {})
+    if not isinstance(readme, dict):
+        fail("readme must be an object")
+    for field in ("purpose", "how_to_run", "notes"):
+        if field in readme and not isinstance(readme[field], str):
+            fail(f"readme.{field} must be a string")
     n = len(records)
     seeds = sum(1 for r in records if r.get("seed"))
     purpose = readme.get("purpose") or task or "Evaluate a model/prompt/agent on this task."
@@ -250,6 +258,8 @@ def main():
             categories[norm["category"]] = categories.get(norm["category"], 0) + 1
         records.append(norm)
 
+    readme_content = build_readme(spec, records, methods_used, categories)
+
     ds_dir = os.path.join(args.out_dir, name)
     jsonl_path = os.path.join(ds_dir, f"{name}.jsonl")
     readme_path = os.path.join(ds_dir, "README.md")
@@ -263,7 +273,7 @@ def main():
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     with open(readme_path, "w", encoding="utf-8") as f:
-        f.write(build_readme(spec, records, methods_used, categories))
+        f.write(readme_content)
 
     seeds = sum(1 for r in records if r.get("seed"))
     print("OK — dataset written.")
