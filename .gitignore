@@ -5,5 +5,8 @@ __pycache__/
 .env
 .env.local
 skills/*/evals/results/
-skills/address-review/evals/files
+test_accounts.json
+**/test_accounts.json
+release-test.config.json
+**/release-test.config.json
 

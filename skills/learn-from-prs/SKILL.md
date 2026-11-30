@@ -25,10 +25,10 @@ Turn recent review threads into concrete rule changes in the skills that drive t
 
 ### 1. Collect
 
-Resolve `since` (default 7 days ago, `date -d '7 days ago' +%F`) and `D=<scratchpad>/prs-<since>`. Run:
+Resolve `since` (default 7 days ago, `date -d '7 days ago' +%F`) and `D=<scratchpad>/prs-<since>`. Run this from the skill's directory:
 
 ```bash
-bash ~/.claude/skills/learn-from-prs/scripts/dump.sh "$D" <since> owner/repo-a owner/repo-b
+bash scripts/dump.sh "$D" <since> owner/repo-a owner/repo-b
 ```
 
 It writes `$D/index.tsv` (repo, number, authored|reviewed, author, state, title) and one `$D/<repo>-<n>.txt` per PR. Stop if it finds no PRs.
@@ -80,10 +80,10 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 
 Run both on every changed skill. Run /skill-doctor before step 5 too, as the baseline.
 
-**/skill-doctor** (usage and context cost; it takes no arguments):
+**/skill-doctor** (usage and context cost; it takes no arguments; run from the skill's directory):
 
 ```bash
-bash ~/.claude/skills/learn-from-prs/scripts/doctor.sh <scratchpad>/skill-doctor-before.txt   # -after.txt the second time
+bash scripts/doctor.sh <scratchpad>/skill-doctor-before.txt   # -after.txt the second time
 ```
 
 - Report uses, last used and context cost per target, before and after. The context cost must not grow by more than ~20 tokens. Shorten the description if it does.

@@ -1,6 +1,6 @@
 ---
 name: run-release-test
-description: Run the <config.space> release test on staging. Copies the Confluence release test template, runs every test case in parallel browsers and writes Status and Notes to the copy. Use it when someone asks to run or start the release test, a release check, or a regression run on staging before a release. Use it also when the request does not name Confluence or Playwright.
+description: Run the release test on staging. Copies the Confluence release test template, runs every test case in parallel browsers and writes Status and Notes to the copy. Use it when someone asks to run or start the release test, a release check, or a regression run on staging before a release. Use it also when the request does not name Confluence or Playwright.
 ---
 
 # Run the release test
@@ -17,17 +17,35 @@ The flow has five steps. Before step 1, ask the user about the accounts file (se
 4. Collect one result per row.
 5. Write all results to the copy in one edit, then read the copy again to check the edit.
 
-Fixed values:
+## Local configuration (not committed)
+
+The cloud ID, Confluence ids, space and staging URL are installation-specific. Ask the
+user for the path to a run-release-test config (default
+`~/.config/run-release-test/config.json`), read it, and use its values below. Never
+commit it or paste its values into the skill. Expected fields:
+
+```json
+{
+  "cloud_id": "...",
+  "space": "...",
+  "template_id": 0,
+  "folder_id": 0,
+  "human_guide_id": 0,
+  "staging_url": "https://..."
+}
+```
+
+Fixed values (replace the `<config.*>` placeholders with the config values):
 
 | What                     | Value                                                       |
 | ------------------------ | ----------------------------------------------------------- |
-| Atlassian cloudId        | `<config.cloud_id>`                      |
-| Template database id     | `<config.template_id>`                                                  |
-| Release test folder id   | `<config.folder_id>` (<config.space> space)                                  |
+| Atlassian cloudId        | `<config.cloud_id>`                                         |
+| Template database id     | `<config.template_id>`                                      |
+| Release test folder id   | `<config.folder_id>` (`<config.space>` space)               |
 | Copy title               | `Release test - YYYY-MM-DD HH:MM_agent` (now, Europe/Copenhagen time) |
 | Run folder               | `<scratchpad>/release-test-YYYY-MM-DD-HHMM/`                |
 | Target environment       | Staging: `<config.staging_url>`. Never run against production. |
-| Human guide (background) | Confluence page <config.human_guide_id>, "Must read: How to Release test"  |
+| Human guide (background) | Confluence page `<config.human_guide_id>`, "Must read: How to Release test" |
 
 The run folder holds all local files of one run: the CSV file, the group files, the results and
 the screenshots.
@@ -38,17 +56,17 @@ the screenshots.
    `Release test - 2026-10-14 13:05_agent`. Get the time with `TZ=Europe/Copenhagen date '+%F %H:%M'`.
    The `_agent` suffix tells people that Claude made and filled this copy, not a person.
 2. Search for that exact title with `searchConfluence`. Use the CQL
-   `title = "<title>" AND space = <config.space>`. If content with that title exists, stop and ask the
+   `title = "<title>" AND space = "<config.space>"`. If content with that title exists, stop and ask the
    user what to do. Do not make a second copy with the same title. Do not write to an existing
    copy unless the user tells you to.
 3. Copy the template. The operation is `copyConfluenceContent`. Run it through `executeWrite`
    with these inputs:
-   - `cloudId`: the cloudId above
+   - `cloudId`: `<config.cloud_id>`
    - `contentId`: `<config.template_id>`
    - `title`: the title from item 1
    - `parentContentId`: `<config.folder_id>`
 4. Keep the id of the new database from the response. All later reads and writes use this id.
-   Never write to the template (<config.template_id>).
+   Never write to the template (`<config.template_id>`).
 
 ## Step 2: Read the rows into a CSV file
 
@@ -95,7 +113,7 @@ Give each subagent:
   screenshots and the `.playwright-cli/` folder that the CLI makes end up there.
 - its browser session name: `rt-<type>`, the same `<type>` as in the group file name
 - the names of the accounts that its rows need, and which of them other groups use too (see "Accounts")
-- the staging URL: `<config.staging_url>`
+- the staging URL from the local config (`<config.staging_url>`)
 
 Each subagent runs the rows of its group one after another, in number order of the ID (TS-2
 before TS-10). Rows in one tab often use the same account and the same data. For example, one
@@ -165,6 +183,14 @@ jq 'map_values(del(.password))' <accounts-file>
 - A subagent fills in the password with `jq`, so the password is not in the command. `fill`
   prints the code it ran, with the typed text, so throw its output away and print only whether
   it worked (a failed `fill` exits with 1):
+
+  Before any fill, read the current page origin and require it to equal the configured
+  staging origin. If it differs, fail the row without filling the password:
+
+  ```bash
+  origin=$(npx -y @playwright/cli@0.1.22 -s=rt-<type> eval 'location.origin' 2>/dev/null)
+  [ "$origin" = "<config.staging_url without its trailing slash>" ] || { echo "origin check failed"; exit 1; }
+  ```
 
   ```bash
   npx -y @playwright/cli@0.1.22 -s=rt-<type> fill <ref> "$(jq -r '.<account>.password' <accounts-file>)" >/dev/null 2>&1 && echo filled || echo "fill failed"

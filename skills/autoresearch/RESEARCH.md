@@ -49,7 +49,7 @@ Same shape for a non-ML target — the source is a doc/blog/PR instead of a pape
 - [tried→keep] swap moment→date-fns — -38 KB. src: bundlephobia comparison
 ```
 
-Add `ideas.md` to `.git/info/exclude` alongside `results.tsv`/`run.log`. When
+Add `ideas.md` to `$(git rev-parse --git-path info/exclude)` alongside `results.tsv`/`run.log`. When
 hypothesizing (Phase 2 step 1), pull the top `[todo]` whose risk/effort fits the
 per-run budget; after the decision, flip its status and carry the source into the
 `results.tsv` hypothesis column (e.g. `muon lr 0.02 [hf 2604.01472]`).

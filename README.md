@@ -34,11 +34,15 @@ flowchart LR
 ```mermaid
 flowchart TD
     CHANGE{"What changed?"}
-    CHANGE -->|"Edit existing skill, instruction, command, or agent"| LIVE["Live immediately via symlinks\n(Claude Code, Codex, Pi, OpenCode)\nand skills.json (Antigravity skills)"]
-    CHANGE -->|"Edit Antigravity plugin inputs\n(commands, agents, rules, mcp.json)"| RESYNC["Re-run ./sync.sh"]
+    CHANGE -->|"Edit existing skill or instruction"| LIVE["Live immediately via symlinks\n(Claude Code, Codex, Pi, OpenCode)\nand skills.json (Antigravity skills)"]
+    CHANGE -->|"Edit existing command or agent"| RESYNC["Re-run ./sync.sh"]
+    CHANGE -->|"Edit Antigravity plugin inputs\n(commands, agents, rules, mcp.json)"| RESYNC
     CHANGE -->|"Add or remove a skill, command, or agent"| RESYNC
     RESYNC --> PRUNE["Links new items, regenerates plugin,\nand prunes stale Antigravity entries"]
 ```
+
+Commands are installed for Claude, Pi and OpenCode; agents for Claude and the generated
+Antigravity plugin. Codex receives skills and `AGENTS.md` only.
 
 ## Usage
 
@@ -59,5 +63,18 @@ Any replaced non-symlink file or directory is backed up to `~/.dot-agents-backup
 
 ```bash
 git clone <your-repo-url> ~/code/dot-agents
+git -C ~/code/dot-agents config core.hooksPath .githooks
 ~/code/dot-agents/sync.sh
 ```
+
+`sync.sh` also sets `core.hooksPath` for the checkout, so the secret guard is active.
+It honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
+
+It installs skills, commands, agents, instructions and MCP servers. It does not create the
+user-specific files some skills read: `~/.claude/TASK-CONTEXT.md`,
+`~/.claude/hooks/pr_post_guard.py`, `~/.claude/hooks/block-destructive-git.py`,
+`~/.claude/workflows/full-review-fanout.js`, `~/.claude/evals/stage.sh`, and the
+`claude-sync` skill. Create them before using plan-task, orchestrate, full-review,
+ship-spec, address-review or learn-from-prs; those skills stop and name a missing file.
+Scripts run from their skill directory; a few older examples spell out
+`~/.claude/skills/...`, which only exists in a Claude Code install.

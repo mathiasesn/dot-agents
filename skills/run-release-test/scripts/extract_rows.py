@@ -47,6 +47,10 @@ def main() -> None:
     if not rows:
         sys.exit("The data section has a header but no rows.")
     for row in rows:
+        if None in row:
+            sys.exit(
+                f"Row {row.get('ID') or row.get('_id') or '?'} has more cells than the header; check the CSV."
+            )
         # Some cells use a bare \r as the line break; make them all \n.
         for key, value in row.items():
             row[key] = (value or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -65,6 +69,14 @@ def main() -> None:
     groups: "OrderedDict[str, list]" = OrderedDict()
     for row in rows:
         groups.setdefault(row.get("Type") or "Untyped", []).append(row)
+    slugs = {}
+    for type_name in groups:
+        s = slug(type_name)
+        if s in slugs:
+            sys.exit(
+                f"Types {slugs[s]!r} and {type_name!r} both map to group-{s}.json; rename one."
+            )
+        slugs[s] = type_name
     for type_name, group in groups.items():
         (out_dir / f"group-{slug(type_name)}.json").write_text(
             json.dumps({"type": type_name, "rows": group}, indent=2, ensure_ascii=False),

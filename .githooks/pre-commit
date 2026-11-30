@@ -2,12 +2,25 @@
 # Prevent internal company repo names, hostnames, SSH keys, or secrets from entering this public repo.
 set -euo pipefail
 
-PATTERN='(ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})'
+PATTERN='(-----BEGIN [A-Z ]*PRIVATE KEY-----|ssh-(rsa|ed25519|dss) |github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-(proj-[A-Za-z0-9_-]{20,}|ant-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})'
 
-# Check staged diff (added lines only), skipping this hook itself
-diff_out=$(git diff --cached -U0 -- . ':!.githooks/pre-commit' | grep -E '^\+[^+]' || true)
-if [ -n "$diff_out" ] && grep -Eiq "$PATTERN" <<<"$diff_out"; then
+# Check staged diff (added lines only), skipping this hook itself. Read the
+# diff as text and keep every added line inside a hunk, including content that
+# starts with '+' and NUL-containing binary content.
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+git diff --cached -U0 --text -- . ':!.githooks/pre-commit' |
+  awk '/^diff --git /{h=0} /^@@/{h=1; next} h && /^\+/{print}' > "$tmp"
+if [ -s "$tmp" ] && grep -aEiq "$PATTERN" "$tmp"; then
   echo "ERROR: staged changes match blocked internal/secret pattern:" >&2
-  grep -Ein "$PATTERN" <<<"$diff_out" >&2
+  grep -aEin "$PATTERN" "$tmp" >&2
   exit 1
+fi
+
+# Run the PR helper tests when their sources are staged.
+if git diff --cached --name-only | grep -q '^skills/prs/scripts/'; then
+  if ! python3 skills/prs/scripts/test_prs.py >/dev/null; then
+    echo "ERROR: skills/prs/scripts/test_prs.py failed" >&2
+    exit 1
+  fi
 fi

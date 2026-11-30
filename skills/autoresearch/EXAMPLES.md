@@ -46,16 +46,17 @@ Scope answers that would come out of Phase 0:
 One iteration (`$best` = the metric of the last `baseline` or `keep` (better) row in results.tsv):
 
 ```bash
+# run these from the autoresearch skill directory
 # 2. edit train.py (don't commit yet)
 
 # 3. run under budget, capture log
-~/.claude/skills/autoresearch/scripts/run_budget.sh 300 run.log -- uv run train.py   # Bash tool timeout >= 330000 ms
+scripts/run_budget.sh 300 run.log -- uv run train.py   # Bash tool timeout >= 330000 ms
 
 # 4. measure (pattern agreed in Phase 0); empty result => failed iteration
 new=$(grep -oE 'val_bpb[: ]+[0-9.]+' run.log | tail -1 | grep -oE '[0-9.]+$')
 
 # 5. decide vs the best metric ($best) with the noise margin (here 0.0010):
-verdict=$(~/.claude/skills/autoresearch/scripts/decide.sh min "$best" "$new" 0.0010)   # better | equal | worse
+verdict=$(scripts/decide.sh min "$best" "$new" 0.0010)   # better | equal | worse
 
 # better -> commit just the editable file; HEAD now IS the new best:
 git add train.py && git commit -q -m "iter N: <hypothesis>"

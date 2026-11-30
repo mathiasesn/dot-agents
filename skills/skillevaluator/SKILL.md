@@ -43,7 +43,7 @@ existing benchmark into a custom grader, read
 
 - A target directory containing `SKILL.md` (or a folder of skills, `.mdc`
   rules, or a plugin manifest).
-- The CLI: `pip install --upgrade "skillevaluator[all]"`, or from a checkout
+- The CLI: `uv tool install --upgrade "skillevaluator[all]"`, or from a checkout
   `uv run --python 3.13 --extra all skillevaluator ...`. Check with
   `skillevaluator --version`. Extras: `llm` (rubric), `security` (scanners),
   `tier2`, `tier3`, `all`, `dashboard`.

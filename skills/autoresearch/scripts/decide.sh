@@ -26,6 +26,7 @@ case "$dir" in min|max) ;; *) echo "decide.sh: direction must be min|max, got '$
 
 num='^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$'
 [[ $best =~ $num ]] || { echo "decide.sh: best must be numeric, got '$best'" >&2; exit 3; }
+[[ $margin =~ $num ]] || { echo "decide.sh: margin must be numeric, got '$margin'" >&2; exit 3; }
 
 # Failed iteration (no metric, or nan/inf from a diverged run) counts as worse,
 # so the loop reverts and moves on. awk would otherwise treat these as numbers.

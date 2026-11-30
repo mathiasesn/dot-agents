@@ -26,9 +26,18 @@ fi
 start=$(date +%s)
 # --kill-after gives a SIGKILL grace period if the command ignores SIGTERM.
 timeout --kill-after=10s "$budget" "$@" 2>&1 | tee "$logfile"
-status="${PIPESTATUS[0]}"
+pipe_status=("${PIPESTATUS[@]}")
+status="${pipe_status[0]}"
+log_status="${pipe_status[1]:-0}"
+if [ "$log_status" -ne 0 ]; then
+  echo "run_budget.sh: cannot write logfile $logfile" >&2
+  exit 1
+fi
 end=$(date +%s)
 
 # footer: append to the log (for later grep) and copy to stderr (visible to the operator)
-echo "[run_budget] elapsed=$((end - start))s budget=${budget}s exit=${status}" | tee -a "$logfile" >&2
+if ! echo "[run_budget] elapsed=$((end - start))s budget=${budget}s exit=${status}" | tee -a "$logfile" >&2; then
+  echo "run_budget.sh: cannot append to logfile $logfile" >&2
+  exit 1
+fi
 exit "$status"

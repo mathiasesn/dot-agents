@@ -17,5 +17,6 @@ Follow the built-in commit and PR rules (attribution lines, HEREDOC messages). T
 - On `main`/`master`, branch first. Use prefixes `feat/`, `fix/`, `docs/`, `refactor/`.
 - Stage the files you changed by name. Never use `git add -A`/`.`, and never stage `.env`, credentials or keys.
 - The commit message is conventional and imperative (`fix: handle null response`). The PR title matches the commit subject.
-- Push with `git push -u origin <branch>`, then `gh pr create --title ... --body "$(cat <<'EOF' ... EOF)"` with the harness PR attribution line at the end of the body.
+- Push with `git push -u origin <branch>`, then `gh pr create --draft --title ... --body "$(cat <<'EOF' ... EOF)"` with the harness PR attribution line at the end of the body.
+- Add labels when the PR has none: pick from `gh label list` (area/type) and post them with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<name>'`. Leave `claude-review` and `human-review` alone.
 - Report the PR URL.

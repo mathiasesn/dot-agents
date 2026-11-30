@@ -37,7 +37,10 @@ def fail(msg):
 
 
 def resolve_grading(item, default):
-    g = dict(item.get("grading") or {})
+    grading = item.get("grading")
+    if grading is not None and not isinstance(grading, dict):
+        fail(f"grading must be an object, got {type(grading).__name__}")
+    g = dict(grading or {})
     if "method" not in g and default:
         # inherit method + any shared default fields
         g = {**default, **g}
@@ -51,6 +54,9 @@ def validate_item(idx, item):
     text = item.get("input")
     if not isinstance(text, str) or not text.strip():
         errs.append("missing/empty `input`")
+    seed = item.get("seed", False)
+    if not isinstance(seed, bool):
+        errs.append("`seed` must be a boolean")
 
     g = item["_grading"]
     method = g.get("method")
@@ -66,7 +72,11 @@ def validate_item(idx, item):
             errs.append("exact_match needs a non-empty `answer`")
         else:
             norm_g["answer"] = ans
-            norm_g["case_sensitive"] = bool(g.get("case_sensitive", False))
+            case_sensitive = g.get("case_sensitive", False)
+            if not isinstance(case_sensitive, bool):
+                errs.append("exact_match `case_sensitive` must be a boolean")
+            else:
+                norm_g["case_sensitive"] = case_sensitive
 
     elif method == "multiple_choice":
         choices = item.get("choices")
@@ -78,12 +88,24 @@ def validate_item(idx, item):
         norm_g["answer"] = ans
 
     elif method == "keyword":
-        inc = g.get("must_include") or []
-        exc = g.get("must_exclude") or []
+        inc = g.get("must_include")
+        exc = g.get("must_exclude")
+        inc = [] if inc is None else inc
+        exc = [] if exc is None else exc
+        if not isinstance(inc, list) or not all(
+            isinstance(x, str) and x for x in inc
+        ):
+            errs.append("keyword `must_include` must be a list of non-empty strings")
+            inc = []
+        if not isinstance(exc, list) or not all(
+            isinstance(x, str) and x for x in exc
+        ):
+            errs.append("keyword `must_exclude` must be a list of non-empty strings")
+            exc = []
         if not inc and not exc:
             errs.append("keyword needs a non-empty `must_include` and/or `must_exclude`")
-        norm_g["must_include"] = list(inc)
-        norm_g["must_exclude"] = list(exc)
+        norm_g["must_include"] = inc
+        norm_g["must_exclude"] = exc
         norm_g["match"] = g.get("match", "all")
         if norm_g["match"] not in ("all", "any"):
             errs.append("keyword `match` must be 'all' or 'any'")
@@ -113,7 +135,7 @@ def validate_item(idx, item):
     if method == "multiple_choice":
         norm["choices"] = item["choices"]
     norm["grading"] = norm_g
-    norm["seed"] = bool(item.get("seed", False))
+    norm["seed"] = seed
     if item.get("category"):
         norm["category"] = item["category"]
     if item.get("difficulty"):
@@ -199,12 +221,16 @@ def main():
         fail("spec.examples must be a non-empty list")
 
     default = spec.get("grading_default") or {}
+    if not isinstance(default, dict):
+        fail(f"grading_default must be an object, got {type(default).__name__}")
 
     # resolve grading, validate, dedupe ids
     seen_ids = set()
     records, methods_used = [], set()
     categories = {}
     for i, item in enumerate(examples):
+        if not isinstance(item, dict):
+            fail(f"item {i}: example must be an object, got {type(item).__name__}")
         item = dict(item)
         item["_grading"] = resolve_grading(item, default)
         try:

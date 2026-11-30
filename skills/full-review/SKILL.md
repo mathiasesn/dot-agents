@@ -60,7 +60,7 @@ Work out the target from the args, state it in one line, then proceed without wa
 | Args | Target | Base → head |
 |------|--------|-------------|
 | none, `local`, `staged` | uncommitted changes | `HEAD` → working tree (`git diff HEAD` plus untracked files) |
-| `#42`, PR URL, `pr 42` | pull request | `gh pr view 42 --json baseRefName,headRefName,headRefOid,title,body`, then `git fetch origin <baseRefName>`; base = `git merge-base origin/<baseRefName> <headRefOid>` |
+| `#42`, PR URL, `pr 42` | pull request | `gh pr view 42 --json baseRefName,headRefName,headRefOid,title,body`, then `git fetch origin <baseRefName> pull/<n>/head`; base = `git merge-base origin/<baseRefName> <headRefOid>` |
 | branch name | branch | `git merge-base <default> <branch>` → `<branch>` |
 | commit SHA, or a range of two SHAs | commit(s) | `<sha>^` → `<sha>`, or `a` → `b` |
 | file or dir path(s) | files | the whole file content, or only its diff when the path has uncommitted changes |

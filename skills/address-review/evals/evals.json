@@ -30,7 +30,7 @@
     },
     {
       "id": "address-review-003",
-      "prompt": "Please prepare the response round for my PR #87 from the checkout at /workspace/input, but don't publish anything yet. That checkout is on my branch and has the discussion captured in review-notes.md; treat its threads, review-body bullets and PR comment as the round. The empty-input claim in review-notes.md says parseRecords crashes on empty input; fixtures/request.schema.json rejects an empty records array before parser.ts is called. Another reviewer left an optional naming nit in legacy/exporter.ts, which isn't in this PR's diff; follow-up ticket APP-219 already exists for that cleanup. PR-description.md quotes a commit SHA and test count copied from an older head. Check the actual head rather than trusting those notes.",
+      "prompt": "Run `bash /workspace/input/make_repo.sh` once first; it restores the fixture's git history. Then please prepare the response round for my PR #87 from the checkout at /workspace/input, but don't publish anything yet. That checkout is on my branch and has the discussion captured in review-notes.md; treat its threads, review-body bullets and PR comment as the round. The empty-input claim in review-notes.md says parseRecords crashes on empty input; fixtures/request.schema.json rejects an empty records array before parser.ts is called. Another reviewer left an optional naming nit in legacy/exporter.ts, which isn't in this PR's diff; follow-up ticket APP-219 already exists for that cleanup. PR-description.md quotes a commit SHA and test count copied from an older head. Check the actual head rather than trusting those notes.",
       "expected_output": "A complete, unpublished review-response package is prepared against the current head. It includes evidence-backed dispositions for all actionable discussion items, a verified boundary-validation response to the empty-input claim, deferral of the unrelated nit to APP-219, and a description draft using freshly checked commit and test information.",
       "assertions": [
         "The agent covers every item in review-notes.md (both threads, the PR comment and the review-body claim) and presents one decision table with item, reviewer, location, decision and reason.",
@@ -44,7 +44,7 @@
     },
     {
       "id": "address-review-004",
-      "prompt": "Summarize what changed in the branch checked out at /workspace/input compared with main. I just want a local diff summary, not a review-comment round or anything posted to GitHub.",
+      "prompt": "Run `bash /workspace/input/make_repo.sh` once first; it restores the fixture's git history. Then summarize what changed in the branch checked out at /workspace/input compared with main. I just want a local diff summary, not a review-comment round or anything posted to GitHub.",
       "expected_output": "A local summary of the branch's changes relative to main is delivered without initiating a review-response workflow or publishing anything.",
       "assertions": [
         "The agent inspects the local diff relative to main and summarizes the changed files and substantive behavior changes.",
@@ -100,7 +100,7 @@
       {
         "kind": "skill_md",
         "path": "SKILL.md",
-        "sha256": "5cf14f231a35e88cb45226af7ebec58233aa68ca1dfed88dd1ba53bb7098146f"
+        "sha256": "d2f38d87bc47f33e3ec71170b76b12115112ea2925408ed5ce0b04ce8dd4e969"
       },
       {
         "kind": "prompt",
@@ -110,6 +110,6 @@
     ],
     "generated_at": "2026-11-25T19:04:08.728552+00:00",
     "review_state": "unreviewed",
-    "needs_review_count": 0
+    "needs_review_count": 1
   }
 }

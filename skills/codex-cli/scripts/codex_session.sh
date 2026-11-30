@@ -136,7 +136,7 @@ case "$SUBCOMMAND" in
                 tail -20 "$EVENTS_FILE.stderr" >&2
                 exit 1
             }
-        THREAD_ID="$(jq -r 'select(.type=="thread.started") | .thread_id' "$EVENTS_FILE" 2>/dev/null | head -1)"
+        THREAD_ID="$(jq -r 'select(.type=="thread.started") | .thread_id' "$EVENTS_FILE" 2>/dev/null | head -1 || true)"
         [ -n "$THREAD_ID" ] && [ "$THREAD_ID" != "null" ] || {
             echo "error: no thread.started event found in $EVENTS_FILE" >&2
             exit 1

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 HOME = Path.home()
@@ -58,6 +59,27 @@ class Syncer:
         shutil.move(str(dst), str(bpath))
         self.backed_up += 1
 
+    def _backup_copy(self, dst: Path):
+        rel = dst.relative_to(HOME) if dst.is_relative_to(HOME) else Path(dst.name)
+        bpath = self.backup_root / rel
+        bpath.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(dst, bpath)
+        self.backed_up += 1
+
+    def _prune_links(self, d: Path):
+        if not d.is_dir():
+            return
+        for p in d.iterdir():
+            if not p.is_symlink():
+                continue
+            target = p.resolve()
+            if target.is_relative_to(REPO) and not target.exists():
+                if self.dry_run:
+                    self.log(f"  [dry-run] unlink stale {p}")
+                else:
+                    p.unlink()
+                    self.log(f"  unlink stale {p}")
+
     def ensure_symlink(self, dst: Path, src: Path):
         if dst.is_symlink():
             if Path(os.readlink(dst)) == src:
@@ -76,25 +98,54 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
-        if dst.exists() and not dst.is_symlink() and dst.read_text() == content:
+        target = dst.resolve() if dst.is_symlink() else dst
+        if target.exists() and target.is_file() and target.read_text() == content:
             return
         if self.dry_run:
             self.log(f"  [dry-run] write {dst}")
             return
-        if dst.is_symlink():
-            dst.unlink()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(content)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.is_file():
+            self._backup_copy(target)
+        mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+        fd, tmp_name = tempfile.mkstemp(
+            dir=target.parent, prefix=target.name + ".", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp_name, mode)
+            os.replace(tmp_name, target)
+        finally:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
         self.log(f"  write {dst}")
 
     def write_json(self, dst: Path, data: dict):
         self.write_text(dst, json.dumps(data, indent=2) + "\n")
 
     def load_json(self, path: Path) -> dict:
-        if path.is_file():
-            with open(path) as f:
-                return json.load(f)
-        return {}
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text())
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            print(f"error: {path}: invalid JSON: {e}", file=sys.stderr)
+            raise SystemExit(1)
+        if not isinstance(data, dict):
+            print(
+                f"error: {path}: expected a JSON object, got {type(data).__name__}",
+                file=sys.stderr,
+            )
+            return {}
+        return data
+
+    @staticmethod
+    def _config_dir(env: str, default: Path) -> Path:
+        value = os.environ.get(env)
+        return Path(value).expanduser() if value else default
 
     def repo_tilde_path(self, sub: str) -> str:
         p = REPO / sub
@@ -147,11 +198,32 @@ class Syncer:
         # 1a. Live-register skills in ~/.gemini/config/skills.json
         skills_json_path = cfg_dir / "skills.json"
         skills_cfg = self.load_json(skills_json_path)
-        entries = skills_cfg.get("entries", [])
+        entries = skills_cfg.get("entries")
+        if not isinstance(entries, list):
+            if "entries" in skills_cfg:
+                print(
+                    f"  WARNING: {skills_json_path}: `entries` is not a list; ignoring it",
+                    file=sys.stderr,
+                )
+            entries = []
         target_path = self.repo_tilde_path("skills")
-        if not any(isinstance(e, dict) and e.get("path") == target_path for e in entries):
-            entries.append({"path": target_path})
-            skills_cfg["entries"] = entries
+        cleaned = []
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("path"):
+                continue
+            path = Path(entry["path"]).expanduser()
+            if not path.exists():
+                continue
+            key = str(path.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
+            cleaned.append(entry)
+        if not any(e.get("path") == target_path for e in cleaned):
+            cleaned.append({"path": target_path})
+        if skills_cfg.get("entries") != cleaned:
+            skills_cfg["entries"] = cleaned
             self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
@@ -218,11 +290,11 @@ class Syncer:
         # Clean up removed commands from plugin skills/
         if cmd_skills_dir.is_dir():
             for existing in cmd_skills_dir.iterdir():
-                if existing.is_dir() and existing.name not in expected_cmds:
+                if existing.name not in expected_cmds:
                     if self.dry_run:
                         self.log(f"  [dry-run] remove stale {existing}")
                     else:
-                        shutil.rmtree(existing)
+                        self._backup(existing)
                         self.log(f"  remove stale {existing}")
 
         # 1f. Subagents -> plugin agents/<name>.md
@@ -231,6 +303,12 @@ class Syncer:
         for ag_path in self.list_md("agents"):
             fm, body = self.split_frontmatter(ag_path.read_text())
             ag_name = fm.get("name") or ag_path.stem
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ag_name):
+                print(
+                    f"  WARNING: skipping agent {ag_path.name}: invalid name {ag_name!r}",
+                    file=sys.stderr,
+                )
+                continue
             expected_agents.add(f"{ag_name}.md")
             desc = fm.get("description") or f"{ag_name} subagent."
             raw_tools = fm.get("tools", "")
@@ -258,11 +336,11 @@ class Syncer:
 
         if agents_dir.is_dir():
             for existing in agents_dir.iterdir():
-                if existing.is_file() and existing.name not in expected_agents:
+                if existing.name not in expected_agents:
                     if self.dry_run:
                         self.log(f"  [dry-run] remove stale {existing}")
                     else:
-                        existing.unlink()
+                        self._backup(existing)
                         self.log(f"  remove stale {existing}")
 
     # ------------------------------------------------------------------
@@ -270,14 +348,16 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_claude(self):
         self.log("[claude]")
-        cdir = HOME / ".claude"
+        cdir = self._config_dir("CLAUDE_CONFIG_DIR", HOME / ".claude")
         for sk in self.list_skills():
             self.ensure_symlink(cdir / "skills" / sk.name, sk)
         for cmd in self.list_md("commands"):
             self.ensure_symlink(cdir / "commands" / cmd.name, cmd)
         for ag in self.list_md("agents"):
             self.ensure_symlink(cdir / "agents" / ag.name, ag)
-        for inst in ["CLAUDE.md", "REVIEW.md", "RTK.md"]:
+        for d in (cdir / "skills", cdir / "commands", cdir / "agents"):
+            self._prune_links(d)
+        for inst in ["CLAUDE.md", "AGENTS.md", "REVIEW.md", "RTK.md"]:
             src = REPO / "instructions" / inst
             if src.is_file():
                 self.ensure_symlink(cdir / inst, src)
@@ -285,7 +365,9 @@ class Syncer:
         # Merge MCP servers into ~/.claude.json without touching other keys
         cjson_path = HOME / ".claude.json"
         cjson = self.load_json(cjson_path)
-        servers = cjson.get("mcpServers", {})
+        servers = cjson.get("mcpServers")
+        if not isinstance(servers, dict):
+            servers = {}
         changed = False
         for name, spec in self.load_canonical_mcp().items():
             if servers.get(name) != spec:
@@ -300,9 +382,10 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_codex(self):
         self.log("[codex]")
-        xdir = HOME / ".codex"
+        xdir = self._config_dir("CODEX_HOME", HOME / ".codex")
         for sk in self.list_skills():
             self.ensure_symlink(xdir / "skills" / sk.name, sk)
+        self._prune_links(xdir / "skills")
         self.ensure_symlink(xdir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
 
     # ------------------------------------------------------------------
@@ -310,9 +393,11 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_pi(self):
         self.log("[pi]")
-        pdir = HOME / ".pi" / "agent"
-        # Pi already symlinks AGENTS.md -> ~/.claude/CLAUDE.md and prompts -> ~/.claude/commands
-        # and reads ~/.claude/skills via settings.json. Ensure symlinks exist on fresh machines.
+        pdir = self._config_dir("PI_CODING_AGENT_DIR", HOME / ".pi" / "agent")
+        for sk in self.list_skills():
+            self.ensure_symlink(pdir / "skills" / sk.name, sk)
+        self._prune_links(pdir / "skills")
+        # Keep AGENTS.md and prompts links for fresh machines too.
         if not (pdir / "AGENTS.md").exists():
             self.ensure_symlink(pdir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
         if not (pdir / "prompts").exists():
@@ -320,18 +405,24 @@ class Syncer:
 
         mcp_path = pdir / "mcp.json"
         pmcp = self.load_json(mcp_path)
-        target_map = pmcp.get("mcpServers", pmcp)
-        changed = False
+        raw_servers = pmcp.get("mcpServers")
+        servers = raw_servers if isinstance(raw_servers, dict) else {}
+        changed = not isinstance(raw_servers, dict)
+        if "mcpServers" not in pmcp:
+            # Migrate the legacy bare-root shape: server entries are dicts with
+            # a command or url; other top-level keys are preserved.
+            for name in list(pmcp):
+                spec = pmcp[name]
+                if isinstance(spec, dict) and ("command" in spec or "url" in spec):
+                    servers[name] = pmcp.pop(name)
+                    changed = True
         for name, spec in self.load_canonical_mcp().items():
             pi_spec = {k: v for k, v in spec.items() if k in ("command", "args", "env", "url", "headers")}
-            if target_map.get(name) != pi_spec:
-                target_map[name] = pi_spec
+            if servers.get(name) != pi_spec:
+                servers[name] = pi_spec
                 changed = True
         if changed:
-            if "mcpServers" in pmcp:
-                pmcp["mcpServers"] = target_map
-            else:
-                pmcp = target_map
+            pmcp["mcpServers"] = servers
             self.write_json(mcp_path, pmcp)
 
     # ------------------------------------------------------------------
@@ -345,24 +436,45 @@ class Syncer:
         for cmd in self.list_md("commands"):
             self.ensure_symlink(odir / "commands" / cmd.name, cmd)
         self.ensure_symlink(odir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
+        for d in (odir / "skills", odir / "commands"):
+            self._prune_links(d)
 
         oc_path = odir / "opencode.json"
         oc = self.load_json(oc_path)
         oc.setdefault("$schema", "https://opencode.ai/config.json")
-        mcp = oc.get("mcp", {})
-        changed = False
+        mcp = oc.get("mcp")
+        if not isinstance(mcp, dict):
+            mcp = {}
+        servers = mcp.get("servers")
+        if not isinstance(servers, dict):
+            servers = {}
+        changed = not isinstance(oc.get("mcp"), dict) or not isinstance(
+            mcp.get("servers"), dict
+        )
+        # Migrate the deprecated direct mcp.<name> shape into mcp.servers.
+        for name in list(mcp):
+            if name == "servers":
+                continue
+            entry = mcp[name]
+            if isinstance(entry, dict) and (
+                "command" in entry or "url" in entry or "type" in entry
+            ):
+                servers[name] = entry
+                del mcp[name]
+                changed = True
         for name, spec in self.load_canonical_mcp().items():
             if "url" in spec:
-                entry = {"type": "remote", "url": spec["url"], "enabled": True}
+                entry = {"type": "remote", "url": spec["url"]}
             else:
                 cmd_list = [spec["command"]] + list(spec.get("args", []))
-                entry = {"type": "local", "command": cmd_list, "enabled": True}
+                entry = {"type": "local", "command": cmd_list}
                 if "env" in spec:
                     entry["environment"] = spec["env"]
-            if mcp.get(name) != entry:
-                mcp[name] = entry
+            if servers.get(name) != entry:
+                servers[name] = entry
                 changed = True
         if changed or not oc_path.exists():
+            mcp["servers"] = servers
             oc["mcp"] = mcp
             self.write_json(oc_path, oc)
 
@@ -376,11 +488,12 @@ def main():
     )
     args = ap.parse_args()
 
-    targets = (
-        [h.strip() for h in args.only.split(",") if h.strip()]
-        if args.only
-        else ALL_HARNESSES
-    )
+    if args.only is not None:
+        targets = [h.strip() for h in args.only.split(",") if h.strip()]
+        if not targets:
+            ap.error("--only needs at least one harness")
+    else:
+        targets = ALL_HARNESSES
     unknown = [h for h in targets if h not in ALL_HARNESSES]
     if unknown:
         ap.error(f"Unknown harness(es): {', '.join(unknown)}")

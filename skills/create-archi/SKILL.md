@@ -135,7 +135,7 @@ Plus any custom sections approved in Step 3.
 
 ### Estimating size
 
-You can't count tokens by feel — measure. Write the draft to a scratch file and run compact-archi's estimator, which applies the chars ÷ 4 rule against the header's `Target:` (`bash ~/.claude/skills/compact-archi/scripts/count_tokens.sh <draft>`; if that skill isn't installed, use `wc -m` ÷ 4). If over the target from Step 3, cut lowest-value content (verbose narrative, restated code) rather than deleting whole sections.
+You can't count tokens by feel — measure. Write the draft to a scratch file and run compact-archi's estimator, which applies the chars ÷ 4 rule against the header's `Target:` (`bash scripts/count_tokens.sh <draft>` from the compact-archi skill directory; if that skill isn't installed, use `wc -m` ÷ 4). If over the target from Step 3, cut lowest-value content (verbose narrative, restated code) rather than deleting whole sections.
 
 ---
 

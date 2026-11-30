@@ -48,10 +48,10 @@ Using the seed examples as anchors, generate the remaining items up to the targe
 
 ## Stage 5 — Confirm the location and save (always ask where)
 
-Default to the current working directory, but **always confirm the path first** — ask for a target folder and a dataset name. Then write the assembled spec to a temp file and run the writer from this skill's base directory (not the user's repo):
+Default to the current working directory, but **always confirm the path first** — ask for a target folder and a dataset name. Then write the assembled spec to a temp file and run the writer from this skill's directory (the directory containing this SKILL.md), not the user's repo:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/save_dataset.py" --spec /tmp/eval_spec.json --out-dir <confirmed-dir>
+python3 scripts/save_dataset.py --spec /tmp/eval_spec.json --out-dir <confirmed-dir>
 ```
 
 The script validates every record against its grading method and writes `<confirmed-dir>/<name>/<name>.jsonl` plus a `README.md` beside it. It refuses to overwrite existing files; if it does, ask the user for a new name or whether to overwrite, and pass `--force` only on a yes. Report the final file paths and a short count summary (total items, seed items, categories). If validation fails, fix the flagged items and re-run — do not hand over an invalid dataset.

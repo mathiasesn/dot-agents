@@ -26,11 +26,12 @@ Check first, in this order:
 2. `which uvx` — if found, install nothing: replace `markitdown` in every
    command below with `uvx --from 'markitdown[pdf]' markitdown`. This keeps the
    system Python untouched.
-3. Otherwise (e.g. a claude.ai sandbox without uv): `pip install 'markitdown[pdf]'`.
+3. Otherwise (e.g. a claude.ai sandbox without uv): ask the user before falling back to pip; on a yes, `pip install 'markitdown[pdf]'`.
 
 The `[pdf]` extra is required — plain `markitdown` will fail on PDF input. If
-the sandbox has an externally-managed Python and the pip install is rejected,
-retry with (never on the user's own machine — use step 2 there):
+the user approved the pip fallback and the sandbox has an externally-managed
+Python and the install is rejected, retry with (never on the user's own
+machine — use step 2 there):
 
 ```bash
 pip install 'markitdown[pdf]' --break-system-packages
