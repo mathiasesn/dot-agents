@@ -47,7 +47,7 @@ Always these eight; `only:` narrows the list. Read each before mining, so the ag
 | /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` |
 | /show-me | `~/.claude/skills/show-me/SKILL.md` |
 | /ship-spec | `~/.claude/commands/ship-spec.md` |
-| /review-pr | `~/.claude/commands/review-pr.md` |
+| /review-pr | `~/.claude/skills/review-pr/SKILL.md` |
 | /address-review | `~/.claude/skills/address-review/SKILL.md` |
 
 /show-me lessons come from diagrams in PR bodies and review comments: whether they rendered, were read, or were asked for.
