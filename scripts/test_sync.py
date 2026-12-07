@@ -227,9 +227,13 @@ class HookTest(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
 
-    def hook(self, name, *args):
+    def hook_result(self, name, *args, env=None):
+        e = {**self.env, **(env or {})}
         return subprocess.run(["bash", str(REPO / ".githooks" / name), *args],
-                              cwd=self.repo, env=self.env, capture_output=True).returncode
+                              cwd=self.repo, env=e, capture_output=True, text=True, check=False)
+
+    def hook(self, name, *args):
+        return self.hook_result(name, *args).returncode
 
     def test_pre_commit(self):
         for text, rc in (("hello\n", 0), ("on internal-host-3\n", 1),
@@ -237,6 +241,46 @@ class HookTest(unittest.TestCase):
             (self.repo / "f.txt").write_text(text)
             self.git("add", "f.txt")
             self.assertEqual(self.hook("pre-commit"), rc, text)
+
+    def test_pre_commit_skillevaluator(self):
+        demo = self.repo / "skills" / "demo"
+        (demo / "references").mkdir(parents=True)
+        (demo / "SKILL.md").write_text("---\nname: demo\ndescription: Demo.\n---\n# Demo\n")
+        (demo / "references" / "extra.md").write_text("ref\n")
+        self.git("add", "skills/demo")
+
+        bin_dir = self.repo / ".fake-bin"
+        bin_dir.mkdir()
+        log = self.repo / ".fake-log"
+        stub = bin_dir / "skillevaluator"
+        stub.write_text(f"#!/usr/bin/env bash\necho \"$*\" >> {log}\nexit ${{FAKE_SE_RC:-0}}\n")
+        stub.chmod(0o755)
+        path_with_stub = f"{bin_dir}:{os.environ['PATH']}"
+
+        # Passing run deduplicates multiple staged files in one skill dir.
+        res = self.hook_result("pre-commit", env={"PATH": path_with_stub, "FAKE_SE_RC": "0"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(log.read_text().splitlines(), ["tier1 skills/demo --no-llm -r cli"])
+
+        # Failing run blocks commit and reports the skill.
+        res = self.hook_result("pre-commit", env={"PATH": path_with_stub, "FAKE_SE_RC": "1"})
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("skillevaluator tier1 failed for skills/demo", res.stderr)
+
+        # Missing skillevaluator warns and allows commit (e.g. fresh remote host).
+        no_se_path = ":".join(
+            p for p in os.environ["PATH"].split(":") if not (Path(p) / "skillevaluator").exists()
+        )
+        res = self.hook_result("pre-commit", env={"PATH": no_se_path})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("skillevaluator not found on PATH", res.stderr)
+
+        # Deleted skill directory is skipped without failing.
+        shutil.rmtree(demo)
+        log.unlink()
+        res = self.hook_result("pre-commit", env={"PATH": path_with_stub, "FAKE_SE_RC": "1"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(log.exists())
 
     def test_commit_msg(self):
         msg = self.repo / "MSG"

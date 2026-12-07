@@ -9,7 +9,8 @@ set -euo pipefail
 # diff as text and keep every added line inside a hunk, including content that
 # starts with '+' and NUL-containing binary content.
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+out=$(mktemp)
+trap 'rm -f "$tmp" "$out"' EXIT
 git diff --cached -U0 --text |
   awk '/^diff --git /{h=0} /^@@/{h=1; next} h && /^\+/{print}' > "$tmp"
 if [ -s "$tmp" ] && grep -aEiq -e "$PATTERN" "$tmp"; then
@@ -32,3 +33,22 @@ check() {  # check <path regex> <test file>
 }
 check '^skills/prs/scripts/' skills/prs/scripts/test_prs.py
 check '^(scripts/|sync\.sh|\.githooks/)' scripts/test_sync.py
+
+# Run keyless SkillEvaluator Tier 1 checks on each staged skill directory.
+staged_skills=$(awk -F/ '$1 == "skills" && NF >= 3 { print $1 "/" $2 }' <<<"$staged" | sort -u)
+if [ -n "$staged_skills" ]; then
+  if command -v skillevaluator >/dev/null; then
+    failed=0
+    while IFS= read -r skill_dir; do
+      [ -f "$skill_dir/SKILL.md" ] || continue
+      if ! skillevaluator tier1 "$skill_dir" --no-llm -r cli >"$out" 2>&1; then
+        cat "$out" >&2
+        echo "ERROR: skillevaluator tier1 failed for $skill_dir" >&2
+        failed=1
+      fi
+    done <<<"$staged_skills"
+    [ "$failed" -eq 0 ] || exit 1
+  else
+    echo "WARNING: skillevaluator not found on PATH; skipping Tier 1 skill checks" >&2
+  fi
+fi

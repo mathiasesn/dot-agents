@@ -69,9 +69,11 @@ git -C ~/code/dot-agents config core.hooksPath .githooks
 ~/code/dot-agents/sync.sh
 ```
 
-`sync.sh` also sets `core.hooksPath` for the checkout (except with `--dry-run`), so the secret guard is active.
+`sync.sh` also sets `core.hooksPath` for the checkout (except with `--dry-run`), so the secret guard and skill checks are active.
 The hooks check generic secret shapes; internal names (hosts, repos, companies) go one ERE per line in the
 untracked `~/.config/dot-agents/blocked-patterns` (or `$DOT_AGENTS_BLOCKLIST`), so copy that file to every machine.
+When `skillevaluator` is on `PATH` (`uv tool install --python 3.13 "skillevaluator[all]"`), `pre-commit` also runs
+keyless `skillevaluator tier1 --no-llm -r cli` on each staged skill under `skills/`.
 It honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
 
 It installs skills, commands, agents, Claude Code workflows, instructions and MCP servers. It does not create the
