@@ -249,7 +249,7 @@ class SyncTest(unittest.TestCase):
         link.symlink_to("/elsewhere")
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
 
-    def test_git_identity_hook_wired_once(self):
+    def test_hooks_wired_once(self):
         settings = self.home / ".claude" / "settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text('{"model": "x"}')
@@ -259,6 +259,17 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(data["model"], "x")
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
         self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+
+    def test_secret_mention_hook(self):
+        for prompt, rc in (("sync @~/.bashrc now", 2), ("see @app/.env.local.", 2),
+                           ("@~/.ssh/id_ed25519", 2), ("@~/.ssh/id_ed25519.pub", 0),
+                           ("fix @src/env.py", 0), ("read ~/.bashrc", 0)):
+            r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
+                               input=json.dumps({"prompt": prompt}), capture_output=True,
+                               text=True, check=False)
+            self.assertEqual(r.returncode, rc, prompt)
+
 
 class GitIdentityHookTest(unittest.TestCase):
     def run_hook(self, event, command="", cwd=None):
