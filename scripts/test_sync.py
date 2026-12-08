@@ -20,7 +20,7 @@ class SyncTest(unittest.TestCase):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
         for pattern in (
-            "scripts/sync.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
+            "scripts/sync.py", "scripts/git_identity_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
             "commands/*.md", "agents/*.md", "workflows/*.js",
         ):
             for src in REPO.glob(pattern):
@@ -248,6 +248,56 @@ class SyncTest(unittest.TestCase):
         link.parent.mkdir(parents=True)
         link.symlink_to("/elsewhere")
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
+
+    def test_git_identity_hook_wired_once(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"model": "x"}')
+        self.sync("--only", "claude")
+        self.sync("--only", "claude")
+        data = json.loads(settings.read_text())
+        self.assertEqual(data["model"], "x")
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+        self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+
+
+class GitIdentityHookTest(unittest.TestCase):
+    def run_hook(self, event, command=""):
+        payload = {"hook_event_name": event, "cwd": str(self.dir / "work"),
+                   "tool_input": {"command": command}}
+        r = subprocess.run([sys.executable, str(REPO / "scripts" / "git_identity_hook.py")],
+                           input=json.dumps(payload), env=self.env,
+                           capture_output=True, text=True, check=True)
+        return r.stdout
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        gc = self.dir / "gitconfig"
+        gc.write_text("[user]\n\tname = Me\n\temail = me@example.com\n")
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                    "GIT_CONFIG_GLOBAL": str(gc), "GIT_CONFIG_NOSYSTEM": "1"}
+        git = lambda *a, cwd=self.dir: subprocess.run(  # noqa: E731
+            ["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True)
+        git("init", "-q", "--bare", "origin.git")
+        git("clone", "-q", "origin.git", "work")
+        self.git = lambda *a: git(*a, cwd=self.dir / "work")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.git("push", "-q", "origin", "HEAD")
+
+    def test_session_start_drops_placeholder_identity(self):
+        self.git("config", "user.email", "a@b")
+        self.git("config", "user.name", "t")
+        self.run_hook("SessionStart")
+        r = subprocess.run(["git", "config", "--local", "user.email"], cwd=self.dir / "work",
+                           env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(r.stdout, "")
+
+    def test_push_blocked_for_other_author(self):
+        self.assertEqual(self.run_hook("PreToolUse", "git push"), "")
+        self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        self.assertIn('"deny"', self.run_hook("PreToolUse", "git push"))
+        self.assertEqual(self.run_hook("PreToolUse", "git status"), "")
 
 
 class HookTest(unittest.TestCase):

@@ -156,7 +156,7 @@ class Syncer:
         """JSON files a harness reads; validated before any harness writes."""
         return {
             "antigravity": [HOME / ".gemini" / "config" / "skills.json"],
-            "claude": [self.claude_json_path()],
+            "claude": [self.claude_json_path(), self.claude_dir() / "settings.json"],
             "codex": [],
             "pi": [self.pi_dir() / "mcp.json"],
             "opencode": [HOME / ".config" / "opencode" / "opencode.json"],
@@ -419,6 +419,24 @@ class Syncer:
         if changed:
             cjson["mcpServers"] = servers
             self.write_json(cjson_path, cjson)
+
+        # Hook that keeps commits under the global git identity.
+        settings_path = cdir / "settings.json"
+        settings = self.load_json(settings_path)
+        hooks = settings.setdefault("hooks", {})
+        cmd = f"python3 {REPO / 'scripts' / 'git_identity_hook.py'}"
+        added = False
+        for event, matcher in (("SessionStart", None), ("PreToolUse", "Bash")):
+            entries = hooks.setdefault(event, [])
+            if any(h.get("command") == cmd for e in entries for h in e.get("hooks", [])):
+                continue
+            entry = {"hooks": [{"type": "command", "command": cmd}]}
+            if matcher:
+                entry["matcher"] = matcher
+            entries.append(entry)
+            added = True
+        if added:
+            self.write_json(settings_path, settings)
 
     # ------------------------------------------------------------------
     # 3. Codex
