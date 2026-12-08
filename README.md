@@ -158,7 +158,7 @@ flowchart TD
 | **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
-| **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches `.bashrc`, `.env*`, credentials or a private SSH key, which would paste every secret in it into the transcript |
+| **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
 | **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
 
 Run the full suite locally with `./scripts/check.sh`.
