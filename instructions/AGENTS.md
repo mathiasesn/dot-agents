@@ -14,7 +14,7 @@ Always use `uv` instead of `pip`: `uv pip install`, `uvx` for one-off tools, `uv
 
 Always open PRs as drafts (`gh pr create --draft`). I mark them ready for review myself.
 
-Reviewers go to teams only, never to named people: rely on the CODEOWNERS teams and never request or suggest individual reviewers, even when a skill (such as `/open-pr`) asks for at least one. When the PR template has a Reviewers section, keep its heading with one line, `- Teams: <the code-owner teams> (open to anyone in them)`, and no `Preferred:` or `Needs:` line. Put the rest of what a skill would write there in the Reviewer focus section: which areas need which owning team and why, and say so when the change needs several teams. Skip any step that requests people by hand.
+Reviewers go to teams only, never to named people: rely on the CODEOWNERS teams and never request or suggest individual reviewers, even when a skill asks for at least one. When the PR template has a Reviewers section, keep its heading with one line, `- Teams: <the code-owner teams> (open to anyone in them)`, and no `Preferred:` or `Needs:` line. Put the rest of what a skill would write there in the Reviewer focus section: which areas need which owning team and why, and say so when the change needs several teams. Skip any step that requests people by hand.
 
 Always add labels when you open a PR or update one that has none. Pick from the repo's existing labels (`gh label list`), and add them with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<name>'`. If no existing label fits the change (its area or type), suggest the missing labels to me instead of creating them. Leave labels that automation sets (e.g. `claude-review` and `human-review`) alone.
 
@@ -30,7 +30,7 @@ Before reporting, fixing or replying to a review finding (your own, a subagent's
 
 # Repeated corrections
 
-When I correct you for a mistake I have corrected before (it is in memory or earlier in the conversation), fix it and also propose the check that would catch it next time: an API change, a type, a lint whose message names the fix, a test or a hook, in the repo or in `~/.claude`. Follow the order in `~/.claude/skills/correct/SKILL.md`. A memory note alone is not enough for a mistake a check can catch.
+When I correct you for a mistake I have corrected before (it is in memory or earlier in the conversation), fix it and also propose the check that would catch it next time: an API change, a type, a lint whose message names the fix, a test or a hook, in the repo or in `~/code/dot-agents`. Follow the order in the `/correct` skill (`~/code/dot-agents/skills/correct/SKILL.md`). A memory note alone is not enough for a mistake a check can catch.
 
 # Asking questions
 

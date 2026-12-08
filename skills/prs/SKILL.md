@@ -1,6 +1,6 @@
 ---
 name: prs
-description: "List my open pull requests with what each needs next (merge, fix, respond, conflicts, CI, waiting, draft), or list the open PRs waiting on my review (requested from me or my teams) with who has claimed each, across all repos or one repo or org. Claims a PR for review with a PR comment and releases it. Use when asked about my PRs, PR status, what to merge, what I should review, the review queue, to claim or unclaim a PR, or invoke /prs. Takes mine (default), review, claim <n> or release <n>, plus --repo owner/name or --org name."
+description: "List my open pull requests with what each needs next (merge, fix, respond, conflicts, CI, waiting, draft), or list the open PRs waiting on my review (requested from me or my teams) with who has claimed each, across all repos or one repo or org. Claims a PR for review with a PR comment and releases it. Use when asked about my PRs, PR status, what to merge, what I should review, the review queue, to claim or unclaim a PR, or invoke /prs. Takes mine (default), review, claim N or release N, plus --repo owner/name or --org name."
 ---
 
 # PRs

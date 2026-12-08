@@ -10,7 +10,8 @@ set -euo pipefail
 # starts with '+' and NUL-containing binary content.
 tmp=$(mktemp)
 out=$(mktemp)
-trap 'rm -f "$tmp" "$out"' EXIT
+se_out=$(mktemp -d)
+trap 'rm -rf "$tmp" "$out" "$se_out"' EXIT
 git diff --cached -U0 --text |
   awk '/^diff --git /{h=0} /^@@/{h=1; next} h && /^\+/{print}' > "$tmp"
 if [ -s "$tmp" ] && grep -aEiq -e "$PATTERN" "$tmp"; then
@@ -24,24 +25,58 @@ fi
 run_py() {
   if command -v uv >/dev/null; then uv run -q --no-project --python '>=3.11' python "$@"; else python3 "$@"; fi
 }
-staged=$(git diff --cached --name-only)
+staged_all=$(git diff --cached --name-only)
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
 check() {  # check <path regex> <test file>
-  if grep -qE "$1" <<<"$staged" && ! run_py "$2" >/dev/null; then
+  if grep -qE "$1" <<<"$staged_all" && ! run_py "$2" >/dev/null; then
     echo "ERROR: $2 failed" >&2
     exit 1
   fi
 }
 check '^skills/prs/scripts/' skills/prs/scripts/test_prs.py
 check '^(scripts/|sync\.sh|\.githooks/)' scripts/test_sync.py
+if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/tests/)' <<<"$staged_all"; then
+  if command -v node >/dev/null && ! node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js >/dev/null; then
+    echo "ERROR: skills/full-review/tests/fanout-harness.mjs failed" >&2
+    exit 1
+  fi
+fi
 
-# Run keyless SkillEvaluator Tier 1 checks on each staged skill directory.
+# Lint staged Python files (excluding synthetic eval fixtures).
+mapfile -t staged_py < <(grep -E '\.py$' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
+if [ "${#staged_py[@]}" -gt 0 ]; then
+  if command -v ruff >/dev/null; then
+    if ! ruff check "${staged_py[@]}"; then
+      echo "ERROR: ruff check failed on staged Python files" >&2
+      exit 1
+    fi
+  else
+    echo "WARNING: ruff not found on PATH; skipping Python lint" >&2
+  fi
+fi
+
+# Lint staged shell scripts and git hooks (excluding synthetic eval fixtures).
+mapfile -t staged_sh < <(grep -E '(^sync\.sh$|\.sh$|^\.githooks/(pre-commit|commit-msg|patterns\.sh)$)' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
+if [ "${#staged_sh[@]}" -gt 0 ]; then
+  if command -v shellcheck >/dev/null; then
+    if ! shellcheck -x -P .githooks "${staged_sh[@]}"; then
+      echo "ERROR: shellcheck failed on staged shell files" >&2
+      exit 1
+    fi
+  else
+    echo "WARNING: shellcheck not found on PATH; skipping shell lint" >&2
+  fi
+fi
+
+# Run offline, deterministic SkillEvaluator Tier 1 checks on each staged skill directory.
 staged_skills=$(awk -F/ '$1 == "skills" && NF >= 3 { print $1 "/" $2 }' <<<"$staged" | sort -u)
 if [ -n "$staged_skills" ]; then
   if command -v skillevaluator >/dev/null; then
     failed=0
     while IFS= read -r skill_dir; do
       [ -f "$skill_dir/SKILL.md" ] || continue
-      if ! skillevaluator tier1 "$skill_dir" --no-llm -r cli >"$out" 2>&1; then
+      if ! skillevaluator tier1 "$skill_dir" --no-llm -r cli -o "$se_out" \
+        --checks schema,version,pii,license,unicode,quality,lint,dependency >"$out" 2>&1; then
         cat "$out" >&2
         echo "ERROR: skillevaluator tier1 failed for $skill_dir" >&2
         failed=1

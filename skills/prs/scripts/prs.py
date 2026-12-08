@@ -196,7 +196,7 @@ def main() -> int:
         q += f' org:{a.org}'
 
     def gh(*args: str) -> str:
-        r = subprocess.run(['gh', *args], capture_output=True, text=True)
+        r = subprocess.run(['gh', *args], capture_output=True, text=True, check=False)
         if r.returncode:
             raise RuntimeError(r.stderr.strip())
         return r.stdout

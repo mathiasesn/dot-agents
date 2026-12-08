@@ -18,7 +18,7 @@ const SKILL = A.skillDir
 // SKILL.md "Models"
 const SONNET = { model: 'sonnet', effort: 'high' }
 const OPUS = { model: 'opus' }
-const REVIEWER_MODEL = { context: OPUS, 'code-review': OPUS }
+const REVIEWER_MODEL = { context: OPUS, 'code-review': SONNET }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
 const lower = s => SEVERITIES[Math.min(SEVERITIES.indexOf(s) + 1, SEVERITIES.length - 1)]

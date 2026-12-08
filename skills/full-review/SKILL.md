@@ -45,8 +45,8 @@ Every Agent call in this skill sets `model` and `effort` explicitly, following t
 
 | Agent | `model` | `effort` |
 |---|---|---|
-| context reviewer, code-review reviewer | `"opus"` | omit (inherits this thread's) |
-| ocr, security, live tester | `"sonnet"` | `"high"` |
+| context reviewer | `"opus"` | omit (inherits this thread's) |
+| code-review, ocr, security, live tester | `"sonnet"` | `"high"` |
 | verifier | `"sonnet"` | `"high"` |
 | verifier second look (below) | `"opus"` | omit |
 | proof checker | `"sonnet"` | `"high"` |

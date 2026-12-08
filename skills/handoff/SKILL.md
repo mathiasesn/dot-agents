@@ -4,6 +4,8 @@ description: Compact the current conversation into a handoff document for anothe
 argument-hint: "What will the next session be used for?"
 ---
 
+# Handoff
+
 Write a handoff document summarising the current conversation so a fresh agent can continue the work. Save it as `handoff-<slug>-<YYYY-MM-DD>.md` in the session scratchpad directory, or `${TMPDIR:-/tmp}` if there is none - not the current workspace.
 
 Include a "suggested skills" section in the document, naming only skills or commands that are available in this session.

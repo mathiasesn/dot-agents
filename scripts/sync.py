@@ -41,7 +41,7 @@ CLAUDE_TOOL_MAP = {
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
         self.actions: list[str] = []
@@ -143,7 +143,7 @@ class Syncer:
             data = json.loads(path.read_text())
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
             print(f"error: {path}: invalid JSON: {e}", file=sys.stderr)
-            raise SystemExit(1)
+            raise SystemExit(1) from None
         if not isinstance(data, dict):
             print(
                 f"error: {path}: expected a JSON object, got {type(data).__name__}",
@@ -205,7 +205,7 @@ class Syncer:
 
     @staticmethod
     def split_frontmatter(text: str) -> tuple[dict[str, str], str]:
-        m = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", text, re.S)
+        m = re.match(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", text, re.DOTALL)
         if not m:
             return {}, text
         raw_fm, body = m.group(1), m.group(2)
@@ -227,34 +227,34 @@ class Syncer:
         self.log("[antigravity]")
         cfg_dir = HOME / ".gemini" / "config"
 
-        # 1a. Live-register skills in ~/.gemini/config/skills.json
+        # 1a. Symlink skills into ~/.agents/skills/ (live via symlinks; Antigravity
+        # discovers symlinks there, whereas plugin skills/ ignores symlinks and
+        # ~/.gemini/config/skills.json entries are not loaded). Also clean up any
+        # legacy skills.json entry pointing to this repo.
+        agents_skills_dir = HOME / ".agents" / "skills"
+        for sk in self.list_skills():
+            self.ensure_symlink(agents_skills_dir / sk.name, sk)
+        self._prune_links(agents_skills_dir)
+
         skills_json_path = cfg_dir / "skills.json"
-        skills_cfg = self.load_json(skills_json_path)
-        entries = skills_cfg.get("entries")
-        if not isinstance(entries, list):
-            if "entries" in skills_cfg:
-                print(
-                    f"  WARNING: {skills_json_path}: `entries` is not a list; ignoring it",
-                    file=sys.stderr,
-                )
-            entries = []
-        target_path = self.repo_tilde_path("skills")
-        cleaned = []
-        seen = set()
-        for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                continue
-            # Entries whose path is missing (e.g. an unmounted dir) are kept.
-            key = str(Path(entry["path"]).expanduser().resolve())
-            if key in seen:
-                continue
-            seen.add(key)
-            cleaned.append(entry)
-        if str((REPO / "skills").resolve()) not in seen:
-            cleaned.append({"path": target_path})
-        if skills_cfg.get("entries") != cleaned:
-            skills_cfg["entries"] = cleaned
-            self.write_json(skills_json_path, skills_cfg)
+        if skills_json_path.is_file():
+            skills_cfg = self.load_json(skills_json_path)
+            entries = skills_cfg.get("entries")
+            if isinstance(entries, list):
+                repo_skills = str((REPO / "skills").resolve())
+                cleaned = []
+                seen = set()
+                for entry in entries:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                        continue
+                    key = str(Path(entry["path"]).expanduser().resolve())
+                    if key == repo_skills or key in seen:
+                        continue
+                    seen.add(key)
+                    cleaned.append(entry)
+                if skills_cfg.get("entries") != cleaned:
+                    skills_cfg["entries"] = cleaned
+                    self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
         plugin_dir = cfg_dir / "plugins" / "dot-agents"
@@ -276,20 +276,25 @@ class Syncer:
                 agy_servers[name] = clean
         self.write_json(plugin_dir / "mcp_config.json", {"mcpServers": agy_servers})
 
-        # 1d. rules/AGENTS.md (combine AGENTS.md + REVIEW.md, strip Claude-only wording)
+        # 1d. rules/AGENTS.md (always_on AGENTS.md + on-demand pointer to REVIEW.md)
         agents_text = (REPO / "instructions" / "AGENTS.md").read_text()
-        review_text = (REPO / "instructions" / "REVIEW.md").read_text()
         agents_text = agents_text.replace(
             "use the Bash tool with `run_in_background: true`",
             "run it as a background task",
+        )
+        review_path = REPO / "instructions" / "REVIEW.md"
+        review_pointer = (
+            "Before you review code or launch review subagents "
+            "(including /simplify, /code-review, /full-review, and the review step of /orchestrate), "
+            f"read `{review_path}` and follow it."
         )
         combined_rule = (
             "---\n"
             "trigger: always_on\n"
             "---\n\n"
             + agents_text.strip()
-            + "\n\n---\n\n"
-            + review_text.strip()
+            + "\n\n"
+            + review_pointer
             + "\n"
         )
         if len(combined_rule.encode("utf-8")) > 24000:
@@ -317,11 +322,17 @@ class Syncer:
             )
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
-        # Clean up removed commands from plugin skills/
+        # Clean up removed commands (or legacy symlinks) from plugin skills/
         if cmd_skills_dir.is_dir():
             for existing in cmd_skills_dir.iterdir():
                 if existing.name not in expected_cmds:
-                    if self.dry_run:
+                    if existing.is_symlink():
+                        if self.dry_run:
+                            self.log(f"  [dry-run] unlink stale {existing}")
+                        else:
+                            existing.unlink()
+                            self.log(f"  unlink stale {existing}")
+                    elif self.dry_run:
                         self.log(f"  [dry-run] remove stale {existing}")
                     else:
                         self._backup(existing)
@@ -564,13 +575,48 @@ def main():
 
     if not args.dry_run and (REPO / ".git").exists():
         try:
-            subprocess.run(
-                ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"],
-                check=True,
+            current = subprocess.run(
+                ["git", "-C", str(REPO), "config", "--get", "core.hooksPath"],
+                capture_output=True,
+                text=True,
+                check=False,
             )
+            if current.returncode != 0 or current.stdout.strip() != ".githooks":
+                subprocess.run(
+                    ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"],
+                    check=True,
+                )
         except (subprocess.CalledProcessError, OSError) as e:
             print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
-            raise SystemExit(1)
+            raise SystemExit(1) from None
+
+        # Mirror ~/.config/dot-agents/blocked-patterns into .git/info/blocked-patterns
+        # so sandboxed commits inside the repo still enforce internal-name checks.
+        blocklist_src = Path(
+            os.environ.get(
+                "DOT_AGENTS_BLOCKLIST",
+                str(HOME / ".config" / "dot-agents" / "blocked-patterns"),
+            )
+        ).expanduser()
+        if blocklist_src.is_file():
+            try:
+                common = subprocess.run(
+                    ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout.strip()
+                mirror = Path(common) / "info" / "blocked-patterns"
+                content = blocklist_src.read_text()
+                if not mirror.is_file() or mirror.read_text() != content:
+                    mirror.parent.mkdir(parents=True, exist_ok=True)
+                    mirror.write_text(content)
+                    os.chmod(mirror, 0o600)
+            except (subprocess.CalledProcessError, OSError) as e:
+                print(
+                    f"  WARNING: could not mirror blocked-patterns into .git/info: {e}",
+                    file=sys.stderr,
+                )
 
     try:
         for h in targets:

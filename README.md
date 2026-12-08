@@ -22,7 +22,7 @@ flowchart TB
 flowchart LR
     REPO["~/code/dot-agents"]
 
-    REPO -->|"skills.json pointer (live)"| AGY_S["Antigravity Skills\n~/.gemini/config/skills.json"]
+    REPO -->|"per-item symlinks (live)"| AGY_S["Antigravity Skills\n~/.agents/skills/"]
     REPO -->|"generate plugin (commands, agents, rules, mcp)"| AGY_P["Antigravity Plugin\n~/.gemini/config/plugins/dot-agents/"]
     REPO -->|"per-item symlinks + merge ~/.claude.json"| CC["Claude Code\n~/.claude/"]
     REPO -->|"per-item symlinks (skills, AGENTS.md)"| CX["Codex\n~/.codex/"]
@@ -35,11 +35,11 @@ flowchart LR
 ```mermaid
 flowchart TD
     CHANGE{"What changed?"}
-    CHANGE -->|"Edit existing skill or instruction"| LIVE["Live immediately via symlinks\n(Claude Code, Codex, Pi, OpenCode)\nand skills.json (Antigravity skills)"]
+    CHANGE -->|"Edit existing skill or instruction"| LIVE["Live immediately via symlinks\n(Antigravity ~/.agents/skills, Claude Code, Codex, Pi, OpenCode)"]
     CHANGE -->|"Edit existing command or agent"| RESYNC["Re-run ./sync.sh"]
     CHANGE -->|"Edit Antigravity plugin inputs\n(commands, agents, rules, mcp.json)"| RESYNC
     CHANGE -->|"Add or remove a skill, command, agent or workflow"| RESYNC
-    RESYNC --> PRUNE["Links new items, regenerates plugin,\nand prunes stale Antigravity entries"]
+    RESYNC --> PRUNE["Links new items, regenerates plugin,\nand prunes stale entries"]
 ```
 
 Commands are installed for Claude, Pi and OpenCode; agents for Claude and the generated
@@ -69,11 +69,10 @@ git -C ~/code/dot-agents config core.hooksPath .githooks
 ~/code/dot-agents/sync.sh
 ```
 
-`sync.sh` also sets `core.hooksPath` for the checkout (except with `--dry-run`), so the secret guard and skill checks are active.
-The hooks check generic secret shapes; internal names (hosts, repos, companies) go one ERE per line in the
-untracked `~/.config/dot-agents/blocked-patterns` (or `$DOT_AGENTS_BLOCKLIST`), so copy that file to every machine.
-When `skillevaluator` is on `PATH` (`uv tool install --python 3.13 "skillevaluator[all]"`), `pre-commit` also runs
-keyless `skillevaluator tier1 --no-llm -r cli` on each staged skill under `skills/`.
+`sync.sh` also sets `core.hooksPath` (when not already `.githooks`) and mirrors `~/.config/dot-agents/blocked-patterns` into `.git/info/blocked-patterns` (except with `--dry-run`), so the secret guard and skill checks stay active even inside sandboxed commits.
+The hooks check generic secret shapes plus internal names (hosts, repos, companies) from
+the untracked `~/.config/dot-agents/blocked-patterns` (or `$DOT_AGENTS_BLOCKLIST`, falling back to `.git/info/blocked-patterns`). Commits fail closed if no blocklist is readable unless `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` is set on a fresh machine.
+`pre-commit` runs unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks (`schema,version,pii,license,unicode,quality,lint,dependency`) on staged skills when `skillevaluator` is on `PATH` (`uv tool install --python 3.13 "skillevaluator[all]"`). Run `./scripts/check.sh` to execute the full suite locally.
 It honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
 
 It installs skills, commands, agents, Claude Code workflows, instructions and MCP servers. It does not create the

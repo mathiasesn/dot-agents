@@ -148,15 +148,50 @@ class SyncTest(unittest.TestCase):
             self.assertEqual((self.home / ".claude.json").read_text(), bad)
             self.assertFalse((self.home / ".codex").exists())
 
-    def test_skills_json(self):
+    def test_git_config_hooks_path_idempotent_and_mirrors_blocklist(self):
+        repo = self.home / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        shutil.copy2(SYNC, repo / "scripts" / "sync.py")
+        shutil.copy2(REPO / "mcp.json", repo / "mcp.json")
+        script = repo / "scripts" / "sync.py"
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"],
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], env=env, check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", ".githooks"], env=env, check=True)
+        bl = self.home / ".config" / "dot-agents" / "blocked-patterns"
+        bl.parent.mkdir(parents=True)
+        bl.write_text("secret-host-[0-9]+\n")
+        # Even with config.lock present, sync succeeds because hooksPath is already .githooks.
+        (repo / ".git" / "config.lock").touch()
+        self.sync("--only", "codex", script=script)
+        mirror = repo / ".git" / "info" / "blocked-patterns"
+        self.assertEqual(mirror.read_text(), "secret-host-[0-9]+\n")
+        self.assertEqual(mirror.stat().st_mode & 0o777, 0o600)
+
+    def test_antigravity_skills_and_review_pointer(self):
         cfg = self.home / ".gemini" / "config" / "skills.json"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(json.dumps({"entries": [
             {"path": 5}, {"path": "/nonexistent/x"}, {"path": str(self.repo / "skills")}]}))
+        stale = self.home / ".agents" / "skills" / "old-skill"
+        stale.parent.mkdir(parents=True)
+        stale.symlink_to(self.repo / "skills" / "old-skill")
+        external = self.home / ".agents" / "skills" / "twg"
+        external.symlink_to(self.home / "elsewhere" / "twg")
         self.sync("--only", "antigravity")
         self.sync("--only", "antigravity")
+        # Legacy repo skills entry removed from skills.json; unrelated entry kept.
         paths = [e["path"] for e in json.loads(cfg.read_text())["entries"]]
-        self.assertEqual(paths, ["/nonexistent/x", str(self.repo / "skills")])
+        self.assertEqual(paths, ["/nonexistent/x"])
+        # Skills are symlinked into ~/.agents/skills/; stale repo links pruned; external links kept.
+        self.assertEqual((self.home / ".agents" / "skills" / "handoff").resolve(), self.repo / "skills" / "handoff")
+        self.assertFalse(stale.exists() or stale.is_symlink())
+        self.assertTrue(external.is_symlink())
+        # REVIEW.md is referenced on-demand rather than inlined into always_on rules/AGENTS.md.
+        plugin = self.home / ".gemini" / "config" / "plugins" / "dot-agents"
+        rule = (plugin / "rules" / "AGENTS.md").read_text()
+        self.assertIn("instructions/REVIEW.md", rule)
+        self.assertNotIn("## Live test is mandatory", rule)
 
     def test_pi_repairs_links_after_repo_moves(self):
         old = self.home / "old"
@@ -242,6 +277,47 @@ class HookTest(unittest.TestCase):
             self.git("add", "f.txt")
             self.assertEqual(self.hook("pre-commit"), rc, text)
 
+    def test_pre_commit_fail_closed_and_git_info_mirror(self):
+        (self.repo / "f.txt").write_text("hello\n")
+        self.git("add", "f.txt")
+        empty_home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty_home)
+        base_env = {"HOME": str(empty_home), "DOT_AGENTS_BLOCKLIST": ""}
+
+        # Missing blocklist fails closed by default.
+        res = self.hook_result("pre-commit", env=base_env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("DOT_AGENTS_ALLOW_NO_BLOCKLIST=1", res.stderr)
+
+        # Explicit opt-out allows generic secret checks only.
+        res = self.hook_result("pre-commit", env={**base_env, "DOT_AGENTS_ALLOW_NO_BLOCKLIST": "1"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # .git/info/blocked-patterns mirror enforces internal names when $HOME file is hidden.
+        mirror = self.repo / ".git" / "info" / "blocked-patterns"
+        mirror.write_text("sandbox-secret-[0-9]+\n")
+        (self.repo / "f.txt").write_text("on sandbox-secret-7\n")
+        self.git("add", "f.txt")
+        res = self.hook_result("pre-commit", env=base_env)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("sandbox-secret-7", res.stderr)
+
+    def test_pre_commit_ruff_and_shellcheck(self):
+        if shutil.which("ruff"):
+            (self.repo / "bad.py").write_text("import os\n")
+            self.git("add", "bad.py")
+            res = self.hook_result("pre-commit")
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("F401", res.stdout + res.stderr)
+            self.git("rm", "-f", "bad.py")
+        if shutil.which("shellcheck"):
+            (self.repo / "bad.sh").write_text("#!/usr/bin/env bash\necho $UNQUOTED\n")
+            self.git("add", "bad.sh")
+            res = self.hook_result("pre-commit")
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("SC2086", res.stdout + res.stderr)
+            self.git("rm", "-f", "bad.sh")
+
     def test_pre_commit_skillevaluator(self):
         demo = self.repo / "skills" / "demo"
         (demo / "references").mkdir(parents=True)
@@ -257,10 +333,13 @@ class HookTest(unittest.TestCase):
         stub.chmod(0o755)
         path_with_stub = f"{bin_dir}:{os.environ['PATH']}"
 
-        # Passing run deduplicates multiple staged files in one skill dir.
+        # Passing run deduplicates multiple staged files in one skill dir and passes -o + --checks.
         res = self.hook_result("pre-commit", env={"PATH": path_with_stub, "FAKE_SE_RC": "0"})
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(log.read_text().splitlines(), ["tier1 skills/demo --no-llm -r cli"])
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("tier1 skills/demo --no-llm -r cli -o ", lines[0])
+        self.assertIn("--checks schema,version,pii,license,unicode,quality,lint,dependency", lines[0])
 
         # Failing run blocks commit and reports the skill.
         res = self.hook_result("pre-commit", env={"PATH": path_with_stub, "FAKE_SE_RC": "1"})

@@ -7,7 +7,7 @@ description: Disciplined diagnosis loop for hard bugs and performance regression
 
 A discipline for hard bugs. Skip phases only when explicitly justified.
 
-When exploring the codebase, read ARCHI.md, CLAUDE.md and any ADRs in the area you're touching, if present.
+When exploring the codebase, read CLAUDE.md and any ADRs in the area you're touching, if present.
 
 ## Phase 1 — Build a feedback loop
 

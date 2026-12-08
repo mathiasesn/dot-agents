@@ -24,11 +24,11 @@ assert active_claimers(claims, reviews, 'dev', now) == ['ann']
 
 
 def pr(**overrides):
-    data = dict(
-        me='me', ci='success', decision='APPROVED', mergeable='MERGEABLE',
-        open_threads=0, draft=False, rerequested=False, claimed_by=[],
-        my_last_review=False,
-    )
+    data = {
+        'me': 'me', 'ci': 'success', 'decision': 'APPROVED', 'mergeable': 'MERGEABLE',
+        'open_threads': 0, 'draft': False, 'rerequested': False, 'claimed_by': [],
+        'my_last_review': False,
+    }
     data.update(overrides)
     return data
 
