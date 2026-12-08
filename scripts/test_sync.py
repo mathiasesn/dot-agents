@@ -260,10 +260,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
         self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], "Bash")
 
-
 class GitIdentityHookTest(unittest.TestCase):
-    def run_hook(self, event, command=""):
-        payload = {"hook_event_name": event, "cwd": str(self.dir / "work"),
+    def run_hook(self, event, command="", cwd=None):
+        payload = {"hook_event_name": event, "cwd": str(cwd or self.dir / "work"),
                    "tool_input": {"command": command}}
         r = subprocess.run([sys.executable, str(REPO / "scripts" / "git_identity_hook.py")],
                            input=json.dumps(payload), env=self.env,
@@ -298,6 +297,21 @@ class GitIdentityHookTest(unittest.TestCase):
         self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
         self.assertIn('"deny"', self.run_hook("PreToolUse", "git push"))
         self.assertEqual(self.run_hook("PreToolUse", "git status"), "")
+
+    def test_push_blocked_from_another_dir(self):
+        self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        for cmd in ("cd work && git push", f"cd /tmp && cd {self.dir}/work && git push -q",
+                    f"git -C {self.dir}/work push", "git -C 'work' push origin HEAD"):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd, cwd=self.dir), cmd)
+
+    def test_repo_identity_config_denied(self):
+        for cmd in ("git config user.email a@b", "cd x && git config --local user.name t",
+                    'git -C repo config --worktree user.name "T T"'):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd), cmd)
+        for cmd in ("git config --global user.email me@example.com", "git config user.email",
+                    "git -c user.email=a@b -c user.name=t commit -m x",
+                    "git config --local --unset user.email"):
+            self.assertEqual(self.run_hook("PreToolUse", cmd), "", cmd)
 
 
 class HookTest(unittest.TestCase):
