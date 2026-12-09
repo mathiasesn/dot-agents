@@ -1,9 +1,9 @@
 ---
 name: review-loop
-description: Review every open, non-draft PR in a repository that requests my review and carries the human-review label, one at a time and oldest first. Claims each PR, then runs /review-pr on it in its own background Claude Code session so this context stays small.
+description: Review every open, non-draft PR in a repository that requests my review and carries the human-review label, release PRs excepted, one at a time and oldest first. Claims each PR, then runs /review-pr on it in its own background Claude Code session so this context stays small.
 argument-hint: <owner/repo | PR-list URL> [--skip n,n] [--label name] [--reviewer login] [--no-claim]
 disable-model-invocation: true
-version: 1.0.0
+version: 1.1.0
 ---
 
 # Review loop
@@ -28,10 +28,10 @@ Arguments: `$ARGUMENTS`
    ```bash
    gh pr list --repo <repo> --state open --limit 100 \
      --search "review-requested:<reviewer> label:<label> draft:false sort:created-asc" \
-     --json number,title,author,createdAt,url
+     --json number,title,author,createdAt,url,baseRefName,headRefName
    ```
 
-3. Drop the `--skip` PRs and any PR authored by me. Show `# | title | author | age` and start on the first PR without asking. If the queue is empty, say so and stop.
+3. Drop the `--skip` PRs, any PR authored by me and every release PR, without claiming it. A release PR has base `main`, `master`, `prod/…` or `staging/…`, head `development`, or a title that starts with `release` (case ignored). Show `# | title | author | age` and start on the first PR without asking. If the queue is empty, say so and stop.
 
 ## 2. Review each PR, one at a time, in its own background session
 
@@ -67,7 +67,7 @@ For each PR, in queue order:
    uv run --script ~/.claude/skills/prs/scripts/prs.py release <n> --repo <repo>
    ```
 
-6. **Refresh** before the next PR: re-run the list query and take the oldest PR not yet handled this session and not skipped. PRs added since the start join in age order. A blocked PR does not stop the loop.
+6. **Refresh** before the next PR: re-run the list query and take the oldest PR not yet handled this session and not dropped by step 1.3. PRs added since the start join in age order. A blocked PR does not stop the loop.
 
 Each worker reviews its PR in its own worktree (`/full-review` creates `.full-review/pr-<n>` and runs PR code only in a container). Leave finished worker sessions alone: `claude rm` is mine to run. Stop when the queue is empty or I say stop; when I stop, stop the waiting check and release the current PR's claim unless I say to keep it.
 
