@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -420,14 +421,24 @@ class Syncer:
             cjson["mcpServers"] = servers
             self.write_json(cjson_path, cjson)
 
-        # Hook that keeps commits under the global git identity.
+        # Hooks: keep commits under the global git identity; block @-attaching secrets files.
         settings_path = cdir / "settings.json"
         settings = self.load_json(settings_path)
         hooks = settings.setdefault("hooks", {})
-        cmd = f"python3 {REPO / 'scripts' / 'git_identity_hook.py'}"
         added = False
-        for event, matcher in (("SessionStart", None), ("PreToolUse", "Bash")):
+        for script, event, matcher in (
+            ("git_identity_hook.py", "SessionStart", None),
+            ("git_identity_hook.py", "PreToolUse", "Bash"),
+            ("secret_mention_hook.py", "UserPromptSubmit", None),
+        ):
+            path = shlex.quote(str(REPO / "scripts" / script))
+            # A missing script must not exit 2: Claude Code reads that as "block every prompt".
+            cmd = f"test ! -f {path} || python3 {path}"
             entries = hooks.setdefault(event, [])
+            kept = [e for e in entries
+                    if not any(h.get("command") == f"python3 {path}" for h in e.get("hooks", []))]
+            if len(kept) != len(entries):
+                entries[:], added = kept, True
             if any(h.get("command") == cmd for e in entries for h in e.get("hooks", [])):
                 continue
             entry = {"hooks": [{"type": "command", "command": cmd}]}

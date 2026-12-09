@@ -20,7 +20,7 @@ class SyncTest(unittest.TestCase):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
         for pattern in (
-            "scripts/sync.py", "scripts/git_identity_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
+            "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
             "commands/*.md", "agents/*.md", "workflows/*.js",
         ):
             for src in REPO.glob(pattern):
@@ -249,7 +249,7 @@ class SyncTest(unittest.TestCase):
         link.symlink_to("/elsewhere")
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
 
-    def test_git_identity_hook_wired_once(self):
+    def test_hooks_wired_once(self):
         settings = self.home / ".claude" / "settings.json"
         settings.parent.mkdir(parents=True)
         settings.write_text('{"model": "x"}')
@@ -259,14 +259,55 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(data["model"], "x")
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
         self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+
+    def test_missing_hook_script_blocks_nothing(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        old = f"python3 {self.repo / 'scripts' / 'secret_mention_hook.py'}"  # pre-fix wiring
+        settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+            {"hooks": [{"type": "command", "command": old}]}]}}))
+        self.sync("--only", "claude")
+        hooks = json.loads(settings.read_text())["hooks"]
+        self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
+        for name in ("git_identity_hook.py", "secret_mention_hook.py"):
+            (self.repo / "scripts" / name).unlink()
+        for entries in hooks.values():
+            for h in (h for e in entries for h in e["hooks"]):
+                r = subprocess.run(h["command"], shell=True, input="{}", capture_output=True,
+                                   text=True, check=False)
+                self.assertEqual(r.returncode, 0, (h["command"], r.stderr))
+
+    def test_secret_mention_hook(self):
+        (self.home / ".env").write_text("K=v")
+        (self.home / "innocent.txt").symlink_to(self.home / ".env")
+        blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
+                   '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
+                   "what is in @.env?", "@.env!", "see @.bashrc!", '@.env"', "@~/.bashrc>",
+                   "@.env.production.local", "@.envrc", "@.npmrc", "@.pypirc", "@.zshenv",
+                   "@.zprofile", "@.bash_aliases", "@~/.kube/config", "@.docker/config.json",
+                   "@~/.aws/config", "@~/.aws/credentials", "@~/.netrc", "@.git-credentials",
+                   "@id_rsa", "@~/.ssh/github_ed25519", "@key.pem", "@secrets.yaml",
+                   "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt")
+        allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
+                   "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts")
+        for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
+            r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
+                               input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
+                               capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, rc, prompt)
+        for raw in ('{"prompt": null}', '{"prompt": 123}', ""):
+            r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
+                               input=raw, capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, (raw, r.stderr))
 
 
 class GitIdentityHookTest(unittest.TestCase):
-    def run_hook(self, event, command=""):
-        payload = {"hook_event_name": event, "cwd": str(self.dir / "work"),
+    def run_hook(self, event, command="", cwd=None, raw=None):
+        payload = {"hook_event_name": event, "cwd": str(cwd or self.dir / "work"),
                    "tool_input": {"command": command}}
         r = subprocess.run([sys.executable, str(REPO / "scripts" / "git_identity_hook.py")],
-                           input=json.dumps(payload), env=self.env,
+                           input=json.dumps(payload) if raw is None else raw, env=self.env,
                            capture_output=True, text=True, check=True)
         return r.stdout
 
@@ -276,7 +317,7 @@ class GitIdentityHookTest(unittest.TestCase):
         gc = self.dir / "gitconfig"
         gc.write_text("[user]\n\tname = Me\n\temail = me@example.com\n")
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                    "GIT_CONFIG_GLOBAL": str(gc), "GIT_CONFIG_NOSYSTEM": "1"}
+                    "GIT_CONFIG_GLOBAL": str(gc), "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(self.dir)}
         git = lambda *a, cwd=self.dir: subprocess.run(  # noqa: E731
             ["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True)
         git("init", "-q", "--bare", "origin.git")
@@ -298,6 +339,59 @@ class GitIdentityHookTest(unittest.TestCase):
         self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
         self.assertIn('"deny"', self.run_hook("PreToolUse", "git push"))
         self.assertEqual(self.run_hook("PreToolUse", "git status"), "")
+
+    def test_push_blocked_from_another_dir(self):
+        self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        subprocess.run(["git", "clone", "-q", "origin.git", "my repo"], cwd=self.dir, env=self.env, check=True)
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty",
+                        "-m", "x"], cwd=self.dir / "my repo", env=self.env, check=True)
+        for cmd in ("cd work && git push", f"cd /tmp && cd {self.dir}/work && git push -q",
+                    f"git -C {self.dir}/work push", "git -C 'work' push origin HEAD",
+                    'cd "my repo" && git push', "cd 'my repo' && git push", r"cd my\ repo; git push",
+                    f"cd '{self.dir}/my repo' && git push", 'git -C "my repo" push',
+                    "cd work; git push", "cd work&&git push", "if true; then cd work; git push; fi",
+                    "echo hi # note\ncd work && git push",
+                    "git --git-dir=work/.git push", "git --git-dir work/.git push",
+                    "GIT_DIR=work/.git git push", "env GIT_DIR=work/.git git push",
+                    "pushd work && git push", "sh -c 'cd work && git push'",
+                    "cd -P work && git push", "cd -- work && git push", "cd ~/work && git push",
+                    "cd work && git -C . push", f"cd {self.dir} && git -C work push",
+                    "git -C other -C ../work push", 'git commit -m "fix push" && git -C work push',
+                    "git -C /tmp status; cd work && git push",
+                    "git push --dry-run origin; cd work && git push"):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd, cwd=self.dir), cmd)
+        for cmd in ("(cd /tmp && ls) && git push", "cd nosuch; git push", "cd && git push",
+                    'git commit -m "don\'t push'):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd), cmd)
+
+    def test_push_checks_pushed_refs(self):
+        self.git("checkout", "-q", "-b", "bad")
+        self.git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        self.git("checkout", "-q", "-")
+        self.assertEqual(self.run_hook("PreToolUse", "git push"), "")
+        for cmd in ("git push origin bad", "git push origin bad:main", "git push --all origin",
+                    "git push -u origin +bad"):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd), cmd)
+
+    def test_malformed_input(self):
+        for raw in ("", '{"tool_input": null}', '{"tool_input": {"command": null}}'):
+            self.assertEqual(self.run_hook("PreToolUse", raw=raw), "", raw)
+
+    def test_repo_identity_config_denied(self):
+        for cmd in ("git config user.email a@b", "cd x && git config --local user.name t",
+                    'git -C repo config --worktree user.name "T T"', "git config USER.EMAIL a@b",
+                    "git config user.Email t@b", 'git config --local "user.email" a@b',
+                    "git config 'user.name' t", "git config user.name --local t",
+                    "git config --local user.email x # --global", "git config user.name 'x --global'",
+                    "git config --replace-all user.name -- t", "git config set user.email a@b"):
+            self.assertIn('"deny"', self.run_hook("PreToolUse", cmd), cmd)
+        for cmd in ("git config --global user.email me@example.com", "git config user.email",
+                    "git -c user.email=a@b -c user.name=t commit -m x",
+                    "git config --local --unset user.email", "git config get user.email",
+                    "git config --get user.name", "git commit -m 'docs: git config user.name foo'",
+                    "echo git config user.email a@b", "grep -rn 'git config user.name t' .",
+                    "echo \"it's"):
+            self.assertEqual(self.run_hook("PreToolUse", cmd), "", cmd)
 
 
 class HookTest(unittest.TestCase):
