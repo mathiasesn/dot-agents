@@ -52,7 +52,7 @@ On yes:
 2. Post all replies as **one** review: `addPullRequestReview(input:{pullRequestId, commitOID})` → for each, `addPullRequestReviewThreadReply(input:{pullRequestReviewId, pullRequestReviewThreadId, body})` → `submitPullRequestReview(input:{pullRequestReviewId, event:COMMENT, body: ROUND_SUMMARY})`. Build bodies with `json.dumps()` in `python3`, not shell quoting.
 3. `gh pr edit <n> --body-file <file>` if the description changed.
    The review body (the `submitPullRequestReview` body) is a short round summary: `Done in this push` (one line per thread group, with SHAs) and `Not in this push` (each deferred or pushed-back item, with its ticket or reason), plus what was run.
-4. Check `gh pr view <n> --json mergeable,statusCheckRollup`: if it is `CONFLICTING` or checks did not start, merge the base (step 3.2) before re-requesting. After any code commit or merge resolution that follows an approval, even one for the approver's own nits, re-request review and say what changed; never merge on the older approval. Before re-requesting, ask me whom to re-request as a multiple-choice question (`~/.claude/AGENTS.md`, Pull requests), e.g. the people who left threads or the PR's code-owner teams, then request what I pick: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`.
+4. Check `gh pr view <n> --json mergeable,statusCheckRollup`: if it is `CONFLICTING` or checks did not start, merge the base (step 3.2) before re-requesting. Never re-request a reviewer whose review stands at `APPROVED` (a later `COMMENTED` thread reply leaves it standing), not even after a code commit that goes beyond their comments: name them in the final report with what changed beyond their comments, and I re-request them in the GitHub UI. `pr_post_guard.py` (C4) blocks the request. Never merge on the older approval. Before re-requesting anyone else, ask me whom as a multiple-choice question (`~/.claude/AGENTS.md`, Pull requests), e.g. the people who left threads without approving or the PR's code-owner teams, then request what I pick: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`.
 
 **Moved or superseded PR.** Reply on each open thread of the old PR (fixed in `<SHA>` on the new one, or deferred with its ticket), list the carried-over threads and the Not done list in the new body, re-run the evidence at the new head ("not repeated here" is a NOT DONE row), and close the old PR.
 
@@ -60,7 +60,7 @@ Never resolve threads on the user's own PR; the reviewer does that. Log decision
 
 ## Examples
 
-- `/address-review` on the current branch → resolves the branch's PR, treats two open threads and one review-body nit as the work list, shows the decision table, and after one yes pushes, posts three replies in one review and re-requests both reviewers.
+- `/address-review` on the current branch → resolves the branch's PR, treats two open threads and one review-body nit as the work list, shows the decision table, and after one yes pushes, posts three replies in one review, re-requests the reviewer who did not approve and suggests a re-request of the approver in the report.
 - `/address-review 1234` → the same round for PR 1234.
 - `/address-review https://github.com/owner/repo/pull/1234` → the same round from the URL.
 - A thread claims a null bug the schema forbids → **push back** citing the validator `path:line`, and name the leftover case in the round summary without touching code.
