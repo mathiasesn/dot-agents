@@ -14,7 +14,7 @@ Always use `uv` instead of `pip`: `uv pip install`, `uvx` for one-off tools, `uv
 
 Always open PRs as drafts (`gh pr create --draft`). I mark them ready for review myself.
 
-Reviewers go to teams only, never to named people: rely on the CODEOWNERS teams and never request or suggest individual reviewers, even when a skill asks for at least one. When the PR template has a Reviewers section, keep its heading with one line, `- Teams: <the code-owner teams> (open to anyone in them)`, and no `Preferred:` or `Needs:` line. Put the rest of what a skill would write there in the Reviewer focus section: which areas need which owning team and why, and say so when the change needs several teams. Skip any step that requests people by hand.
+For reviewers, follow the PR skill in use (`/open-pr`, `/refine-pr`, `/address-review` and the like), but before you write a Reviewers section or request any reviewer, always ask me how to add them as a multiple-choice question (see Asking questions), with the options the skill suggests (e.g. code-owner teams only, or the named people it proposes), and do what I pick.
 
 Always add labels when you open a PR or update one that has none. Pick from the repo's existing labels (`gh label list`), and add them with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<name>'`. If no existing label fits the change (its area or type), suggest the missing labels to me instead of creating them. Leave labels that automation sets (e.g. `claude-review` and `human-review`) alone.
 
