@@ -6,7 +6,7 @@ The report written in SKILL.md, Step 3.6.
 # Full review: <target>
 
 **Repo dir:** <path>   (the worktree, if one was created; fixes go here)
-**Reviewers:** ocr ✓ · code-review ✓ · security ✗ (<reason>) · context ✓ · live ✓ · verify ✓ · proof check ✓
+**Reviewers:** ocr ✓ · code-review ✓ · security ✗ (<reason>) · context ✓ · live ✓ · codex ✓ · verify ✓ · proof check ✓
 **Summary:** <one sentence verdict, e.g. "One security issue must be fixed before merging; the rest is cleanup.">
 **Verdict:** approve | comment (#2, #5) | request changes (blocking: #1, #4)   (always give exactly one. blocking = must be fixed before merge: every critical and high in the main list, plus any main-list finding that breaks the stated intent. Unverified findings are never blocking; list unverified critical/high as `needs reproduction: #n`. **request changes** if anything is blocking; **comment** if nothing blocks but there are medium findings worth discussing, or a reviewer, verifier or live check failed so the review is incomplete; **approve** only when the main list has nothing above low/nit, the Unverified section has nothing above low, and every reviewer finished)
 **Live:** ✓ <behavior> via <entry point> · ✓ ... · ✗ <behavior> (<reason>) · ✗ ...   (only behaviors that don't belong to a finding)
