@@ -6,9 +6,9 @@ The report written in SKILL.md, Step 3.6.
 # Full review: <target>
 
 **Repo dir:** <path>   (the worktree, if one was created; fixes go here)
-**Reviewers:** ocr ✓ · code-review ✓ · security ✗ (<reason>) · context ✓ · live ✓ · verify ✓ · proof check ✓
+**Reviewers:** ocr ✓ · code-review ✓ · security ✗ (<reason>) · context ✓ · live ✓ · codex ✓ | – (<reason>) · verify ✓ · proof check ✓
 **Summary:** <one sentence verdict, e.g. "One security issue must be fixed before merging; the rest is cleanup.">
-**Verdict:** approve | comment (#2, #5) | request changes (blocking: #1, #4)   (always give exactly one. blocking = must be fixed before merge: every critical and high in the main list, plus any main-list finding that breaks the stated intent. Unverified findings are never blocking; list unverified critical/high as `needs reproduction: #n`. **request changes** if anything is blocking; **comment** if nothing blocks but there are medium findings worth discussing, or a reviewer, verifier or live check failed so the review is incomplete; **approve** only when the main list has nothing above low/nit, the Unverified section has nothing above low, and every reviewer finished)
+**Verdict:** approve | comment (#2, #5) | request changes (blocking: #1, #4)   (always give exactly one. blocking = must be fixed before merge: every critical and high in the main list, plus any main-list finding that breaks the stated intent. Unverified findings are never blocking; list unverified critical/high as `needs reproduction: #n`. **request changes** if anything is blocking; **comment** if nothing blocks but there are medium findings worth discussing, or a reviewer, verifier or live check failed so the review is incomplete; **approve** only when the main list has nothing above low/nit, the Unverified section has nothing above low, and every reviewer finished; an optional reviewer marked `– (<reason>)` counts as finished and only `✗` makes the review incomplete)
 **Live:** ✓ <behavior> via <entry point> · ✓ ... · ✗ <behavior> (<reason>) · ✗ ...   (only behaviors that don't belong to a finding)
 **Merge danger:** one-way | two-way door (<what a revert cannot undo: rewritten data, sent messages, migrations>) · blast radius: <who or what breaks if it is wrong>
 **Leftovers:** <paths the live tester could not clean up; don't commit these>   (omit if none)
@@ -64,4 +64,4 @@ No reproduction could be built for these, so they are not facts yet. Each says w
 
 Leave out the Not caused by this change, Unverified and Dropped sections when they are empty.
 
-If no reviewer found anything, still print the **Reviewers**, **Verdict** and **Live** lines, then say `No findings.` Add `Ship it.` only when every reviewer finished and the **Live** line has no ✗.
+If no reviewer found anything, still print the **Reviewers**, **Verdict** and **Live** lines, then say `No findings.` Add `Ship it.` only when every reviewer finished (optional `– (<reason>)` entries allowed, no `✗`) and the **Live** line has no ✗.
