@@ -3,7 +3,7 @@
 Every reviewer prompt in Step 2 uses this template. Fill the `<...>` fields; `<SKILL NOTES>` comes from the table in SKILL.md or the reference file it names.
 
 ```
-You are one of five parallel reviewers. Invoke the Skill tool with skill "<SKILL>" and follow it to review exactly this scope:
+You are one of several parallel reviewers. Invoke the Skill tool with skill "<SKILL>" and follow it to review exactly this scope:
 
 - Repo dir: <worktree or repo path>   (cd here first)
 - Session directory: <what `pwd` printed in the main session right before launching; where skills run their git commands>
