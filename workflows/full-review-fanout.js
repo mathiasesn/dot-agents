@@ -25,6 +25,7 @@ const CLERK = { agentType: 'review-clerk' }
 const REVIEWER_TYPE = { context: WORKER, codex: WORKER }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
+const RECHECK = ['critical', 'high', 'medium'] // severities whose proofs the proof checker re-runs
 const lower = s => SEVERITIES[Math.min(SEVERITIES.indexOf(s) + 1, SEVERITIES.length - 1)]
 
 const errors = {}
@@ -168,12 +169,13 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
   async (rows, _, i) => {
     rows = rows.map(f => f.verdict === 'PROVEN' && !(typeof f.proof === 'string' && f.proof.trim())
       ? { ...f, verdict: 'UNVERIFIED', detail: 'proven without a proof path' } : f)
-    const proven = rows.filter(f => f.verdict === 'PROVEN')
+    // Medium too: /ship-spec and /address-review auto-fix those without /triage-findings re-running the proof
+    const proven = rows.filter(f => f.verdict === 'PROVEN' && RECHECK.includes(f.severity))
     if (!proven.length) return rows
     const res = await retryOnce(o => run(checkPrompt(proven), { label: `proof-check:${i + 1}`, phase: 'Verify', schema: CHECKS, ...SONNET, ...CLERK, ...o }))
     if (!res) checkFailed = true
     const m = byN(res)
-    return rows.map(f => f.verdict !== 'PROVEN' ? f
+    return rows.map(f => !proven.includes(f) ? f
       : { ...f, check: res ? (m[f.n] || { verdict: 'REJECTED', detail: 'checker gave no verdict' }) : null })
   },
 )).flatMap((rows, i) => rows ?? (verifyFailed = true, batches[i].map(f => ({ ...f, verdict: 'UNVERIFIED', detail: 'verifier failed', failed: true }))))
@@ -184,10 +186,10 @@ const sorted = verified.map(f => {
   const live = f.raisedBy.includes('live')
   switch (f.verdict) {
     case 'PROVEN':
-      if (!f.check) return { ...f, bucket: 'unverified', verifiedLine: `no (proven, not re-checked: checker failed)${proof}` }
-      if (f.check.verdict === 'REJECTED') return { ...f, bucket: 'unverified', verifiedLine: `no (proof rejected: ${f.check.detail})` }
+      if (!f.check && RECHECK.includes(f.severity)) return { ...f, bucket: 'unverified', verifiedLine: `no (proven, not re-checked: checker failed)${proof}` }
+      if (f.check?.verdict === 'REJECTED') return { ...f, bucket: 'unverified', verifiedLine: `no (proof rejected: ${f.check.detail})` }
       return { ...f, bucket: f.regression === 'no' ? 'preexisting' : 'main',
-        verifiedLine: live ? `reproduced live, re-run: ${f.detail}` : `proven: ${f.detail}${proof}` }
+        verifiedLine: live ? `reproduced live, re-run: ${f.detail}${proof}` : `proven: ${f.detail}${proof}` }
     case 'CONFIRMED':
       return f.behavioral
         ? { ...f, bucket: 'unverified', verifiedLine: `no (behavior finding without a failing run: ${f.detail})` }

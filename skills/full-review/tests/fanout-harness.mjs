@@ -55,7 +55,7 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
   assert.deepEqual([by[1].bucket, by[1].verified, by[1].secondLook], ['unverified', 'no (proof rejected: mocks code)', true])
   assert.deepEqual([by[2].bucket, by[2].verified], ['main', 'proven: crash (proof: /p/2/run.sh)'])
   assert.deepEqual([by[3].bucket, by[3].verified], ['main', 'quoted'])
-  assert.deepEqual([by[4].bucket, by[4].verified], ['main', 'reproduced live, re-run: live repro'])
+  assert.deepEqual([by[4].bucket, by[4].verified], ['main', 'reproduced live, re-run: live repro (proof: /p/4/run.sh)'])
   assert.deepEqual([by[5].bucket, by[5].verified], ['unverified', 'no (still needs prod)'])
   assert.deepEqual([by[6].bucket, by[6].severity], ['unverified', 'low'])
   // Regression rule: proven at head and at base -> not caused by this change; a regression stays main
@@ -99,6 +99,21 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
   assert.deepEqual([by[2].bucket, by[2].verified], ['unverified', 'no (proven without a proof path)'])
   assert.deepEqual([by[3].bucket, by[3].verified], ['main', 'proven: valid (proof: /p/run.sh)'])
   assert.ok(prompts['proof-check:1'])
+}
+
+// Low and nit proofs skip the checker and stay proven; a medium one next to them is still checked
+{
+  const { out, by, calls } = await runWf((l, prompt) => {
+    if (l === 'merge') return merged([F('low', 'a.py', true), F('nit', 'a.py', true), F('medium', 'a.py', true), F('low', 'b.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'one', '/p/1.sh', true, 'yes'], [2, 'PROVEN', 'two', '/p/2.sh', true, 'no'], [3, 'PROVEN', 'three', '/p/3.sh', true, 'yes'], [4, 'PROVEN', 'no path'])
+    if (l === 'proof-check:1') { assert.match(prompt, /^3\. /m); assert.doesNotMatch(prompt, /^[124]\. /m); return res([3, 'REJECTED', 'mocks code']) }
+    unexpected(l)
+  })
+  assert.ok(calls.includes('proof-check:1'))
+  assert.equal(out.proofCheckFailed, false)
+  assert.deepEqual([1, 2, 3, 4].map(n => [by[n].bucket, by[n].verified]), [
+    ['main', 'proven: one (proof: /p/1.sh)'], ['preexisting', 'proven: two (proof: /p/2.sh)'],
+    ['unverified', 'no (proof rejected: mocks code)'], ['unverified', 'no (proven without a proof path)']])
 }
 
 // C: second look and proof checker fail; a checker that skips a finding rejects it
