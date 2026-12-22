@@ -9,7 +9,7 @@
 [![check](https://github.com/mathiasesn/dot-agents/actions/workflows/check.yml/badge.svg)](https://github.com/mathiasesn/dot-agents/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Quick start](#-quick-start) · [The loop](#-the-loop) · [What's inside](#-whats-inside) · [How sync works](#-how-sync-works) · [Safety nets](#%EF%B8%8F-safety-nets) · [Before you use it](#-before-you-use-it)
+[Quick start](#-quick-start) · [The loop](#-the-loop) · [Proof, not vibes](#-proof-not-vibes) · [What's inside](#-whats-inside) · [How sync works](#-how-sync-works) · [Safety nets](#%EF%B8%8F-safety-nets) · [Before you use it](#-before-you-use-it)
 
 </div>
 
@@ -30,13 +30,7 @@ cd ~/code/dot-agents
 ./sync.sh             # wire every harness
 ```
 
-```text
-[claude]
-  link ~/.claude/skills/diagnose -> ~/code/dot-agents/skills/diagnose
-  link ~/.claude/commands/ship-spec.md -> ~/code/dot-agents/commands/ship-spec.md
-  ...
-Done.
-```
+<img src="assets/sync.svg" alt="Terminal: the first sync.sh run links skills and commands into Claude Code and Codex, the second finds nothing to change" width="100%">
 
 Only use some of them? `./sync.sh --only claude,codex`
 
@@ -62,72 +56,105 @@ Three ideas run through all of it:
 
 ---
 
+## 🔬 Proof, not vibes
+
+AI reviewers love a confident guess. `/full-review` sends up to six reviewers at your diff in
+parallel, then a verifier goes after what they found.
+
+<img src="assets/full-review.svg" alt="A diff goes to up to six parallel reviewers: context, code-review, security, ocr, live and codex. Findings are merged and verified, refuted ones are dropped, and the rest go into one ranked report" width="100%">
+
+A proven finding comes with a `run.sh` that fails, ready to become a regression test. One that
+can't be reproduced is listed as unverified, never dressed up as fact. The review only reports:
+[`/triage-findings`](skills/triage-findings/SKILL.md) then walks you through the fixes.
+
+---
+
 ## 📦 What's inside
 
-### 🛠️ Skills
+| When you think... | Run |
+|---|---|
+| "I have a rough idea" | [`/plan-task`](skills/plan-task/SKILL.md) |
+| "Just build it, properly" | [`/ship-spec`](commands/ship-spec.md) |
+| "It's broken and I don't know why" | [`/diagnose`](skills/diagnose/SKILL.md) |
+| "Would this survive a real review?" | [`/full-review`](skills/full-review/SKILL.md) |
+| "They left 14 comments on my PR" | [`/address-review`](skills/address-review/SKILL.md) |
+| "Which PR needs me next?" | [`/prs`](skills/prs/SKILL.md) |
+| "Who built it like this, and why?" | [`/why`](skills/why/SKILL.md) |
+| "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
+
+<details>
+<summary><b>🛠️ All skills</b></summary>
 
 **Plan and design**
 
 | Skill | What it does |
 |---|---|
-| `plan-task` | Interviews you into a complete `spec.md` before any code |
-| `architect` | Sketches types, signatures and module structure before code, then stays in the loop |
-| `principle-redesign-from-first-principles` | Applies when integrating a new requirement into an existing design |
-| `why` | Cited answers on design rationale, tradeoffs, regressions and postmortems |
-| `show-me` | Draws the current topic as diagrams, code sketches or an HTML page |
+| [`plan-task`](skills/plan-task/SKILL.md) | Interviews you into a complete `spec.md` before any code |
+| [`architect`](skills/architect/SKILL.md) | Sketches types, signatures and module structure before code, then stays in the loop |
+| [`principle-redesign-from-first-principles`](skills/principle-redesign-from-first-principles/SKILL.md) | Applies when integrating a new requirement into an existing design |
+| [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems |
+| [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 
 **Fix and verify**
 
 | Skill | What it does |
 |---|---|
-| `diagnose` | See a bug fail, find every cause, fix each at its root, add a regression test |
-| `principle-fix-root-causes` | Traces each symptom to the first place things went wrong and fixes it there |
-| `create-verification-skill` | Generates a project-local skill that launches the app, drives it like a user and captures proof |
-| `no-comments` | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
+| [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
+| [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
+| [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof |
+| [`no-comments`](skills/no-comments/SKILL.md) | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
 
 **Review and PRs**
 
 | Skill | What it does |
 |---|---|
-| `full-review` | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
-| `triage-findings` | Walks you through review findings one at a time, fixing or drafting replies |
-| `review-pr` | Reviews someone else's PR, reproducing every finding at the PR head |
-| `address-review` | Handles a new reviewer round on your own PR: fix or push back with proof, reply as one review |
-| `prs` | Lists your open PRs and what each needs next, or the PRs waiting on your review |
+| [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
+| [`review-pr`](skills/review-pr/SKILL.md) | Reviews someone else's PR, reproducing every finding at the PR head |
+| [`address-review`](skills/address-review/SKILL.md) | Handles a new reviewer round on your own PR: fix or push back with proof, reply as one review |
+| [`prs`](skills/prs/SKILL.md) | Lists your open PRs and what each needs next, or the PRs waiting on your review |
 
 **Learn and improve**
 
 | Skill | What it does |
 |---|---|
-| `correct` | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
-| `learn-from-prs` | Mines your recent PRs for review lessons and folds them into the PR skills |
-| `retro` | Runs a retrospective on a coding session |
-| `skillevaluator` | Runs and interprets SkillEvaluator benchmarks for skills |
-| `handoff` | Compacts the conversation into a handoff doc for the next agent |
+| [`correct`](skills/correct/SKILL.md) | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
+| [`learn-from-prs`](skills/learn-from-prs/SKILL.md) | Mines your recent PRs for review lessons and folds them into the PR skills |
+| [`retro`](skills/retro/SKILL.md) | Runs a retrospective on a coding session |
+| [`skillevaluator`](skills/skillevaluator/SKILL.md) | Runs and interprets SkillEvaluator benchmarks for skills |
+| [`handoff`](skills/handoff/SKILL.md) | Compacts the conversation into a handoff doc for the next agent |
 
-### ⌨️ Commands
+</details>
+
+<details>
+<summary><b>⌨️ All commands</b></summary>
 
 | Command | What it does |
 |---|---|
-| `/ship-spec` | Builds a change and review-fixes it until no blocking findings remain, then drafts the PR |
-| `/orchestrate` | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
-| `/review-loop` | Reviews every open PR that requests your review and carries the `human-review` label |
-| `/address-loop` | Works through your PRs that need attention, oldest first, each in its own background session |
-| `/pr-steward` | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
+| [`/ship-spec`](commands/ship-spec.md) | Builds a change and review-fixes it until no blocking findings remain, then drafts the PR |
+| [`/orchestrate`](commands/orchestrate.md) | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
+| [`/review-loop`](commands/review-loop.md) | Reviews every open PR that requests your review and carries the `human-review` label |
+| [`/address-loop`](commands/address-loop.md) | Works through your PRs that need attention, oldest first, each in its own background session |
+| [`/pr-steward`](commands/pr-steward.md) | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
+
+</details>
 
 <details>
-<summary><b>🤖 Subagents</b>: the workers behind the skills and commands</summary>
+<summary><b>🤖 All subagents</b></summary>
 
 | Agent | What it does |
 |---|---|
-| `implementer` | Implements one scoped subtask delegated by the orchestrator |
-| `reviewer` | Reviews or live-tests a change for `/orchestrate` |
-| `comment-sicko` | A deranged comment-hater that savors deletion and condemns workaround code |
-| `review-worker` | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
-| `review-clerk` | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
-| `pr-miner` | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
+| [`implementer`](agents/implementer.md) | Implements one scoped subtask delegated by the orchestrator |
+| [`reviewer`](agents/reviewer.md) | Reviews or live-tests a change for `/orchestrate` |
+| [`comment-sicko`](agents/comment-sicko.md) | A deranged comment-hater that savors deletion and condemns workaround code |
+| [`review-worker`](agents/review-worker.md) | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
+| [`review-clerk`](agents/review-clerk.md) | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
+| [`pr-miner`](agents/pr-miner.md) | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
 </details>
+
+> **Meet [`comment-sicko`](agents/comment-sicko.md).** Its first words, every time it is spawned:
+> *"Yes... Ha ha ha... Yes!"* Then it eats your comments and marks the code they were excusing `MUST KILL`.
 
 <details>
 <summary><b>🗂️ Repo layout</b></summary>
@@ -154,17 +181,31 @@ dot-agents/
 
 Symlinks wherever the harness follows them, generated or merged config where it doesn't.
 
-|                  | Lives in | Skills | Commands | Subagents | Workflows | Instructions | MCP |
-|------------------|----------|:------:|:--------:|:---------:|:---------:|:------------:|:---:|
-| **Antigravity**  | `~/.agents/skills/`, `~/.gemini/config/plugins/dot-agents/` | ✅ | ✅ ¹ | ✅ ¹ | — | `AGENTS.md` ¹ | ✅ |
-| **Claude Code**  | `~/.claude/`, `~/.claude.json` | ✅ | ✅ | ✅ | ✅ | all four | ✅ |
-| **Codex**        | `~/.codex/` | ✅ | — | — | — | `AGENTS.md` | — |
-| **Pi**           | `~/.pi/agent/` | ✅ | ✅ | — | — | `AGENTS.md` ² | ✅ |
-| **OpenCode**     | `~/.config/opencode/` | ✅ | ✅ | — | — | `AGENTS.md` | ✅ |
+|                 | Skills | Commands | Agents | Workflows | Instructions | MCP |
+|-----------------|:------:|:--------:|:------:|:---------:|:------------:|:---:|
+| **Antigravity** | ✅ | ✅ ¹ | ✅ ¹ | — | ✅ ¹ | ✅ |
+| **Claude Code** | ✅ | ✅ | ✅ | ✅ | ✅ ² | ✅ |
+| **Codex**       | ✅ | — | — | — | ✅ | — |
+| **Pi**          | ✅ | ✅ | — | — | ✅ ³ | ✅ |
+| **OpenCode**    | ✅ | ✅ | — | — | ✅ | ✅ |
 
-¹ Generated as a plugin, not linked. ² Pi keeps an `AGENTS.md` or `prompts` it already has; sync logs a skip.
+¹ Generated as a plugin, not linked. ² All four instruction files; the others get `AGENTS.md`.
+³ Pi keeps an `AGENTS.md` or `prompts` it already has; sync logs a skip.
+
+<details>
+<summary><b>📍 Where everything lands</b></summary>
+
+| Harness | Location |
+|---|---|
+| Antigravity | `~/.agents/skills/`, `~/.gemini/config/plugins/dot-agents/` |
+| Claude Code | `~/.claude/`, `~/.claude.json` |
+| Codex | `~/.codex/` |
+| Pi | `~/.pi/agent/` |
+| OpenCode | `~/.config/opencode/` |
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are honored when set.
+
+</details>
 
 ### Do I need to re-run it?
 

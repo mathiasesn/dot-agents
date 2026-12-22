@@ -8,10 +8,9 @@
     @media (prefers-reduced-motion: reduce) { .flow { animation: none } }
   </style>
   <rect x="1" y="1" width="1198" height="418" rx="18" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
-  <text x="60" y="165" font-size="60" font-weight="700" fill="#f0f6fc">dot-agents</text>
-  <text x="62" y="215" font-size="22" fill="#c9d1d9">One Git repo.</text>
-  <text x="62" y="247" font-size="22" fill="#c9d1d9">Every coding agent.</text>
-  <text x="62" y="279" font-size="22" fill="#c9d1d9">Same brain.</text>
+  <text x="60" y="160" font-size="46" font-weight="700" fill="#f0f6fc">One Git repo.</text>
+  <text x="60" y="222" font-size="46" font-weight="700" fill="#f0f6fc">Every agent.</text>
+  <text x="60" y="284" font-size="46" font-weight="700" fill="#c4a7f5">Same brain.</text>
   <path class="wire" d="M700 210 C800 210 800 70 900 70" stroke="#8ab4f8"/>
   <path class="flow" d="M700 210 C800 210 800 70 900 70" stroke="#8ab4f8"/>
   <rect x="900" y="46" width="230" height="48" rx="10" fill="#161b22" stroke="#8ab4f8"/>
