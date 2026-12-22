@@ -6,13 +6,14 @@ const src = readFileSync(process.argv[2] || `${homedir()}/.claude/workflows/full
 const F = (severity, path, behavioral, raisedBy = ['ocr']) => ({ severity, path, lines: '1-2', category: 'bug', title: path, problem: 'p', impact: 'i', fix: 'f', raisedBy, live: 'not tested', behavioral })
 const res = (...r) => ({ results: r.map(([n, verdict, detail, proof, behavioral, regression]) => ({ n, verdict, detail, ...(proof ? { proof } : {}), ...(behavioral === undefined ? {} : { behavioral }), ...(regression ? { regression } : {}) })) })
 const merged = findings => ({ findings, reviewers: [], liveHeader: [], leftovers: [], semgrepSuppressed: [], semgrepFailed: '' })
-const baseArgs = { repoDir: '/r', diffCmd: 'git diff a..b', contextFile: '/c.md', scratchpad: '/s', skillDir: '/skill', reviewers: ['ocr', 'live', 'context', 'codex'].map(key => ({ key, prompt: key })) }
+const baseArgs = { repoDir: '/r', diffCmd: 'git diff a..b', contextFile: '/c.md', scratchpad: '/s', skillDir: '/skill', reviewers: ['ocr', 'code-review', 'security', 'live', 'context', 'codex'].map(key => ({ key, prompt: key })) }
 const parallel = ts => Promise.all(ts.map(t => t().catch(() => null)))
 const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => { let v = it; try { for (const s of stages) v = await s(v, it, i); return v } catch { return null } }))
 
 // Runs the workflow; handler(label, prompt, opts, tries) answers each agent call (throw = agent error).
 // installed = false: the review-* agent types do not exist on this machine.
-async function runWf(handler, args = baseArgs, installed = true) {
+// early(label, tries) answers before the built-in reviewer replies; undefined falls through.
+async function runWf(handler, args = baseArgs, installed = true, early = () => undefined) {
   const types = [], calls = [], tries = {}, prompts = {}
   const agent = async (prompt, o) => {
     if (!installed && o.agentType !== 'general-purpose') throw new Error(`agent({agentType}): agent type '${o.agentType}' not found. Available agents: general-purpose`)
@@ -21,6 +22,8 @@ async function runWf(handler, args = baseArgs, installed = true) {
     const slim = /^(merge|proof-check)/.test(o.label) ? 'review-clerk' : /^(verify|second-look|review:(context|codex)$)/.test(o.label) ? 'review-worker' : 'general-purpose'
     types.push([o.label, o.agentType, installed && tries[o.label] === 1 ? slim : 'general-purpose'])
     prompts[o.label] = prompt
+    const reply = early(o.label, tries[o.label])
+    if (reply !== undefined) return reply
     if (tries[o.label] === 1 && /^(review:context|proof-check:1)$/.test(o.label)) throw new Error('first try fails')
     if (o.label.startsWith('review:') && o.label !== 'review:live') return 'NO FINDINGS'
     if (o.label === 'review:live') throw new Error('boom')
@@ -140,6 +143,35 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
   }, baseArgs, false)
   assert.deepEqual(['review:context', 'merge', 'verify:1', 'proof-check:1'].map(l => tries[l]), [2, 2, 2, 2])
   assert.equal(by[1].bucket, 'main')
+}
+
+// Only a missing agent type switches at once: any other error gets one retry, not two
+{
+  const { out, tries } = await runWf((l) => {
+    if (l === 'merge') return merged([F('medium', 'a.py', true)])
+    if (l === 'verify:1') throw new Error('529 overloaded')
+    unexpected(l)
+  })
+  assert.deepEqual([tries['verify:1'], out.verifyFailed], [2, true])
+}
+
+// general-purpose missing too: the switch must not call itself forever
+{
+  let n = 0
+  const notFound = () => { throw new Error(++n > 50 ? 'call cap' : "agent type 'x' not found") }
+  await assert.rejects(runWf(unexpected, baseArgs, true, notFound), /merge agent failed twice/)
+  assert.ok(n <= 50, 'endless switch to general-purpose')
+}
+
+// A context reviewer that replies REVIEWER FAILED on the slim type is retried once; codex is not (a second paid run)
+for (const [recovers, want] of [[true, 'NO FINDINGS'], [false, 'REVIEWER FAILED: no such tool']]) {
+  const { tries, prompts } = await runWf(l => (l === 'merge' ? merged([]) : unexpected(l)), baseArgs, true, (l, t) => {
+    if (l === 'review:context') return recovers && t === 2 ? 'NO FINDINGS' : 'REVIEWER FAILED: no such tool'
+    if (l === 'review:codex') return 'REVIEWER FAILED: codex quota'
+  })
+  assert.deepEqual([tries['review:context'], tries['review:codex']], [2, 1])
+  assert.ok(prompts.merge.includes(`reviewer: context\n${want}`))
+  assert.ok(prompts.merge.includes('reviewer: codex\nREVIEWER FAILED: codex quota'))
 }
 
 // E: merge failing twice, and missing args, are rejected

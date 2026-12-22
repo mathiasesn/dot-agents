@@ -40,7 +40,8 @@ const run = async (prompt, opts) => {
     return null
   }
 }
-// The retry drops the slim type, in case its smaller tool set is what made the agent fail
+// The retry drops the slim type, in case its smaller tool set is what made the agent fail.
+// A null result means failed: the call threw or returned nothing.
 const retryOnce = async f => (await f({})) ?? (await f({ agentType: 'general-purpose' }))
 
 const scope = [
@@ -54,7 +55,12 @@ const scope = [
 // ---- Step 2
 phase('Review')
 const raw = await parallel(A.reviewers.map(r => () =>
-  retryOnce(o => run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET), ...REVIEWER_TYPE[r.key], ...o }))
+  retryOnce(async o => {
+    const out = await run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET), ...REVIEWER_TYPE[r.key], ...o })
+    // Not codex: its REVIEWER FAILED comes from the CLI, and a retry would pay for a second Codex run
+    if (r.key === 'context' && /^\s*REVIEWER FAILED/.test(out || '')) { errors[`review:${r.key}`] = out.trim().replace(/^REVIEWER FAILED:?\s*/, ''); return null }
+    return out
+  })
     .then(out => ({ key: r.key, out: out ?? `REVIEWER FAILED: ${errors[`review:${r.key}`] || 'agent returned nothing'}` }))))
 
 // ---- merge-and-verify.md items 1-2 (barrier: dedup needs every reviewer's output)

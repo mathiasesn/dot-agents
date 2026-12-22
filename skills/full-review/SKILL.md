@@ -49,10 +49,10 @@ Every Agent call in this skill sets `subagent_type`, `model` and `effort` explic
 |---|---|---|---|
 | context reviewer | `review-worker` | `"opus"` | omit (inherits this thread's) |
 | code-review, ocr, security, live tester (they need the Skill tool) | `general-purpose` | `"sonnet"` | `"high"` |
-| codex (it only runs the `codex` CLI) | `review-worker` | `"sonnet"` | `"high"` |
+| codex | `review-worker` | `"sonnet"` | `"high"` |
 | merge (workflow only) | `review-clerk` | `"opus"` | omit |
 | verifier | `review-worker` | `"sonnet"` | `"high"` |
-| verifier second look (below) | `review-worker` | `"opus"` | omit |
+| verifier second look | `review-worker` | `"opus"` | omit |
 | proof checker | `review-clerk` | `"sonnet"` | `"high"` |
 
 **Second look.** A critical or high finding that a Sonnet verifier answered REFUTED, UNVERIFIED or NOT REPRODUCED gets one more Opus verifier; its verdict replaces the Sonnet one (`references/merge-and-verify.md`).
