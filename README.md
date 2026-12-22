@@ -63,7 +63,7 @@ dot-agents/
 | `correct` | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
 | `create-verification-skill` | Generates a project-local skill that launches the app, drives it like a user and captures proof |
 | `diagnose` | Reproduce → minimise → hypothesise → instrument → fix → regression-test |
-| `full-review` | Six parallel reviewers, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| `full-review` | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
 | `handoff` | Compacts the conversation into a handoff doc for the next agent |
 | `learn-from-prs` | Mines your recent PRs for review lessons and folds them into the PR skills |
 | `no-comments` | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
@@ -94,13 +94,15 @@ dot-agents/
 </details>
 
 <details>
-<summary><b>🤖 Subagents</b> (4)</summary>
+<summary><b>🤖 Subagents</b> (6)</summary>
 
 | Agent | What it does |
 |---|---|
 | `implementer` | Implements one scoped subtask delegated by the orchestrator |
 | `reviewer` | Reviews or live-tests a change for `/orchestrate` |
 | `comment-sicko` | A deranged comment-hater that savors deletion and condemns workaround code |
+| `review-worker` | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
+| `review-clerk` | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
 | `pr-miner` | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
 </details>

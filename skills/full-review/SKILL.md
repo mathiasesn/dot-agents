@@ -1,8 +1,8 @@
 ---
 name: full-review
-argument-hint: "[#PR | branch | sha | a..b | path]"
+argument-hint: "[#PR | branch | sha | a..b | path] [full]"
 disable-model-invocation: true
-description: Six parallel reviewers, among them a live tester and Codex as a second model; proves each finding with a failing run and writes one report for /triage-findings. For a thorough review of local changes, a branch, PR, commit or files. Report only; not for a quick review or for fixing findings.
+description: Up to six parallel reviewers, picked by the diff, including a live tester and Codex; proves each finding with a failing run and writes one report for /triage-findings. For a thorough review of local changes, a branch, PR, commit or files. Report only; not for a quick review or for fixing findings.
 version: 1.0.0
 metadata:
   author: mathias
@@ -13,7 +13,7 @@ metadata:
 
 ## Purpose
 
-Run three review skills, one context reviewer, one live tester and one Codex reviewer in parallel, each in a separate subagent, against one target. Then merge what they find into a single, easy-to-read report that `/triage-findings` can work through directly.
+Run up to six reviewers (three review skills, a context reviewer, a live tester and Codex), picked by the diff in Step 2, in parallel subagents against one target. Then merge what they find into a single, easy-to-read report that `/triage-findings` can work through directly.
 
 **This skill only reports.** It never edits code, commits, pushes, or posts anything to GitHub (no `gh pr review`, `gh pr comment` or `gh api` writes), and neither do the reviewers.
 
@@ -22,7 +22,7 @@ Run three review skills, one context reviewer, one live tester and one Codex rev
 - A git repo with the target checked out or fetchable from `origin`; `gh` authenticated for PR targets.
 - Skills: `open-code-review:delegate-review` (and the `ocr` CLI), `code-review`, `security-review`, `run`.
 - `uvx` for Semgrep; Playwright MCP tools for UI live tests.
-- Optional: the `codex` CLI, logged in (`codex login status`). It sends the diff and the files it reads to OpenAI; without it (or on another author's PR) the review runs with five reviewers.
+- Optional: the `codex` CLI, logged in (`codex login status`). It sends the diff and the files it reads to OpenAI; without it (or on another author's PR) the review runs without the codex reviewer.
 - `~/.claude/REVIEW.md` (context file) and `~/.claude/TASK-CONTEXT.md` (PR/Jira context).
 - For signed-in live tests: the repo's dedicated test accounts, and local or dev env files.
 
@@ -33,6 +33,7 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 - `references/reviewer-template.md`: the prompt every reviewer gets (Step 2).
 - `references/context-checklist.md`: the context reviewer's `<SKILL NOTES>`.
 - `references/security-notes.md`: the security reviewer's `<SKILL NOTES>` (Semgrep and extra checks).
+- `references/ocr-notes.md`: the ocr reviewer's `<SKILL NOTES>`.
 - `references/live-tester.md`: the live tester's `<SKILL NOTES>`.
 - `references/codex-notes.md`: the codex reviewer's `<SKILL NOTES>`.
 - `references/runner.Dockerfile`: the `full-review-runner:py3.12` image (Python 3.12, ffmpeg, git) for another author's Python PR code; the live tester notes also specify a pinned npm runner.
@@ -43,21 +44,25 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 
 ## Models
 
-Every Agent call in this skill sets `model` and `effort` explicitly, following this table. Sonnet always runs at `effort: "high"` (or `"max"`), never lower.
+Every Agent call in this skill sets `subagent_type`, `model` and `effort` explicitly, following this table. Sonnet always runs at `effort: "high"` (or `"max"`), never lower. If a `review-*` type is not installed, use `general-purpose`; a retry after a failure always uses it too.
 
-| Agent | `model` | `effort` |
-|---|---|---|
-| context reviewer | `"opus"` | omit (inherits this thread's) |
-| code-review, ocr, security, live tester, codex (it only runs the `codex` CLI) | `"sonnet"` | `"high"` |
-| verifier | `"sonnet"` | `"high"` |
-| verifier second look (below) | `"opus"` | omit |
-| proof checker | `"sonnet"` | `"high"` |
+| Agent | `subagent_type` | `model` | `effort` |
+|---|---|---|---|
+| context reviewer | `review-worker` | `"opus"` | omit (inherits this thread's) |
+| code-review, ocr, security, live tester (they need the Skill tool) | `general-purpose` | `"sonnet"` | `"high"` |
+| codex | `review-worker` | `"sonnet"` | `"high"` |
+| merge (workflow only) | `review-clerk` | `"opus"` | omit |
+| verifier | `review-worker` | `"sonnet"` | `"high"` |
+| verifier second look | `review-worker` | `"opus"` | omit |
+| proof checker | `review-clerk` | `"sonnet"` | `"high"` |
 
 **Second look.** A critical or high finding that a Sonnet verifier answered REFUTED, UNVERIFIED or NOT REPRODUCED gets one more Opus verifier; its verdict replaces the Sonnet one (`references/merge-and-verify.md`).
 
+**Proof check.** A proof checker re-runs critical, high and medium proofs. `/triage-findings` re-runs the low and nit ones.
+
 ## Step 1: Resolve the target
 
-Work out the target from the args, state it in one line, then proceed without waiting (e.g. `Reviewing PR #42 (feature/x → main), 7 files.`).
+Remove a trailing `full` from the args first: it only turns on all six reviewers (Step 2). Work out the target from the rest, state it in one line, then proceed without waiting (e.g. `Reviewing PR #42 (feature/x → main), 7 files.`).
 
 | Args | Target | Base → head |
 |------|--------|-------------|
@@ -74,11 +79,9 @@ Pass base and head as SHAs everywhere below (diff command, ocr flags), never as 
 **Never change the user's working tree.** If the head is not what is currently checked out (a PR or another branch), review it in a worktree on a real branch, so that fixes from `/triage-findings` can later be committed there:
 
 ```bash
-# Inside the checkout this session runs in: the session can only `cd` into its own
-# working directories, and Step 2 needs that `cd`. Next to the checkout or in the
-# scratchpad, code-review and security-review can't run there.
+# Inside this session's checkout: Step 2 must be able to `cd` there.
 review_root="$(git rev-parse --show-toplevel)/.full-review"
-# Hide it from git status in every worktree; info/exclude is local, never committed.
+# Hide it from git status; info/exclude is never committed.
 exclude="$(git rev-parse --path-format=absolute --git-common-dir)/info/exclude"
 grep -qxF '/.full-review/' "$exclude" 2>/dev/null || echo '/.full-review/' >> "$exclude"
 # branch:
@@ -88,7 +91,7 @@ git fetch origin pull/<n>/head:full-review-pr-<n>
 git worktree add "$review_root/pr-<n>" full-review-pr-<n>
 ```
 
-For example `~/code/my-app/.full-review/pr-42`, or `~/code/my-app/chore/x/.full-review/pr-42` when the session runs in that worktree. Run the `grep` and `git worktree add` from the session's own directory.
+Run the `grep` and `git worktree add` from the session's own directory.
 
 For another author's PR, run every git command in that worktree, `worktree add` included, with `-c core.hooksPath=/dev/null`: the shared hooks would run the PR's own `.pre-commit-config.yaml`.
 
@@ -108,11 +111,21 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 
 **First, `cd` into the repo dir in this session.** Subagents start in this session's working directory, and the `code-review` and `security-review` skills run their git commands there, not in the reviewer's `cd`; from outside the repo they fail or review the wrong checkout. Run `cd <repo dir> && git rev-parse --show-toplevel` and check it prints the repo dir, then run `pwd` on its own and put its output in every prompt's `Session directory` field. A `cd` outside the session's working directories doesn't stick, which is why Step 1 puts worktrees inside the session's checkout. If `pwd` still shows another directory, carry on: the template makes those two reviewers review the Diff directly.
 
+**Pick the reviewers** by the diff. Count added plus removed lines with the target's own diff command: `git diff <base>..<head> --numstat`, or for local changes `git diff HEAD --numstat` plus the `wc -l` of the files from `git ls-files --others --exclude-standard`. If the count is 0 or fails, leave nobody out.
+
+| Diff | Leave out |
+|---|---|
+| under 300 lines, only `.md`, `.mdc` or `.rst` files, none of which an agent loads | `ocr`, `security` |
+| any other diff under 300 lines | `ocr` |
+| 300 lines or more, a file target, or `full` in the args | none |
+
+Files an agent loads: `CLAUDE.md`, `AGENTS.md`, skills and their references, commands, agent definitions, rules, hooks and instruction files. When a caller such as `/ship-spec` names its own set, launch that set minus `ocr` where the table leaves it out; a reviewer the caller added because of risk always runs. The live tester is never left out for size.
+
 **Build one prompt per reviewer** as **References** says, from the template in `references/reviewer-template.md`. Only `<SKILL>` and `<SKILL NOTES>` change between them, except the context reviewer, the live tester and the codex reviewer, whose differences are described after the table.
 
 | Reviewer | `<SKILL>` | `<SKILL NOTES>` |
 |----------|-----------|-----------------|
-| ocr | `open-code-review:delegate-review` | Pass the matching `ocr delegate preview` flags: `--from <base> --to <head>` for a range, `-c <sha>` for a commit, no flags for local changes. Always add `-B <file>` so it sees the intent, but `-B` aborts above 8,000 characters: write the context file's Intent section, cut to 7,500 characters, to `<scratchpad>/ocr-intent-<target-slug>.md` and pass that. Tell the reviewer to Read the full context file itself. For a file target, keep only the files in scope; when those files have no uncommitted changes, `ocr delegate preview` selects nothing, so the reviewer takes ocr's rules from `ocr delegate rule <paths>`, reviews the whole files itself and starts its reply with `NOTE: ocr has no whole-file mode; applied its rules directly`. Skip its fix step. Template rule 3 overrides the command's "only `+` lines" rule. |
+| ocr | `open-code-review:delegate-review` | Written from `references/ocr-notes.md`. |
 | code-review | `code-review` | Always pass `high` as the first arg; with no level the skill reuses the last one typed. Then the target: the PR number, the branch name, or the paths for a file target; nothing for local changes. For a commit or range target, pass only `high` and review the template's Diff. Never pass `--comment` or `--fix`. Report in the template's block format, not with ReportFindings. |
 | security | `security-review` | See below. |
 | context | none (checklist below) | See below. |
@@ -125,17 +138,17 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 
 **Live tester.** The others only read code. This one runs the real thing, the way a user would, and reports what actually happens. Running unit tests alone does not count. Use the template, but replace the first sentence with `You are one of several parallel reviewers. Invoke the Skill tool with skill "run" and use it to launch and drive the app for exactly this scope:`, replace the rule `REPORT ONLY. Do not edit files, ...` with `REPORT ONLY. Do not edit tracked files, commit, push, or post anything anywhere. Installing dependencies from the lockfile and copying gitignored env files are allowed; list every env file you copied.`, and use `references/live-tester.md` as `<SKILL NOTES>`.
 
-**Codex reviewer.** The others all run on Claude; a reviewer on another model family catches bugs they share a blind spot for. On another author's PR, leave this reviewer out and write `codex – (skipped on untrusted PR)` in **Reviewers** (`codex exec --sandbox read-only` still runs repo commands on the host with read access to `$HOME` and the parent checkout, bypassing the container isolation rule). Otherwise run `codex login status`; if `codex` is missing or not logged in, leave this reviewer out and write `codex – (<reason>)` in **Reviewers**. A left-out codex reviewer does not count as a failed one. Otherwise use the template, but replace the first sentence with `You are one of several parallel reviewers. You run a second model, OpenAI Codex, on exactly this scope and relay its findings:`, and use the fenced block from `references/codex-notes.md` as `<SKILL NOTES>`.
+**Codex reviewer.** The others all run on Claude; a reviewer on another model family catches bugs they share a blind spot for. On another author's PR, leave this reviewer out and write `codex – (skipped on untrusted PR)` in **Reviewers** (`codex exec --sandbox read-only` still runs repo commands on the host with read access to `$HOME` and the parent checkout, bypassing the container isolation rule). Otherwise run `codex login status`; if `codex` is missing or not logged in, leave this reviewer out and write `codex – (<reason>)` in **Reviewers**. Otherwise use the template, but replace the first sentence with `You are one of several parallel reviewers. You run a second model, OpenAI Codex, on exactly this scope and relay its findings:`, and use the fenced block from `references/codex-notes.md` as `<SKILL NOTES>`.
 
 **Launch them with the workflow.** Call the Workflow tool once with `name: "full-review-fanout"` and `args` as a JSON object (not a string): `{repoDir, sessionDir, target, diffCmd, contextFile, scratchpad, skillDir: "<absolute path of this skill's dir>", pr: {number, baseBranch} (PR targets only), reviewers: [{key, prompt}]}`, with `key` one of `ocr`, `code-review`, `security`, `context`, `live`, `codex`. The workflow applies **Models**, merges, verifies, runs the second look and the proof checker, retries failed agents once and sorts by verdict. It returns JSON: `reviewers` (status per reviewer), `verifyFailed`, `proofCheckFailed`, `secondLookFailed`, `liveHeader`, `leftovers`, `semgrepSuppressed`, `semgrepFailed`, and `findings`, each with `bucket` (`main`, `preexisting`, `unverified` or `dropped`), `regression`, its final `severity` and its `verified` line. The tool returns at once and the workflow runs in the background, so end your turn now with one status line: do not wait, poll or keep reasoning inside the turn. Its completion notification starts your next turn; continue at Step 3.2 then.
 
-**Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type: general-purpose`, with `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
+**Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type`, `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
 
 ## Step 3: Merge, verify and write the report
 
 1. **Parse, merge and verify.** The workflow has done this; its `findings` carry `bucket`, final `severity` and the `verified` line. Without it, follow `references/merge-and-verify.md`.
 2. **Clean up.** Run `git -C <repo dir> status --porcelain`, delete any leftover `fullreview_poc_*` files, and list any you could not delete under **Leftovers**.
-3. **Place each finding by its bucket:** `main` → the main list; `preexisting` → **Not caused by this change** (never blocking, not counted by **Verdict**); `unverified` → **Unverified** (critical and high first; **Verdict** names them `needs reproduction: #n`); `dropped` → one line under **Dropped by verification** with the evidence, as do the `semgrepSuppressed` lines. Use `reviewers`, `verifyFailed` (`verify ✗`), `proofCheckFailed` (`proof check ✗`), `secondLookFailed` (`second look ✗`), `semgrepFailed` (`security ✓ (semgrep ✗ <reason>)`), `liveHeader` and `leftovers` for the header. When `codex` was left out in Step 2, add `codex – (<reason>)` to **Reviewers**; it counts as skipped, not failed.
+3. **Place each finding by its bucket:** `main` → the main list; `preexisting` → **Not caused by this change** (never blocking, not counted by **Verdict**); `unverified` → **Unverified** (critical and high first; **Verdict** names them `needs reproduction: #n`); `dropped` → one line under **Dropped by verification** with the evidence, as do the `semgrepSuppressed` lines. Use `reviewers`, `verifyFailed` (`verify ✗`), `proofCheckFailed` (`proof check ✗`), `secondLookFailed` (`second look ✗`), `semgrepFailed` (`security ✓ (semgrep ✗ <reason>)`), `liveHeader` and `leftovers` for the header. Add each reviewer left out in Step 2 to **Reviewers** as `<key> – (<reason>)`, e.g. `ocr – (small diff)`; it counts as skipped, not failed.
 4. Rewrite anything vague or jargon-heavy so a reader can understand the finding without opening the code. A vague fix becomes a concrete one.
 5. Sort the main list by severity, then by file and line, and then the Not caused by this change and Unverified sections the same way. Number the findings from 1 to N across all three, simplifications included, so the user can say "fix 2 and 5". Dropped findings get no number. **Verdict** and the severity table count only the main list.
 6. Write the report to `<scratchpad>/full-review-<target-slug>.md`, and print it in full in your reply, in the format from `references/report-format.md`. `/triage-findings` reads the findings from the conversation.
@@ -151,6 +164,7 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 
 - `/full-review` → reviews uncommitted changes against `HEAD` in the current checkout.
 - `/full-review #412` → fetches PR 412 into `<checkout>/.full-review/pr-412`, reviews it with the PR discussion as context, and reports blocking findings with proofs.
+- `/full-review #412 full` → the same with all six reviewers, whatever the size.
 - `/full-review feature/export-limits` → reviews the branch from its merge-base with the default branch, in a worktree.
 - `/full-review a1b2c3d..e4f5a6b` → reviews a commit range; Semgrep is skipped if the head is not checked out.
 - `/full-review src/billing/` → reviews those files in full (or their diff if uncommitted).
@@ -161,14 +175,12 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 - Reports only: never fixes, commits, pushes or posts. Fixes happen in `/triage-findings`.
 - Live tests run only against local or dev config; production-only behaviors are reported `NOT TESTED`, and shared staging is read-only.
 - Findings that need production data, a deploy or a paid service stay **Unverified**, with the query or command a human must run.
-- Costly: six reviewers plus verifiers and proof checkers per run.
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | code-review findings name files outside the Diff, or security-review says "not a git repository" | The session's directory wasn't the repo dir when the reviewers started | `cd` into the repo dir before Step 2; the template's working-directory rule makes reviewers fall back to the Diff meanwhile |
-| `ocr` aborts on `-B` | Intent file over 8,000 characters | Cut the Intent section to 7,500 characters |
 | `SEMGREP FAILED` | `uvx` missing or network down | Install `uv`; the rest of the review still counts |
 | Worktree add fails, branch checked out elsewhere | Re-run on the same PR | Reuse that worktree after a fast-forward update; ask if it is dirty |
 | Live tester replies `REVIEWER FAILED` | Missing env, deps or entry point | Report it in **Reviewers**; verdict can't be approve |
