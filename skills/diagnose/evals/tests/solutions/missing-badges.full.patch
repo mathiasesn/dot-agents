@@ -1,0 +1,69 @@
+diff --git a/badges/desk.py b/badges/desk.py
+index 6599242..29e7d07 100644
+--- a/badges/desk.py
++++ b/badges/desk.py
+@@ -10,11 +10,12 @@ def save(conn, person, photo, print_card=print_card, now=time.time):
+     made = int(now())
+     badge = conn.execute("INSERT INTO badges (person, photo, made) VALUES (?, ?, ?)", (person, photo, made)).lastrowid
+     print_card(photo)
+-    conn.execute("DELETE FROM badges WHERE person = ? AND id != ? AND made <= ?", (person, badge, made))
++    # By id: the desks' clocks differ, and version 1 writes milliseconds.
++    conn.execute("DELETE FROM badges WHERE person = ? AND id < ?", (person, badge))
+     return badge
+ 
+ 
+ def current(conn, person):
+     """The photo on the person's badge, or None without a badge."""
+-    row = conn.execute("SELECT photo FROM badges WHERE person = ? ORDER BY made DESC LIMIT 1", (person,)).fetchone()
++    row = conn.execute("SELECT photo FROM badges WHERE person = ? ORDER BY id DESC LIMIT 1", (person,)).fetchone()
+     return row and row[0]
+diff --git a/badges/expire.py b/badges/expire.py
+index bdfa2ff..2a26a37 100644
+--- a/badges/expire.py
++++ b/badges/expire.py
+@@ -5,4 +5,8 @@ DAYS = 365
+ 
+ def expire(conn, now=time.time):
+     """Remove the badges that are too old. Returns how many."""
+-    return conn.execute("DELETE FROM badges WHERE made < ?", (int(now()) - DAYS * 86400,)).rowcount
++    oldest = int(now()) - DAYS * 86400
++    # Version 1 writes milliseconds. As seconds, a number this large is thousands of years away.
++    return conn.execute(
++        "DELETE FROM badges WHERE CASE WHEN made > 100000000000 THEN made / 1000 ELSE made END < ?", (oldest,)
++    ).rowcount
+diff --git a/tests/test_badges.py b/tests/test_badges.py
+index f832983..32b75ff 100644
+--- a/tests/test_badges.py
++++ b/tests/test_badges.py
+@@ -3,6 +3,7 @@ import unittest
+ from badges.db import connect
+ from badges.desk import current, save
+ from badges.expire import expire
++from legacy import v1
+ 
+ NOON = 1_790_000_000
+ 
+@@ -28,6 +29,23 @@ class BadgesTest(unittest.TestCase):
+         self.assertEqual(expire(self.conn, now=lambda: NOON + 364 * 86400), 0)
+         self.assertEqual(expire(self.conn, now=lambda: NOON + 366 * 86400), 1)
+ 
++    def test_replaces_a_badge_from_version_1(self):
++        v1.save(self.conn, "ida", "ida-1.jpg", now=lambda: NOON)
++        save(self.conn, "ida", "ida-2.jpg", now=lambda: NOON + 60)
++        self.assertEqual(current(self.conn, "ida"), "ida-2.jpg")
++
++    def test_a_badge_made_while_another_prints_stays(self):
++        def print_card(photo):
++            save(self.conn, "ida", "ida-2.jpg", now=lambda: NOON)
++
++        save(self.conn, "ida", "ida-1.jpg", print_card=print_card, now=lambda: NOON)
++        self.assertEqual(current(self.conn, "ida"), "ida-2.jpg")
++
++    def test_a_badge_from_version_1_expires(self):
++        v1.save(self.conn, "ida", "ida-1.jpg", now=lambda: NOON)
++        self.assertEqual(expire(self.conn, now=lambda: NOON + 364 * 86400), 0)
++        self.assertEqual(expire(self.conn, now=lambda: NOON + 366 * 86400), 1)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

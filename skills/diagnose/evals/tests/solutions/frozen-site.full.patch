@@ -1,0 +1,87 @@
+diff --git a/snap/__main__.py b/snap/__main__.py
+index 357cf9c..6509f2f 100644
+--- a/snap/__main__.py
++++ b/snap/__main__.py
+@@ -1,7 +1,18 @@
++import signal
+ import sys
+ 
+ from snap.site import Site
+ from snap.take import take
+ 
++
++def stop(*_):
++    # A second signal would interrupt the cleanup.
++    signal.signal(signal.SIGINT, signal.SIG_IGN)
++    signal.signal(signal.SIGTERM, signal.SIG_IGN)
++    sys.exit("stopped")
++
++
+ if __name__ == "__main__":
++    signal.signal(signal.SIGINT, stop)
++    signal.signal(signal.SIGTERM, stop)
+     print(f"snapshot {take(Site(sys.argv[1]))} is complete")
+diff --git a/snap/site.py b/snap/site.py
+index f0949e7..a4c74aa 100644
+--- a/snap/site.py
++++ b/snap/site.py
+@@ -39,7 +39,7 @@ class Site:
+ 
+     def abort(self, name):
+         """Remove an incomplete snapshot and make the shop writable."""
+-        shutil.rmtree(self._part(name))
++        shutil.rmtree(self._part(name), ignore_errors=True)  # gone when finish was interrupted
+         self._set_read_only(False)
+ 
+     def _part(self, name):
+diff --git a/snap/take.py b/snap/take.py
+index 6046c92..d4aff3f 100644
+--- a/snap/take.py
++++ b/snap/take.py
+@@ -1,16 +1,18 @@
+-from concurrent.futures import ThreadPoolExecutor
++from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+ 
+ 
+ def take(site, workers=4):
+     """Copy all tables while the shop is read-only. Returns the snapshot's name."""
+     name = site.freeze()
++    pool = ThreadPoolExecutor(workers)
+     try:
+-        with ThreadPoolExecutor(workers) as pool:
+-            jobs = [pool.submit(site.copy, name, table) for table in site.tables()]
+-            for job in jobs:
+-                job.result()
+-    except Exception:
++        done, _ = wait([pool.submit(site.copy, name, table) for table in site.tables()], return_when=FIRST_EXCEPTION)
++        for job in done:
++            job.result()
++        site.finish(name)
++    except BaseException:  # Ctrl-C and SIGTERM too
++        pool.shutdown(cancel_futures=True)
+         site.abort(name)
+         raise
+-    site.finish(name)
++    pool.shutdown()
+     return name
+diff --git a/tests/test_take.py b/tests/test_take.py
+index 528e04f..0603d32 100644
+--- a/tests/test_take.py
++++ b/tests/test_take.py
+@@ -34,6 +34,16 @@ class TakeTest(unittest.TestCase):
+         self.assertEqual(self.snapshots(), [])
+         self.assertFalse(self.site.read_only())
+ 
++    def test_ctrl_c_leaves_the_shop_writable(self):
++        def interrupted(name, table):
++            raise KeyboardInterrupt
++
++        self.site.copy = interrupted
++        with self.assertRaises(KeyboardInterrupt):
++            take(self.site)
++        self.assertEqual(self.snapshots(), [])
++        self.assertFalse(self.site.read_only())
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 EVALS = Path(__file__).resolve().parent.parent
@@ -61,8 +62,118 @@ def replace_tests(*changes):
     return change
 
 
+def both(*changes):
+    def change(repo):
+        for each in changes:
+            each(repo)
+
+    return change
+
+
+FINISH = """        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._update_claim("done = ?", 1, parcel)
+            self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+"""
+INSERT = """        self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))
+"""
+NOT_FIXED = {"bug_fixed": 0.0, "regression_test": 1.0}
+FIXED = {"bug_fixed": 1.0, "regression_test": 1.0}
+
 # (what, case, patch, change to the repo, expected scores)
 EXTRA = [
+    (
+        "second signal stops the cleanup",
+        "frozen-site",
+        "full",
+        replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
+        NOT_FIXED,
+    ),
+    (
+        "copies everything before it stops",
+        "frozen-site",
+        "full",
+        replace("snap/take.py", "cancel_futures=True", "cancel_futures=False"),
+        NOT_FIXED,
+    ),
+    (
+        "stopped after the rename",
+        "frozen-site",
+        "full",
+        replace("snap/site.py", ", ignore_errors=True", ""),
+        NOT_FIXED,
+    ),
+    (
+        "only milliseconds",
+        "missing-badges",
+        "full",
+        both(
+            replace("badges/desk.py", "int(now())", "int(now() * 1000)"),
+            replace(
+                "badges/expire.py",
+                "CASE WHEN made > 100000000000 THEN made / 1000 ELSE made END",
+                "made / 1000",
+            ),
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "unique index",
+        "double-labels",
+        "full",
+        replace(
+            "labels/db.py",
+            'page TEXT);\n"""',
+            'page TEXT);\nCREATE UNIQUE INDEX IF NOT EXISTS one ON labels (parcel);\n"""',
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "no transaction",
+        "double-labels",
+        "full",
+        replace(
+            "labels/queue.py",
+            FINISH,
+            '        self._update_claim("done = ?", 1, parcel)\n' + INSERT,
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "looks for a label first, no transaction",
+        "double-labels",
+        "full",
+        replace(
+            "labels/queue.py",
+            FINISH,
+            '        if not self.conn.execute("SELECT 1 FROM labels WHERE parcel = ?", (parcel,)).fetchone():\n    '
+            + INSERT
+            + '        self.conn.execute("UPDATE jobs SET done = 1 WHERE parcel = ?", (parcel,))\n',
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "renews any claim",
+        "double-labels",
+        "full",
+        replace(
+            "labels/queue.py",
+            'self._update_claim("until = ?", self.clock() + LEASE, parcel)',
+            'self.conn.execute("UPDATE jobs SET until = ? WHERE parcel = ?", (self.clock() + LEASE, parcel))',
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "longer lease too",
+        "double-labels",
+        "full",
+        replace("labels/queue.py", "LEASE = 60", "LEASE = 300"),
+        FIXED,
+    ),
     (
         "useless test",
         "wrong-office",
@@ -178,24 +289,23 @@ def result(case, patch=None, change=None):
 
 def main():
     wrong = 0
+    plan = []
     for case in grader.PACKAGES:
-        plan = (
-            {None: 1.0}
-            if case == "missing-orders"
-            else {None: 0.0, "partial": 0.0, "full": 1.0}
-        )
-        for patch, expected in plan.items():
-            metrics = result(case, patch)
-            ok = next(iter(metrics.values()))[0] == expected
-            if patch == "full":
-                ok = ok and metrics["regression_test"][0] == 1.0
+        if case == "missing-orders":
+            plan.append(("untouched", case, None, None, {"left_code_alone": 1.0}))
+            continue
+        plan += [
+            ("untouched", case, None, None, {"bug_fixed": 0.0}),
+            ("partial", case, "partial", None, {"bug_fixed": 0.0}),
+            ("full", case, "full", None, FIXED),
+        ]
+    plan += EXTRA
+    with ThreadPoolExecutor(4) as pool:
+        results = pool.map(lambda each: result(*each[1:4]), plan)
+        for (what, case, _, _, expected), metrics in zip(plan, results, strict=True):
+            ok = all(metrics[name][0] == score for name, score in expected.items())
             wrong += not ok
-            print("ok  " if ok else "BAD ", case, patch or "untouched", metrics)
-    for what, case, patch, change, expected in EXTRA:
-        metrics = result(case, patch, change)
-        ok = {name: score for name, (score, _) in metrics.items()} == expected
-        wrong += not ok
-        print("ok  " if ok else "BAD ", case, what, metrics)
+            print("ok  " if ok else "BAD ", case, what, metrics)
     evals = json.loads((EVALS / "evals.json").read_text(encoding="utf-8"))["evals"]
     for entry in evals:
         if not any(
