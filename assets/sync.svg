@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-labelledby="t d" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace">
+  <title id="t">sync.sh in a terminal</title>
+  <desc id="d">The first run links skills and commands into Claude Code and Codex. The second run finds nothing to change.</desc>
+  <style>
+    text { white-space: pre }
+    .l { animation: 14s step-end infinite }
+    @keyframes l0 { 0% { opacity: 0 } 4% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l1 { 0% { opacity: 0 } 10% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l2 { 0% { opacity: 0 } 13% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l3 { 0% { opacity: 0 } 16% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l4 { 0% { opacity: 0 } 19% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l5 { 0% { opacity: 0 } 22% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l6 { 0% { opacity: 0 } 25% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l7 { 0% { opacity: 0 } 28% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l8 { 0% { opacity: 0 } 31% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l9 { 0% { opacity: 0 } 45% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l10 { 0% { opacity: 0 } 51% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l11 { 0% { opacity: 0 } 53% { opacity: 1 } 98% { opacity: 0 } }
+    @keyframes l12 { 0% { opacity: 0 } 55% { opacity: 1 } 98% { opacity: 0 } }
+    @media (prefers-reduced-motion: reduce) { .l { animation: none } }
+  </style>
+  <rect x="1" y="1" width="1198" height="498" rx="18" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <circle cx="34" cy="30" r="7" fill="#ff5f57"/><circle cx="58" cy="30" r="7" fill="#febc2e"/><circle cx="82" cy="30" r="7" fill="#28c840"/>
+  <text class="l" style="animation-name:l0" x="34" y="84" font-size="20" fill="#e6edf3" xml:space="preserve">$ ./sync.sh --only claude,codex</text>
+  <text class="l" style="animation-name:l1" x="34" y="116" font-size="20" fill="#8ab4f8" xml:space="preserve">[claude]</text>
+  <text class="l" style="animation-name:l2" x="34" y="148" font-size="20" fill="#8b949e" xml:space="preserve">  link ~/.claude/skills/diagnose -&gt; ~/code/dot-agents/skills/diagnose</text>
+  <text class="l" style="animation-name:l3" x="34" y="180" font-size="20" fill="#8b949e" xml:space="preserve">  link ~/.claude/commands/ship-spec.md -&gt; ~/code/dot-agents/commands/ship-spec.md</text>
+  <text class="l" style="animation-name:l4" x="34" y="212" font-size="20" fill="#8b949e" xml:space="preserve">  ...</text>
+  <text class="l" style="animation-name:l5" x="34" y="244" font-size="20" fill="#8ab4f8" xml:space="preserve">[codex]</text>
+  <text class="l" style="animation-name:l6" x="34" y="276" font-size="20" fill="#8b949e" xml:space="preserve">  link ~/.codex/skills/diagnose -&gt; ~/code/dot-agents/skills/diagnose</text>
+  <text class="l" style="animation-name:l7" x="34" y="308" font-size="20" fill="#8b949e" xml:space="preserve">  ...</text>
+  <text class="l" style="animation-name:l8" x="34" y="340" font-size="20" fill="#7ee0b8" xml:space="preserve">Done.</text>
+  <text class="l" style="animation-name:l9" x="34" y="372" font-size="20" fill="#e6edf3" xml:space="preserve">$ ./sync.sh --only claude,codex   # again: nothing left to do</text>
+  <text class="l" style="animation-name:l10" x="34" y="404" font-size="20" fill="#8ab4f8" xml:space="preserve">[claude]</text>
+  <text class="l" style="animation-name:l11" x="34" y="436" font-size="20" fill="#8ab4f8" xml:space="preserve">[codex]</text>
+  <text class="l" style="animation-name:l12" x="34" y="468" font-size="20" fill="#7ee0b8" xml:space="preserve">Done.</text>
+</svg>
