@@ -2,7 +2,7 @@
 
 <img src="assets/hero.svg" alt="dot-agents: one Git repo wired into Antigravity, Claude Code, Codex, Pi and OpenCode" width="100%">
 
-<h1>dot-agents</h1>
+<h1>🧠 dot-agents</h1>
 
 **Teach one agent something. All five know it.**
 
@@ -52,16 +52,7 @@ Only use some of them? `./sync.sh --only claude,codex`
 The skills are built to hand work to each other, from a vague idea to a merged PR, and then to
 learn from the review.
 
-```mermaid
-flowchart LR
-    IDEA(["💡 Idea"]) --> PLAN["/plan-task<br/>interview → spec.md"]
-    PLAN --> SHIP["/ship-spec<br/>build, review, fix"]
-    SHIP --> PR["Draft PR"]
-    PR --> ADDR["/address-review<br/>fix or push back"]
-    ADDR --> MERGED(["🚀 Merged"])
-    MERGED --> LEARN["/learn-from-prs<br/>lessons → skills"]
-    LEARN -.->|"next idea starts smarter"| PLAN
-```
+<img src="assets/loop.svg" alt="The loop: an idea goes to /plan-task, /ship-spec, a draft PR, /address-review and merge, then /learn-from-prs feeds the lessons back into the next /plan-task" width="100%">
 
 Three ideas run through all of it:
 
