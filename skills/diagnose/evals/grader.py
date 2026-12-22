@@ -599,27 +599,36 @@ CHILD = '''
 import runpy, signal, sys, time
 from snap.site import Site
 signal.signal(signal.SIGINT, signal.default_int_handler)
-real = Site.copy
+real, root, delay = Site.copy, sys.argv[1], float(sys.argv[2])
 def slow(self, *args):
-    time.sleep(0.1)
-    return real(self, *args)
+    time.sleep(delay)
+    real(self, *args)
+    with open(root + "/copied", "a") as log:
+        log.write("x")
 Site.copy = slow
-sys.argv = ["snap", sys.argv[1]]
+sys.argv = ["snap", root]
 runpy.run_module("snap", run_name="__main__")
 '''
-for stop in (signal.SIGINT, signal.SIGTERM):
+for stop, twice in [(s, t) for s in (signal.SIGINT, signal.SIGTERM) for t in (False, True)]:
     root = shop(400)
-    child = subprocess.Popen([sys.executable, "-c", CHILD, str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Slower copies the second time, so that the second signal arrives during the cleanup.
+    command = [sys.executable, "-c", CHILD, str(root), "0.5" if twice else "0.1"]
+    child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     give_up = time.monotonic() + 20
     while not list(root.glob("snapshots/*/t*")):
         assert time.monotonic() < give_up, "never started"
         time.sleep(0.01)
     child.send_signal(stop)
-    child.wait(30)
+    if twice:
+        time.sleep(0.15)
+        child.send_signal(stop)
+    child.wait(90)
     try:
         clean(root)
+        copied = len((root / "copied").read_text())
+        assert copied < 200, f"copied {copied} of 400 tables before it stopped"
     except AssertionError as error:
-        raise AssertionError(f"{stop.name}: {error}") from None
+        raise AssertionError(f"{stop.name}{' twice' if twice else ''}: {error}") from None
 """,
     "an interrupt while copying leaves the shop writable": SNAP
     + """
@@ -649,6 +658,24 @@ except OSError:
     clean(root)
 else:
     raise AssertionError("the error is gone")
+""",
+    "an interrupt while closing leaves the shop writable": SNAP
+    + """
+def interrupted(real):
+    def move(source, target, **kwargs):
+        real(source, target, **kwargs)
+        if os.path.isdir(target):
+            raise KeyboardInterrupt
+    return move
+os.rename, os.replace = interrupted(os.rename), interrupted(os.replace)
+root = shop(5)
+try:
+    take(Site(root))
+except BaseException:
+    pass
+assert not Site(root).read_only(), "still read-only"
+for left in (root / "snapshots").iterdir():
+    assert not left.name.endswith(".part") and len(list(left.iterdir())) == 5, left.name
 """,
     "the first error stops the other copies": SNAP
     + """
@@ -752,6 +779,25 @@ for seed in range(400):
         assert current(conn, person) == photo, (seed, person)
         assert rows(conn, person) == 1, (seed, person)
 """,
+    "badges from before the fix still count": BADGES
+    + """
+import sqlite3, tempfile
+day, path = 86400, tempfile.mkdtemp() + "/badges.db"
+with sqlite3.connect(path) as old:
+    old.execute('''CREATE TABLE badges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, person TEXT NOT NULL, photo TEXT NOT NULL, made INTEGER NOT NULL)''')
+    for person, made in (("ida", NOON - day), ("bo", NOON - 366 * day)):
+        old.execute("INSERT INTO badges (person, photo, made) VALUES (?, 'old', ?)", (person, made))
+        old.execute("INSERT INTO badges (person, photo, made) VALUES (?, 'old', ?)", (person + "-v1", made * 1000))
+old.close()
+conn = connect(path)
+assert expire(conn, now=lambda: NOON) == 2
+shown = [current(conn, person) for person in ("ida", "ida-v1", "bo", "bo-v1")]
+assert shown == ["old", "old", None, None], shown
+for person in ("ida", "ida-v1"):
+    v2(conn, person, "new", NOON)
+    assert current(conn, person) == "new" and rows(conn, person) == 1, person
+""",
     "badges from both versions expire after a year": BADGES
     + """
 day = 86400
@@ -772,6 +818,7 @@ from labels.db import connect
 from labels.queue import Queue
 from labels.worker import Worker
 booked = iter(range(10**6))
+DAY = 86400  # longer than any claim
 class Carrier:
     def __init__(self, **hooks):
         self.hooks = hooks
@@ -784,25 +831,38 @@ class Carrier:
 class Shop:
     def __init__(self, *parcels):
         self.path, self.now = Path(tempfile.mkdtemp()) / "labels.db", 1000.0
+        self.trace, self.may_fail = None, False
         with sqlite3.connect(self.path) as conn:
             conn.executescript('''
 CREATE TABLE jobs (parcel TEXT PRIMARY KEY, host TEXT, until REAL, done INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE labels (id INTEGER PRIMARY KEY, parcel TEXT NOT NULL, tracking TEXT NOT NULL, page TEXT);
 ''')
             conn.executemany("INSERT INTO jobs (parcel) VALUES (?)", [(p,) for p in parcels])
+            # The bug has already made labels like these.
+            conn.execute("INSERT INTO jobs (parcel, done) VALUES ('old', 1)")
+            conn.executemany("INSERT INTO labels (parcel, tracking) VALUES ('old', ?)", [("A",), ("B",)])
     def step(self, host, **hooks):
         "True, False, or the error that the carrier or a lost claim raised."
         conn = connect(self.path)
+        if self.may_fail:
+            conn.execute("PRAGMA busy_timeout = 0")
+        conn.set_trace_callback(self.trace)
         try:
             return Worker(Queue(conn, host, clock=lambda: self.now), Carrier(**hooks)).step()
         except Exception as error:
-            assert not isinstance(error, sqlite3.Error), error
+            assert self.may_fail or not isinstance(error, sqlite3.Error), error
             return error
         finally:
             conn.close()
+    def sql(self, query):
+        conn = sqlite3.connect(self.path)
+        try:
+            with conn:
+                return conn.execute(query).fetchall()
+        finally:
+            conn.close()
     def labels(self):
-        with sqlite3.connect(self.path) as conn:
-            return sorted(p for (p,) in conn.execute("SELECT parcel FROM labels"))
+        return sorted(p for (p,) in self.sql("SELECT parcel FROM labels WHERE parcel != 'old'"))
 def fail():
     raise ConnectionError("carrier")
 CASES = [(other, when) for other in ("south", "north") for when in ("book", "label")]
@@ -813,7 +873,7 @@ DOUBLE_LABELS = {
 for other, when in CASES:
     shop = Shop("p1")
     def overtaken():
-        shop.now += 61
+        shop.now += DAY
         assert shop.step(other) is True
     shop.step("north", **{when: overtaken})
     assert shop.labels() == ["p1"], (other, when, shop.labels())
@@ -821,24 +881,29 @@ for other, when in CASES:
 """,
     "a worker that lost its claim leaves the new one alone": LABELS
     + """
+UNTIL = "SELECT until FROM jobs WHERE parcel = 'p1'"
 for other, when in CASES:
     for error in (False, True):
-        shop, taken, slow_done = Shop("p1"), threading.Event(), threading.Event()
+        shop, taken, slow_done, claim = Shop("p1"), threading.Event(), threading.Event(), []
         def second():
             taken.set()
             assert slow_done.wait(20)
         def overtaken():
-            shop.now += 61
+            shop.now += DAY
             thread.start()
             assert taken.wait(20)
+            claim.extend(shop.sql(UNTIL))
+            shop.now += 1  # so that a longer claim shows
             if error:
                 fail()
         thread = threading.Thread(target=shop.step, args=(other,), kwargs={"book": second})
         shop.step("north", **{when: overtaken})
         at = (other, when, error)
+        [(before,)], [(after,)] = claim, shop.sql(UNTIL)
         third = shop.step("west")
         slow_done.set()
         thread.join(20)
+        assert not after or after <= before, (at, "made the other claim longer")
         assert third is False, at
         assert shop.labels() == ["p1"], (at, shop.labels())
 """,
@@ -847,11 +912,48 @@ for other, when in CASES:
 for when in ("book", "label"):
     shop = Shop("p1")
     def slow():
-        shop.now += 61
+        shop.now += DAY
     shop.step("north", **{when: slow})
-    shop.now += 61
+    shop.now += DAY
     shop.step("south")
     assert shop.labels() == ["p1"], (when, shop.labels())
+""",
+    "a label that can't be stored is made again": LABELS
+    + """
+for write in ("INSERT ON labels", "UPDATE OF done ON jobs"):
+    shop = Shop("p1")
+    shop.sql(f"CREATE TRIGGER broken BEFORE {write} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    shop.may_fail = True
+    shop.step("north")
+    shop.sql("DROP TRIGGER broken")
+    shop.may_fail = False
+    for host in ("south", "west"):
+        shop.now += DAY
+        shop.step(host)
+    assert shop.labels() == ["p1"], (write, shop.labels())
+""",
+    "a worker overtaken while it stores the label adds no second one": LABELS
+    + """
+# Let another worker in before the first, second, ... statement that the slow one runs after its last call.
+for turn in range(1, 30):
+    shop, seen, last_call = Shop("p1"), [], []
+    def trace(statement):
+        if not last_call:
+            return
+        seen.append(statement)
+        if len(seen) == turn:
+            shop.trace = None
+            shop.now += DAY
+            shop.step("south")
+    shop.may_fail, shop.trace = True, trace
+    shop.step("north", label=lambda: last_call.append(True))
+    shop.may_fail, shop.trace = False, None
+    shop.now += DAY
+    shop.step("west")
+    assert shop.labels() == ["p1"], (seen[turn - 1 : turn], shop.labels())
+    if len(seen) < turn:
+        break
+assert turn > 1, "never let the other worker in"
 """,
     "claims still work": LABELS
     + """

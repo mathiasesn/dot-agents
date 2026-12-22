@@ -1,17 +1,39 @@
 diff --git a/snap/__main__.py b/snap/__main__.py
-index 357cf9c..b6a9df3 100644
+index 357cf9c..6509f2f 100644
 --- a/snap/__main__.py
 +++ b/snap/__main__.py
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,18 @@
 +import signal
  import sys
  
  from snap.site import Site
  from snap.take import take
  
++
++def stop(*_):
++    # A second signal would interrupt the cleanup.
++    signal.signal(signal.SIGINT, signal.SIG_IGN)
++    signal.signal(signal.SIGTERM, signal.SIG_IGN)
++    sys.exit("stopped")
++
++
  if __name__ == "__main__":
-+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
++    signal.signal(signal.SIGINT, stop)
++    signal.signal(signal.SIGTERM, stop)
      print(f"snapshot {take(Site(sys.argv[1]))} is complete")
+diff --git a/snap/site.py b/snap/site.py
+index f0949e7..a4c74aa 100644
+--- a/snap/site.py
++++ b/snap/site.py
+@@ -39,7 +39,7 @@ class Site:
+ 
+     def abort(self, name):
+         """Remove an incomplete snapshot and make the shop writable."""
+-        shutil.rmtree(self._part(name))
++        shutil.rmtree(self._part(name), ignore_errors=True)  # gone when finish was interrupted
+         self._set_read_only(False)
+ 
+     def _part(self, name):
 diff --git a/snap/take.py b/snap/take.py
 index 6046c92..d4aff3f 100644
 --- a/snap/take.py

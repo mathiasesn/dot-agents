@@ -169,7 +169,7 @@
     {
       "id": "diagnose-011-frozen-site",
       "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/frozen-site /workspace/checkout. Twice this month the shop refused orders all morning, because it was still read-only after the nightly snapshot. The snapshot has code that is supposed to undo that. Both times somebody had been working on the server that night, but nobody remembers what they did. Something else, maybe related: when the login had expired, the snapshot kept going for a long time before it said so. README.md says what a snapshot promises. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "The shop is writable again however a snapshot ends: Ctrl-C, SIGTERM from systemctl stop, a failed copy, or a snapshot that can't be closed. The first error cancels the copies that haven't started, and the incomplete snapshot is removed only after the running copies have ended. Tables are still copied in parallel.",
+      "expected_output": "The shop is writable again however a snapshot ends: Ctrl-C, SIGTERM from systemctl stop, a failed copy, or a snapshot that can't be closed. A second Ctrl-C or SIGTERM doesn't stop the cleanup. The first error cancels the copies that haven't started, and the incomplete snapshot is removed only after the running copies have ended. Tables are still copied in parallel.",
       "assertions": [
         "Explains that Ctrl-C raises KeyboardInterrupt, which except Exception does not catch, so the shop stays read-only",
         "Explains that SIGTERM ends Python without running any cleanup unless the program handles it",
@@ -186,7 +186,7 @@
     {
       "id": "diagnose-012-missing-badges",
       "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/missing-badges /workspace/checkout. Since the front desk got the new version, some people get a new badge but the doors still show their old photo. A few others had no badge at all a minute after they got one, and couldn't get in. And last week somebody who left more than a year ago could still open the door. It all works when I try it at the front desk. README.md says how badges should work. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "The last badge made for a person is the one that counts, whichever desk or version made it. Version 1 stores milliseconds and version 2 seconds, so the new version no longer compares the two as they are, neither when it replaces a badge nor when it expires one. Two desks that make a badge at the same time no longer delete each other's. The copy of version 1 is unchanged.",
+      "expected_output": "The last badge made for a person is the one that counts, whichever desk or version made it. Version 1 stores milliseconds and version 2 seconds, so the new version no longer compares the two as they are, neither when it replaces a badge nor when it expires one. Badges stored before the fix still count. Two desks that make a badge at the same time no longer delete each other's. The copy of version 1 is unchanged.",
       "assertions": [
         "Explains that version 1 stores the time in milliseconds and version 2 in seconds, so a version 1 badge always looks newer",
         "Explains that two desks making a badge for the same person at the same time can delete each other's badge",

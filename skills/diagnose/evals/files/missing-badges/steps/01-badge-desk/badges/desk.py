@@ -6,7 +6,7 @@ def print_card(photo):
 
 
 def save(conn, person, photo, print_card=print_card, now=time.time):
-    """Make a badge. The old one keeps working until the new card is printed."""
+    """Make a badge and print its card. The badge counts at once, also while the card is printing."""
     made = int(now())
     badge = conn.execute("INSERT INTO badges (person, photo, made) VALUES (?, ?, ?)", (person, photo, made)).lastrowid
     print_card(photo)
