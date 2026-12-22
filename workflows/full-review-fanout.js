@@ -51,6 +51,7 @@ const scope = [
   `- Context file: ${A.contextFile}`,
   `- Scratchpad: ${A.scratchpad}`,
   A.pr ? `- PR: #${A.pr.number}, base branch ${A.pr.baseBranch}` : '',
+  A.regressionBase ? `- Regression base: ${A.regressionBase} (run each proof here for \`regression\`, not at the Diff's start. If the code the finding is about does not exist here, the PR added it: answer \`yes\`)` : '',
 ].filter(Boolean).join('\n')
 
 // ---- Step 2
@@ -124,7 +125,7 @@ const VERDICTS = {
     // The verifier's call overrides the merge agent's: in a live run the merger tagged an intent finding as behavioral
     behavioral: { type: 'boolean', description: 'true when the finding claims wrong behavior (the PROVEN kinds in the verifier table); false for docs, description, comment, standards, intent, simplification, duplication and lint findings' },
     // Seen in a real review: a bug that the base already had landed in the main list as if the PR caused it
-    regression: { enum: ['yes', 'no', 'unknown'], description: 'PROVEN behavior findings: "no" when the same proof fails the same way at the base SHA, "yes" when it passes there; "unknown" when not run at the base or not a behavior finding' },
+    regression: { enum: ['yes', 'no', 'unknown'], description: 'PROVEN behavior findings: "no" when the same proof fails the same way at the base SHA, "yes" when it passes there or the code did not exist there; "unknown" when not run at the base or not a behavior finding' },
     detail: { ...str, description: 'the text after the verdict, without the proof path' }, proof: { ...str, description: 'run.sh path, if any' },
   } } } },
 }

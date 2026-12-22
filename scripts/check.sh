@@ -37,6 +37,7 @@ echo "==> unit tests"
 run_py scripts/test_sync.py
 run_py skills/prs/scripts/test_prs.py
 run_py skills/learn-from-prs/scripts/test_dump.py
+run_py skills/review-pr/scripts/test_snapshot.py
 
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js

@@ -63,6 +63,17 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
   assert.deepEqual([by[2].regression, by[3].regression], ['yes', 'unknown'])
 }
 
+// A follow-up's diff starts at the last review, so the base to test regressions against is passed on its own
+for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], [baseArgs, false]]) {
+  const { prompts } = await runWf(l => {
+    if (l === 'merge') return merged([F('medium', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, args)
+  assert.equal(prompts['verify:1'].includes('Regression base: cafe123'), want)
+}
+
 // B: batching keeps a file together, REFUTED drops, CONFIRMED behavior is unverified,
 // missing verdicts, a verifier failing twice, a stale Sonnet proof after the second look
 {
