@@ -6,17 +6,16 @@
 # listed in <out-dir>/failed.txt and counted in the summary.
 set -euo pipefail
 out=$1 since=$2; shift 2
-mkdir -p "$out"; : > "$out/index.tsv"; : > "$out/failed.txt"
+mkdir -p "$out"; rm -f "$out/index.tsv"; : > "$out/index.tsv.tmp"; : > "$out/failed.txt"
 me=$(gh api user -q .login)
 for repo in "$@"; do
   for role in authored reviewed; do
     q="author:$me created:>=$since"; [ $role = reviewed ] && q="reviewed-by:$me -author:$me updated:>=$since"
     gh pr list -R "$repo" --state all --search "$q -author:app/dependabot" -L 1000 \
       --json number,title,state,author \
-      -q '.[]|[.number,"'"$role"'",.author.login,.state,.title]|@tsv' |
-      while IFS=$'\t' read -r number role_out author state title; do
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-          "$repo" "$number" "$role_out" "$author" "$state" "$title" >> "$out/index.tsv"
+      -q '.[]|[.number,"'"$role"'",(.author.login // "ghost"),.state,.title]|@tsv' |
+      while IFS= read -r line; do
+        printf '%s\t%s\n' "$repo" "$line" >> "$out/index.tsv.tmp"
       done
   done
 done
@@ -33,8 +32,9 @@ fetch() {  # fetch <repo> <n>: one PR's dump; a failure is recorded, never fatal
 while IFS=$'\t' read -r repo n _; do
   fetch "$repo" "$n" &
   while [ "$(jobs -r | wc -l)" -ge 8 ]; do wait -n || true; done
-done < <(sort -u -k1,2 "$out/index.tsv")
+done < <(sort -u -k1,2 "$out/index.tsv.tmp")
 wait || true
+mv "$out/index.tsv.tmp" "$out/index.tsv"
 count=$(cut -f1,2 "$out/index.tsv" | sort -u | wc -l)
 echo "me=$me prs=$count failed=$(wc -l < "$out/failed.txt")"
 if [ "$count" -gt 0 ]; then wc -c "$out"/*.txt | sort -n | tail -3; fi

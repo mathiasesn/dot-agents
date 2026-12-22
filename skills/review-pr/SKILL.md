@@ -52,7 +52,7 @@ If a follow-up range is empty, say `no new commits` and skip `/full-review`; sti
 
 ## 4. Verify every finding before drafting
 
-In the first round, break every new guard once and put all surviving mutations in one finding. For a finding that is one of a class (an unquoted name, an unhandled input shape), `rg` every instance in the touched files, read the whole parser or normaliser, and list them all in the first comment. From round 3 on the same function, stop sending single cases: state the invariant and the failing classes once, and ask for a test that sweeps them.
+In the first round, break any new guard `/full-review` did not already mutation-check; keep individual report IDs in the verification table below, and combine all surviving mutations into one drafted comment in Step 5. For a finding that is one of a class (an unquoted name, an unhandled input shape), `rg` every instance in the touched files, read the whole parser or normaliser, and list them all in the first comment. From round 3 on the same function, stop sending single cases: state the invariant and the failing classes once, and ask for a test that sweeps them.
 
 Inventory **every numbered finding**, including **Unverified** and nits, before applying any comment budget or asking which findings to include. Keep refuted items under **Dropped by verification** dropped. Independently check the cited code at `HEAD_SHA`; the report's label alone is not evidence.
 

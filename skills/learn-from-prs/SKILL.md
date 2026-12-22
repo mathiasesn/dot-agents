@@ -19,6 +19,7 @@ Turn recent review threads into concrete rule changes in the skills that drive t
 
 - `gh` logged in with read access to the repos.
 - Repos: pass the target `owner/repo` list (or default to the current repo).
+- For step 3: `~/.claude/agents/pr-miner.md` (read-only mining subagent).
 - For step 6: the `claude` CLI (for `/skill-doctor`), `skillevaluator` and Docker (see the `skillevaluator` skill).
 
 ## Instructions
@@ -54,7 +55,7 @@ Always these eight; `only:` narrows the list. Read each before mining, so the ag
 
 ### 3. Mine in parallel
 
-Split the PR files into at most 5 groups with roughly equal total size (`wc -c`), mixing authored and reviewed. Launch one agent per group in a single message, `subagent_type: general-purpose`, with `references/brief.md` filled in (group files, `me`, dates, repos, dir, the skill list). Don't read the PR files yourself. If you have no subagent tool (e.g. another agent CLI), follow the brief for each group yourself, one at a time.
+Split the PR files into at most 5 groups with roughly equal total size (`wc -c`), mixing authored and reviewed. Launch one agent per group in a single message, `subagent_type: pr-miner` (read-only: no shell or file-write tools), with `references/brief.md` filled in (group files, `me`, dates, repos, dir, the skill list). Don't read the PR files yourself. If you have no subagent tool (e.g. another agent CLI), follow the brief for each group yourself, one at a time.
 
 ### 4. Merge and verify
 
@@ -72,7 +73,7 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 ### 5. Apply
 
 - Back up every target first: `cp -r` the skill folder (or the command file) to `<scratchpad>/skills-backup/<name>`.
-- Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, with no PR numbers or repo names: the skills live in a public repo whose pre-commit hook blocks internal names. Record each rule's evidence (rule, target file, `owner/repo#n`) in `~/.cache/learn-from-prs/<since>/applied.md` instead.
+- Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, with no PR numbers or repo names: the skills live in a public repo whose pre-commit hook blocks internal names. Append each rule's evidence (rule, target file, `owner/repo#n`) to `~/.cache/learn-from-prs/<since>/applied.md` instead (creating the directory if needed).
 - Prefer tightening an existing rule over adding a new one. Don't repeat a rule across skills: put it in the one that owns the step and reference it from the others.
 - Respect `~/.claude/AGENTS.md` (reviewers go to teams, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
 - Show `diff -ru <backup> <target>` per skill.
@@ -112,7 +113,7 @@ Report per skill: the rules added (with evidence, and the path of `applied.md`),
 
 ## Limitations
 
-- `gh pr list --search` returns at most 1000 results per repo and role (GitHub's search limit); a role with exactly 1000 rows in `index.tsv` was cut off.
+- `gh pr list --search` returns at most 1000 results per repo and role (GitHub's search limit); any `(repo, role)` pair with 1000 rows in `index.tsv` hit the cap and may have been cut off.
 - Lessons are only as good as the review threads. Silent approvals teach nothing.
 - `reviewed-by:` misses PRs where the user only left issue comments, not a review.
 

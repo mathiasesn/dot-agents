@@ -94,13 +94,14 @@ dot-agents/
 </details>
 
 <details>
-<summary><b>🤖 Subagents</b> (3)</summary>
+<summary><b>🤖 Subagents</b> (4)</summary>
 
 | Agent | What it does |
 |---|---|
 | `implementer` | Implements one scoped subtask delegated by the orchestrator |
 | `reviewer` | Reviews or live-tests a change for `/orchestrate` |
 | `comment-sicko` | A deranged comment-hater that savors deletion and condemns workaround code |
+| `pr-miner` | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
 </details>
 
