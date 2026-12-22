@@ -1,0 +1,50 @@
+diff --git a/relay/clock.py b/relay/clock.py
+index e050143..20bcf93 100644
+--- a/relay/clock.py
++++ b/relay/clock.py
+@@ -1,12 +1,12 @@
+-from datetime import datetime, timedelta
++from datetime import datetime, timedelta, timezone
+ 
+ FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+ 
+ 
+ def stamp(offset=0):
+     """The time `offset` seconds from now, as text for logs and state files."""
+-    return (datetime.now() + timedelta(seconds=offset)).strftime(FORMAT)
++    return (datetime.now(timezone.utc) + timedelta(seconds=offset)).strftime(FORMAT)
+ 
+ 
+ def passed(text):
+-    return datetime.now() >= datetime.strptime(text, FORMAT)
++    return datetime.now(timezone.utc) >= datetime.strptime(text, FORMAT).replace(tzinfo=timezone.utc)
+diff --git a/tests/test_clock.py b/tests/test_clock.py
+new file mode 100644
+index 0000000..ed09d86
+--- /dev/null
++++ b/tests/test_clock.py
+@@ -0,0 +1,24 @@
++import os
++import time
++import unittest
++from datetime import datetime, timezone
++from unittest import mock
++
++from relay import clock
++
++
++class ClockTest(unittest.TestCase):
++    def test_deadline_across_the_autumn_change(self):
++        class Fake(datetime):
++            at = datetime(2026, 10, 25, 0, 59, 50, tzinfo=timezone.utc).timestamp()
++
++            @classmethod
++            def now(cls, tz=None):
++                return cls.fromtimestamp(cls.at, tz)
++
++        with mock.patch.dict(os.environ, TZ="CET-1CEST,M3.5.0,M10.5.0/3"), mock.patch.object(clock, "datetime", Fake):
++            time.tzset()
++            until = clock.stamp(30)
++            Fake.at += 40
++            self.assertTrue(clock.passed(until))
++        time.tzset()

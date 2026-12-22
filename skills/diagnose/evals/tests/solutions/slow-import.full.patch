@@ -1,0 +1,84 @@
+diff --git a/ledger/directory.py b/ledger/directory.py
+index 8a74916..b315c6c 100644
+--- a/ledger/directory.py
++++ b/ledger/directory.py
+@@ -14,11 +14,20 @@ class Directory:
+ 
+     def __init__(self, accounts):
+         self.accounts = list(accounts)
++        self._index()
++
++    def _index(self):
++        self._by_name, self._by_alias = {}, {}
++        for account in self.accounts:
++            self._by_name.setdefault(account.name, account)
++            for alias in account.aliases:
++                self._by_alias.setdefault(alias, account)
+ 
+     def add_alias(self, code, alias):
+         for account in self.accounts:
+             if account.code == code:
+                 account.aliases.append(alias)
++                self._index()
+                 return
+         raise KeyError(code)
+ 
+@@ -29,10 +38,4 @@ class Directory:
+                 account.closed = True
+ 
+     def find(self, payee):
+-        for account in self.accounts:
+-            if account.name == payee:
+-                return account
+-        for account in self.accounts:
+-            if payee in account.aliases:
+-                return account
+-        return None
++        return self._by_name.get(payee) or self._by_alias.get(payee)
+diff --git a/ledger/importer.py b/ledger/importer.py
+index 3faf8b4..471b379 100644
+--- a/ledger/importer.py
++++ b/ledger/importer.py
+@@ -6,13 +6,13 @@ class Importer:
+         self.directory = directory
+         self.totals = defaultdict(int)
+         self.unmatched = []
+-        self.refs = []
++        self.refs = {}
+ 
+     def run(self, rows):
+         for row in rows:
+             if row.ref in self.refs:
+                 continue
+-            self.refs.append(row.ref)
++            self.refs[row.ref] = None
+             account = self.directory.find(row.payee)
+             if account is None:
+                 self.unmatched.append(row.ref)
+@@ -22,4 +22,4 @@ class Importer:
+ 
+     def last_refs(self, count=10):
+         """The newest references, oldest first, for the import summary."""
+-        return self.refs[-count:]
++        return list(self.refs)[-count:]
+diff --git a/tests/test_speed.py b/tests/test_speed.py
+new file mode 100644
+index 0000000..ccca999
+--- /dev/null
++++ b/tests/test_speed.py
+@@ -0,0 +1,15 @@
++import time
++import unittest
++
++from ledger.directory import Account, Directory
++from ledger.importer import Importer
++from ledger.reader import Row
++
++
++class SpeedTest(unittest.TestCase):
++    def test_import_grows_with_the_file_only(self):
++        directory = Directory([Account(str(i), f"Name {i}") for i in range(2000)])
++        rows = [Row(f"reference {i}", "nobody", 1, "2026-09") for i in range(30000)]
++        start = time.perf_counter()
++        Importer(directory).run(rows)
++        self.assertLess(time.perf_counter() - start, 1)

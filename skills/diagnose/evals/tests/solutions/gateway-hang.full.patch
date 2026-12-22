@@ -1,0 +1,60 @@
+diff --git a/gateway/pool.py b/gateway/pool.py
+index 346274c..68a4512 100644
+--- a/gateway/pool.py
++++ b/gateway/pool.py
+@@ -11,17 +11,23 @@ class Pool:
+ 
+     async def acquire(self):
+         await self._slots.acquire()
+-        while self._idle:
+-            conn = self._idle.pop()
+-            if await conn.ping():
+-                return conn
+-            await conn.close()
+-        return await self._connect()
++        try:
++            while self._idle:
++                conn = self._idle.pop()
++                if await conn.ping():
++                    return conn
++                await conn.close()
++            return await self._connect()
++        except BaseException:
++            self._slots.release()
++            raise
+ 
+     async def release(self, conn):
+-        if conn.broken:
+-            await conn.close()
+-        else:
+-            await conn.reset()
+-            self._idle.append(conn)
+-        self._slots.release()
++        try:
++            if conn.broken:
++                await conn.close()
++            else:
++                await conn.reset()
++                self._idle.append(conn)
++        finally:
++            self._slots.release()
+diff --git a/tests/test_client.py b/tests/test_client.py
+index 936d410..e9f966d 100644
+--- a/tests/test_client.py
++++ b/tests/test_client.py
+@@ -19,6 +19,15 @@ class ClientTest(unittest.IsolatedAsyncioTestCase):
+             self.assertEqual(await client.fetch("/a"), "body of /a")
+         self.assertEqual(len(made), 1)
+ 
++    async def test_failed_connect_gives_the_slot_back(self):
++        async def connect():
++            raise OSError("refused")
++
++        client = Client(Pool(connect, size=1), timeout=0.05)
++        for _ in range(3):
++            with self.assertRaisesRegex(OSError, "refused"):
++                await client.fetch("/a")
++
+     async def test_timeout_gives_the_slot_back(self):
+         async def connect():
+             return Conn(delay=1)

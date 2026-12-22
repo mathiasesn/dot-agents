@@ -1,0 +1,13 @@
+diff --git a/figures/cache.py b/figures/cache.py
+index d07fe14..c51320b 100644
+--- a/figures/cache.py
++++ b/figures/cache.py
+@@ -12,7 +12,7 @@ class Cache:
+         self._memory = {}
+ 
+     def get(self, parts, make):
+-        key = hash(parts)
++        key = parts
+         if key not in self._memory:
+             self._memory[key] = self._load(parts, make)
+         return self._memory[key]

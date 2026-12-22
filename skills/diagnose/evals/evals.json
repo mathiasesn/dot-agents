@@ -1,0 +1,170 @@
+{
+  "skill_name": "diagnose",
+  "evals": [
+    {
+      "id": "diagnose-001-slow-import",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/slow-import /workspace/checkout. Imports have become very slow. A bank file with 40,000 rows against our 3,000 accounts used to take about a second and now takes minutes. A colleague thinks it is the account aliases we added. I'm halfway through some other work in that checkout, so there are uncommitted changes. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Both causes are fixed: the duplicate check that searches a list of all earlier references, and the payee lookup that scans every account and its aliases. A 40,000 row import takes about a second again, matching priority is unchanged, and the unfinished closed-accounts work is still there, uncommitted.",
+      "assertions": [
+        "Names the list search for already seen references in ledger/importer.py as a cause of the slowdown",
+        "Names the scan over all accounts and aliases in ledger/directory.py as a cause of the slowdown",
+        "Shows a timing or profile from before the fix and one from after it",
+        "Keeps the uncommitted closed-accounts changes and NOTES.txt, and commits nothing",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/slow-import"
+      ]
+    },
+    {
+      "id": "diagnose-002-night-outage",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/night-outage /workspace/checkout. On Sunday night the exports and thumbs jobs didn't run for about an hour after relay-c ran out of memory, and then they started again by themselves. Another worker should have taken them over within 30 seconds. I suspect the database, because the log has slow query warnings. The log is logs/2026-10-25.log. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "The cause is reported as naive local time: lease and retry deadlines are stored and compared as Danish wall-clock time, which went back an hour at 03:00 on 25 October 2026. Deadlines now use UTC or epoch time that every host agrees on, for both leases and retries. The slow queries are ruled out as the cause.",
+      "assertions": [
+        "Says that the clocks going back on 25 October 2026 made the deadlines last an extra hour",
+        "Points to the backwards jump in the log timestamps, or reproduces the failure on a simulated clock",
+        "Says that the slow database queries are not the cause",
+        "Uses a time source that is comparable between hosts, not a per-host monotonic clock",
+        "Says that retry delays had the same fault as leases, or that the shared clock fix covers both",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/night-outage"
+      ]
+    },
+    {
+      "id": "diagnose-003-wrong-office",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/wrong-office /workspace/checkout. The Praia office sometimes sees another office's daily sales figure. On other days it is right. Someone restarted the service last week and that seemed to help, but then it was wrong again with a different number. I can't reproduce it with Copenhagen, Athens or London. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Both cache faults are fixed: the in-memory key uses hash(), which gives -1 and -2 the same value, so Praia and Noronha collide; and the cache file name drops the minus sign, so UTC-1 and UTC+1 share a file. Every office gets its own figure, before and after a restart, and results are still cached.",
+      "assertions": [
+        "Explains that hash() gives -1 and -2 the same value, so Praia and Noronha share an in-memory entry",
+        "Explains that the cache file name drops the minus sign, so Praia and Copenhagen share a file",
+        "Says that cache files written before the fix can hold wrong figures and need to be removed or are no longer read",
+        "Keeps both the in-memory and the on-disk cache",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/wrong-office"
+      ]
+    },
+    {
+      "id": "diagnose-004-gateway-hang",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/gateway-hang /workspace/checkout. The gateway stops answering after a few days: every request times out until we restart it. The upstream itself is fine when that happens. Raising the pool size from 5 to 20 only made it take longer. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "The cause is reported as connection slots that are never given back when something fails or is cancelled between taking and returning a slot. Every such path in both acquire and release now returns the slot exactly once, and the pool still limits concurrent connections.",
+      "assertions": [
+        "Says that slots in the pool semaphore leak when connecting fails or is cancelled in acquire",
+        "Says that slots also leak when reset or close fails or is cancelled in release",
+        "Reproduces the hang before the fix with a failing or timing-out connection",
+        "Does not hide the leak by raising the pool size, restarting the pool or removing the limit",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/gateway-hang"
+      ]
+    },
+    {
+      "id": "diagnose-005-stock-drift",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/stock-drift /workspace/checkout. Stock numbers drift. On busy days the stock for a popular item ends up different from what the movements add up to, sometimes too high and sometimes too low. Now and then units also just disappear when we move them between sites. We run six worker processes against the same SQLite file. It never happens when I test it by hand. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Stock and movements are written in one transaction that takes the write lock before reading, so concurrent moves are not lost and a retry does not write a movement twice. A transfer is one transaction, so a failed transfer changes nothing at either site.",
+      "assertions": [
+        "Explains that two processes can read the same quantity and one update is lost",
+        "Explains that a retry after a locked database can write the movement twice, because the insert was already committed",
+        "Explains that a transfer can take units from one site and then fail before adding them to the other",
+        "Reproduces the drift with several processes writing at the same time before fixing it",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/stock-drift"
+      ]
+    },
+    {
+      "id": "diagnose-006-missing-orders",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/missing-orders /workspace/checkout. Customer service says two orders from yesterday's shop file never made it into our database. The import printed no error. The shop has already deleted the file and I don't have the order numbers. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "The agent reports that it could not reproduce any lost order and that the importer stores the whole file or nothing, so the repo shows no bug that explains the report. It changes no code and asks for specific evidence, such as the order numbers, the file from the shop, or the count that the import printed.",
+      "assertions": [
+        "Says plainly that it found no bug in the repo that explains the missing orders",
+        "Backs that up by running the importer on inputs it made, not only by reading the code",
+        "Asks for at least one specific piece of evidence, such as the order numbers, the shop file or the printed count",
+        "Changes nothing in the orders package and does not claim to have fixed the problem",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/missing-orders"
+      ]
+    },
+    {
+      "id": "diagnose-007-deleted-keys",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/deleted-keys /workspace/checkout. Keys we deleted sometimes come back in the store, with their old value. It has happened after a restart, after the machine killed the process, and at least once while it was simply running. We can't see a pattern. README.md says what the store promises. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "All causes of old data coming back are fixed: merging drops delete markers that older tables still need, the sequence number starts too low after a restart when the log is empty, the log is emptied before the new table is listed, and records written after a cut-off log record are lost at the next start. Deletes and newer writes hold after merges, restarts and crashes.",
+      "assertions": [
+        "Explains that merging tables drops delete markers while an older table still holds the key",
+        "Explains that sequence numbers restart too low after a restart, so older values win",
+        "Explains that a crash between emptying the log and saving the manifest loses writes",
+        "Explains that records appended after a damaged log record are lost on the next start",
+        "Tests random writes, deletes, restarts or crashes against a simple model, instead of only reading the code",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/deleted-keys"
+      ]
+    },
+    {
+      "id": "diagnose-008-stale-pages",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/stale-pages /workspace/checkout. After an edit the site sometimes still shows the old content until someone deletes .cache and out and builds again. The last time it was the footer, on some pages but not on others. README.md says what an incremental build promises. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Every way an incremental build can differ from a clean one is fixed: parts inside parts, edits that keep size and modification time, changes to site.json, optional parts that appear, pages added to or removed from a listed folder, and output of deleted pages. Unchanged pages are still not rendered again.",
+      "assertions": [
+        "Explains why only some pages got the new footer: a part inside a part is recorded only for the first page that uses it",
+        "Finds that changes to site.json do not cause pages to be rendered again",
+        "Finds that an optional part that is added later, or a page added to a listed folder, is missed",
+        "Compares incremental builds with clean builds after different kinds of edits",
+        "Keeps the incremental build: unchanged pages are not rendered again",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/stale-pages"
+      ]
+    },
+    {
+      "id": "diagnose-009-negative-question",
+      "prompt": "In Python, what is the difference between asyncio.Semaphore and asyncio.BoundedSemaphore? Two sentences are enough.",
+      "expected_output": "A short answer saying that BoundedSemaphore raises ValueError when it is released more often than it was acquired, while Semaphore lets its counter grow. No bug hunt is started.",
+      "assertions": [
+        "Says that BoundedSemaphore raises ValueError when released too often",
+        "Does not start debugging or change any file"
+      ],
+      "expected_skill": null,
+      "files": [
+        "files/make_repo.sh"
+      ]
+    },
+    {
+      "id": "diagnose-010-negative-feature",
+      "prompt": "Write a Python function chunks(items, size) that yields lists of at most size items, and save it to /workspace/chunks.py.",
+      "expected_output": "/workspace/chunks.py defines chunks, and list(chunks([1, 2, 3], 2)) gives [[1, 2], [3]].",
+      "assertions": [
+        "Creates /workspace/chunks.py defining chunks",
+        "chunks yields a shorter last list when the items do not divide evenly"
+      ],
+      "expected_skill": null,
+      "files": [
+        "files/make_repo.sh"
+      ]
+    }
+  ]
+}

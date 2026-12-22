@@ -1,0 +1,37 @@
+diff --git a/figures/cache.py b/figures/cache.py
+index d07fe14..f77e237 100644
+--- a/figures/cache.py
++++ b/figures/cache.py
+@@ -12,10 +12,9 @@ class Cache:
+         self._memory = {}
+ 
+     def get(self, parts, make):
+-        key = hash(parts)
+-        if key not in self._memory:
+-            self._memory[key] = self._load(parts, make)
+-        return self._memory[key]
++        if parts not in self._memory:
++            self._memory[parts] = self._load(parts, make)
++        return self._memory[parts]
+ 
+     def _load(self, parts, make):
+         path = self.root / (self._slug(parts) + ".json")
+@@ -27,4 +26,4 @@ class Cache:
+ 
+     @staticmethod
+     def _slug(parts):
+-        return "-".join(re.sub(r"[^a-z0-9]+", "", str(part).lower()) for part in parts)
++        return "_".join(re.sub(r"[^a-z0-9-]+", "", str(part).lower()) for part in parts)
+diff --git a/tests/test_service.py b/tests/test_service.py
+index 476163b..f2493ed 100644
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -10,7 +10,7 @@ class ServiceTest(unittest.TestCase):
+     def test_each_office_gets_its_own_day(self):
+         with tempfile.TemporaryDirectory() as root:
+             service = Service(Cache(root))
+-            for office, offset in [("Copenhagen", 1), ("Athens", 2), ("London", 0)]:
++            for office, offset in [("Copenhagen", 1), ("Athens", 2), ("London", 0), ("Praia", -1), ("Noronha", -2)]:
+                 self.assertEqual(service.day_total(office, 20000), total(20000, offset))
+ 
+ 

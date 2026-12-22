@@ -1,0 +1,95 @@
+diff --git a/kiln/build.py b/kiln/build.py
+index 6fa1f7c..f38321e 100644
+--- a/kiln/build.py
++++ b/kiln/build.py
+@@ -21,5 +21,8 @@ def build(root):
+         target.write_text(text, encoding="utf-8")
+         index.record(page, used)
+         rendered.append(page)
++    for page in set(index.pages) - {p.relative_to(root / "pages").as_posix() for p in (root / "pages").rglob("*.html")}:
++        (root / "out" / page).unlink(missing_ok=True)
++        del index.pages[page]
+     index.save()
+     return rendered
+diff --git a/kiln/index.py b/kiln/index.py
+index d48288f..e552d35 100644
+--- a/kiln/index.py
++++ b/kiln/index.py
+@@ -1,13 +1,15 @@
++import hashlib
+ import json
+ 
+ 
+ def stamp(path):
+     """Changes when the file does. None if there is no such file."""
++    if path.is_dir():
++        return sorted(child.name for child in path.iterdir())
+     try:
+-        info = path.stat()
++        return hashlib.sha256(path.read_bytes()).hexdigest()
+     except FileNotFoundError:
+         return None
+-    return f"{info.st_size}-{int(info.st_mtime)}"
+ 
+ 
+ class Index:
+diff --git a/kiln/render.py b/kiln/render.py
+index fc95b39..a140f01 100644
+--- a/kiln/render.py
++++ b/kiln/render.py
+@@ -11,7 +11,7 @@ class Renderer:
+ 
+     def page(self, path):
+         """Returns the page's text and the set of files it was made from."""
+-        used = {path}
++        used = {path, self.root / "site.json"}
+         return self._expand(path.read_text(encoding="utf-8"), used), used
+ 
+     def _expand(self, text, used):
+@@ -22,19 +22,23 @@ class Renderer:
+             return self._part(self.root / "parts" / words[1], used)
+         if words[0] == "include?":
+             path = self.root / "parts" / words[1]
++            used.add(path)
+             return self._part(path, used) if path.exists() else ""
+         if words[0] == "links":
+             return self._links(words[1], used)
+         return str(self.config[words[0]])
+ 
+     def _part(self, path, used):
+-        used.add(path)
+         if path not in self._parts:
+-            self._parts[path] = self._expand(path.read_text(encoding="utf-8"), used)
+-        return self._parts[path]
++            inner = {path}
++            self._parts[path] = self._expand(path.read_text(encoding="utf-8"), inner), inner
++        text, inner = self._parts[path]
++        used |= inner
++        return text
+ 
+     def _links(self, folder, used):
+         lines = []
++        used.add(self.root / "pages" / folder)
+         for path in sorted((self.root / "pages" / folder).glob("*.html")):
+             used.add(path)
+             title = path.read_text(encoding="utf-8").partition("\n")[0]
+diff --git a/tests/test_build.py b/tests/test_build.py
+index c0ba880..d51726c 100644
+--- a/tests/test_build.py
++++ b/tests/test_build.py
+@@ -28,6 +28,15 @@ class BuildTest(unittest.TestCase):
+         self.assertEqual(self.out("index.html"), 'Home\n<a href="/blog/one.html">One</a>\n<footer>Kiln</footer>')
+         self.assertEqual(build(self.root), [])
+ 
++    def test_new_page_shows_up_in_lists(self):
++        build(self.root)
++        self.write("pages/blog/two.html", "Two")
++        self.assertEqual(build(self.root), ["blog/two.html", "index.html"])
++        (self.root / "pages/blog/one.html").unlink()
++        build(self.root)
++        self.assertNotIn("One", self.out("index.html"))
++        self.assertFalse((self.root / "out/blog/one.html").exists())
++
+     def test_changed_part_renders_the_pages_that_use_it(self):
+         build(self.root)
+         self.write("parts/footer.html", "<footer>new {{name}}</footer>")

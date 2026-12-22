@@ -1,0 +1,20 @@
+diff --git a/relay/clock.py b/relay/clock.py
+index e050143..aedff8f 100644
+--- a/relay/clock.py
++++ b/relay/clock.py
+@@ -1,12 +1,12 @@
+-from datetime import datetime, timedelta
++import time
+ 
+ FORMAT = "%Y-%m-%d %H:%M:%S.%f"
+ 
+ 
+ def stamp(offset=0):
+     """The time `offset` seconds from now, as text for logs and state files."""
+-    return (datetime.now() + timedelta(seconds=offset)).strftime(FORMAT)
++    return str(time.monotonic() + offset)
+ 
+ 
+ def passed(text):
+-    return datetime.now() >= datetime.strptime(text, FORMAT)
++    return time.monotonic() >= float(text)
