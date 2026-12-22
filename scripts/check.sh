@@ -21,6 +21,18 @@ mapfile -t sh_files < <(
 )
 shellcheck -x -P .githooks .githooks/pre-commit .githooks/commit-msg .githooks/patterns.sh sync.sh "${sh_files[@]}"
 
+echo "==> manual-only skills"
+# Codex ignores disable-model-invocation, so it needs its own setting.
+for skill_md in skills/*/SKILL.md; do
+  grep -q '^disable-model-invocation: true' "$skill_md" || continue
+  policy="$(dirname "$skill_md")/agents/openai.yaml"
+  if ! grep -qs '^  allow_implicit_invocation: false' "$policy"; then
+    echo "ERROR: $skill_md is manual-only, but Codex can still start it. Add $policy with:" >&2
+    printf 'policy:\n  allow_implicit_invocation: false\n' >&2
+    exit 1
+  fi
+done
+
 echo "==> unit tests"
 run_py scripts/test_sync.py
 run_py skills/prs/scripts/test_prs.py
