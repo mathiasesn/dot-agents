@@ -14,4 +14,4 @@ What to extract, from both sides:
 3. Process signals: number of rounds, re-requests, threads left unresolved, merged with open blockers, follow-up PRs fixing a previous PR.
 4. If a PR adds or changes skills or agent tooling (e.g. a repo's .claude/skills or agents), note concrete ideas worth borrowing.
 
-Output (keep under ~900 words, no file dumps): a list of learnings. Each: `[repo#n] evidence (short quote + who, path:line if inline) → which skill(s) → concrete change (a rule wording you would add, or "already covered by <quote>")`. Only include learnings backed by a specific comment. Put the strongest, most recurring ones first. End with a one-line note of anything that recurs across PRs.
+Output (no file dumps; include every learning that meets the bar below, each stated briefly): a list of learnings. Each: `[repo#n] evidence (short quote + who, path:line if inline) → which skill(s) → concrete change (a rule wording you would add, or "already covered by <quote>")`. Only include learnings backed by a specific comment. Put the strongest, most recurring ones first. End with a one-line note of anything that recurs across PRs.

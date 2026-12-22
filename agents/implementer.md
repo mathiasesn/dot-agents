@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements a single scoped subtask delegated by the orchestrator. Use for all code changes.
+description: Implements one scoped subtask from a written brief (objective, context, scope, acceptance criteria, output contract). Use for subtasks delegated by /orchestrate or a command that follows it; make small edits directly.
 model: sonnet
 effort: high
 ---

@@ -32,7 +32,9 @@ ends when `## Open questions` is empty and the user approves, either in words or
    Jira tickets the user names (URL, `#123`, a Jira key), and the open PR and Jira key of the
    current branch, with their descriptions, comments and links, as described in
    `~/.claude/TASK-CONTEXT.md`, instead of asking the user to paste them. Put their URLs
-   in the spec's Problem section, and never ask what they already answer. Any query
+   in the spec's Problem section, and never ask what they already answer. Read the parent epic's
+   comments too, and `rg` the sibling apps for the same pattern before planning a new helper or
+   lint rule. Any query
    against a production system must be read-only and bounded (limit, timeout). Note the
    files, functions and interfaces the change will touch. For a ticket that removes or renames
    a term, `rg -i` the term, not the ticket's sentence, across UI, emails and prompts, and list
@@ -73,6 +75,7 @@ ends when `## Open questions` is empty and the user approves, either in words or
    Finding facts is your job, never the user's: when a question needs one (a prod count,
    how a caller behaves), dispatch an `Explore` subagent instead of asking, and ask the
    questions that don't depend on it meanwhile.
+   When the approach rests on how an external API behaves, make one bounded, read-only real request for a known hit and one for a known miss (ask first if it is paid or mutating), and have the tests use trimmed, redacted copies of the recorded responses (no PII, tokens, signed URLs or auth headers), never hand-written ones.
    Measure the cost estimates an approach rests on (a download time, a query cost, a build time) instead of guessing (e.g. a 1–3 s estimate that measured 18–19 s in practice). For each alternative you reject under `## Defaults`, record the blocker and whether a small change would remove it.
    When the change touches workers or services that share a queue, DB or bucket with other versions or deployments, the Rollout says what happens while old and new run side by side (rolling update, host by host, rollback), and which other deployments read any default it changes.
    The Rollout also lists what a revert leaves behind (external settings, already-routed work, generated files), the restore order, and one observation that proves the old consumer can use it. A new manual prerequisite for a live service (a node label, a secret, DNS) goes in the incremental release steps, not only the one-time setup.

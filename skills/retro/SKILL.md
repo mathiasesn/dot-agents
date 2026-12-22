@@ -22,7 +22,7 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 - **No-ops**: look for instructions in steering files that don't modify the agent's behavior. Delete the whole sentence rather than trimming words. _Use when_ the steering files are large and unwieldy.
 - **Information access**: look for opportunities to increase the agent's access to information. Teeing dev server logs, readonly access to third-party services, or adding a project `verify-*` skill. _Use when_ a crucial piece of information was not available to the agent.
 
-3. Present these candidates to the user, in order of severity, and ask which ones to apply. Route repo guardrails and repeated-mistake checks through `/correct` so each new check is proved against a real failure.
+3. Present these candidates to the user, in order of severity, and ask which ones to apply. For repo guardrails and repeated-mistake checks, read `~/.claude/skills/correct/SKILL.md` and follow it, so each new check is proved against a real failure.
 
 ## Reference
 
