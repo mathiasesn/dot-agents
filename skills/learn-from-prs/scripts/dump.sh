@@ -11,7 +11,7 @@ me=$(gh api user -q .login)
 for repo in "$@"; do
   for role in authored reviewed; do
     q="author:$me created:>=$since"; [ $role = reviewed ] && q="reviewed-by:$me -author:$me updated:>=$since"
-    gh pr list -R "$repo" --state all --search "$q -author:app/dependabot" -L 200 \
+    gh pr list -R "$repo" --state all --search "$q -author:app/dependabot" -L 1000 \
       --json number,title,state,author \
       -q '.[]|[.number,"'"$role"'",.author.login,.state,.title]|@tsv' |
       while IFS=$'\t' read -r number role_out author state title; do

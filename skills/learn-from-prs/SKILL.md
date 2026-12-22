@@ -72,7 +72,7 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 ### 5. Apply
 
 - Back up every target first: `cp -r` the skill folder (or the command file) to `<scratchpad>/skills-backup/<name>`.
-- Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, ending with the evidence in brackets, e.g. `[owner/repo#123]`.
+- Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, with no PR numbers or repo names: the skills live in a public repo whose pre-commit hook blocks internal names. Record each rule's evidence (rule, target file, `owner/repo#n`) in `~/.cache/learn-from-prs/<since>/applied.md` instead.
 - Prefer tightening an existing rule over adding a new one. Don't repeat a rule across skills: put it in the one that owns the step and reference it from the others.
 - Respect `~/.claude/AGENTS.md` (reviewers go to teams, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
 - Show `diff -ru <backup> <target>` per skill.
@@ -102,7 +102,7 @@ Targets with no evals: say so, and offer to build a dataset from this run's PR e
 
 ### 7. Finish
 
-Report per skill: the rules added (with evidence), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
+Report per skill: the rules added (with evidence, and the path of `applied.md`), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
 
 ## Examples
 
@@ -112,7 +112,7 @@ Report per skill: the rules added (with evidence), the /skill-doctor before and 
 
 ## Limitations
 
-- `gh pr list --search` caps at 200 results per repo and role.
+- `gh pr list --search` returns at most 1000 results per repo and role (GitHub's search limit); a role with exactly 1000 rows in `index.tsv` was cut off.
 - Lessons are only as good as the review threads. Silent approvals teach nothing.
 - `reviewed-by:` misses PRs where the user only left issue comments, not a review.
 
