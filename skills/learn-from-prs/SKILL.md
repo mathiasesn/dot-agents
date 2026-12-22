@@ -75,7 +75,7 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 - Back up every target first: `cp -r` the skill folder (or the command file) to `<scratchpad>/skills-backup/<name>`.
 - Put each rule in the step where it acts, not in a new "lessons" section. One or two sentences, imperative, with no PR numbers or repo names: the skills live in a public repo whose pre-commit hook blocks internal names. Append each rule's evidence (rule, target file, `owner/repo#n`) to `~/.cache/learn-from-prs/<since>/applied.md` instead (creating the directory if needed).
 - Prefer tightening an existing rule over adding a new one. Don't repeat a rule across skills: put it in the one that owns the step and reference it from the others.
-- Respect `~/.claude/AGENTS.md` (reviewers go to teams, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
+- Respect `~/.claude/AGENTS.md` (ask the user before requesting reviewers, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
 - Show `diff -ru <backup> <target>` per skill.
 
 ### 6. Check with /skill-doctor and /skillevaluator

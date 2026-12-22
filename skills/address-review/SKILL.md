@@ -71,7 +71,7 @@ Never resolve threads on the user's own PR; the reviewer does that. Log decision
 | Symptom | Do |
 | --- | --- |
 | `gh` unauthenticated, or the API returns `403` | Stop and ask the user to run `gh auth login`; never post through another client. |
-| `gh` missing, or GitHub unreachable | Stop and ask. If the user supplies a local copy of the discussion, prepare the round from it, mark each item as copied, and still check the live threads before posting. |
+| `gh` missing, or GitHub unreachable | Stop and ask. Open the reply with the blocker, even when the checkout has other problems too: GitHub access is unavailable, what failed (`gh` not installed, or the error), and how to restore it (install `gh`, then `gh auth login`). If the user supplies a local copy of the discussion, prepare the round from it, mark each item as copied, and still check the live threads before posting. |
 | The PR's author is not the user | Stop and suggest `/review-pr`. |
 | Worktree dirty, or HEAD is not the PR branch | Stop and ask how to handle the changes; never stash, reset or switch branches on the user's behalf. |
 | Push rejected (non-fast-forward) | `git fetch` and inspect; rebase or merge only with a yes, never force-push without one, and re-run the round's evidence at the new head. |
