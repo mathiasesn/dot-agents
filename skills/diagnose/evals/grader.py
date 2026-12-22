@@ -32,6 +32,9 @@ PACKAGES = {
     "missing-orders": "orders",
     "deleted-keys": "keep",
     "stale-pages": "kiln",
+    "frozen-site": "snap",
+    "missing-badges": "badges",
+    "double-labels": "labels",
 }
 NEGATIVE = ("negative-question", "negative-feature")
 
@@ -571,7 +574,304 @@ assert "a.html" not in rendered and "plain.html" not in rendered
 """,
 }
 
+SNAP = """
+import json, os, signal, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+from snap.site import Denied, Site
+from snap.take import take
+def shop(tables):
+    root = Path(tempfile.mkdtemp())
+    (root / "tables").mkdir()
+    for i in range(tables):
+        (root / f"tables/t{i:03}.csv").write_text(str(i))
+    (root / "state.json").write_text('{"read_only": false}')
+    (root / "login").write_text("valid")
+    return root
+def clean(root):
+    assert not Site(root).read_only(), "still read-only"
+    left = [p.name for p in (root / "snapshots").iterdir()]
+    assert not left, left
+"""
+FROZEN_SITE = {
+    "stopping the script leaves the shop writable": SNAP
+    + """
+CHILD = '''
+import runpy, signal, sys, time
+from snap.site import Site
+signal.signal(signal.SIGINT, signal.default_int_handler)
+real = Site.copy
+def slow(self, *args):
+    time.sleep(0.1)
+    return real(self, *args)
+Site.copy = slow
+sys.argv = ["snap", sys.argv[1]]
+runpy.run_module("snap", run_name="__main__")
+'''
+for stop in (signal.SIGINT, signal.SIGTERM):
+    root = shop(400)
+    child = subprocess.Popen([sys.executable, "-c", CHILD, str(root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    give_up = time.monotonic() + 20
+    while not list(root.glob("snapshots/*/t*")):
+        assert time.monotonic() < give_up, "never started"
+        time.sleep(0.01)
+    child.send_signal(stop)
+    child.wait(30)
+    try:
+        clean(root)
+    except AssertionError as error:
+        raise AssertionError(f"{stop.name}: {error}") from None
+""",
+    "an interrupt while copying leaves the shop writable": SNAP
+    + """
+for error in (KeyboardInterrupt, SystemExit, OSError):
+    class Broken(Site):
+        def copy(self, name, table):
+            if table == "t003.csv":
+                raise error()
+            super().copy(name, table)
+    root = shop(8)
+    try:
+        take(Broken(root))
+    except error:
+        clean(root)
+    else:
+        raise AssertionError("the error is gone")
+""",
+    "a snapshot that can't be closed leaves the shop writable": SNAP
+    + """
+class Full(Site):
+    def finish(self, name):
+        raise OSError("disk full")
+root = shop(5)
+try:
+    take(Full(root))
+except OSError:
+    clean(root)
+else:
+    raise AssertionError("the error is gone")
+""",
+    "the first error stops the other copies": SNAP
+    + """
+copied, running = [], []
+class Slow(Site):
+    def copy(self, name, table):
+        running.append(table)
+        try:
+            time.sleep(1.5 if table == "t000.csv" else 0.02)
+            if table == "t001.csv":
+                raise Denied(table)
+            super().copy(name, table)
+            copied.append(table)
+        finally:
+            running.remove(table)
+    def abort(self, name):
+        assert not running, "closed while copies were running"
+        super().abort(name)
+root = shop(200)
+try:
+    take(Slow(root))
+except Denied:
+    pass
+else:
+    raise AssertionError("the error is gone")
+clean(root)
+assert len(copied) < 60, len(copied)
+""",
+    "a snapshot is complete and still copied in parallel": SNAP
+    + """
+lock, busy, peak = threading.Lock(), 0, 0
+class Counted(Site):
+    def copy(self, name, table):
+        global busy, peak
+        with lock:
+            busy += 1
+            peak = max(peak, busy)
+        time.sleep(0.02)
+        super().copy(name, table)
+        with lock:
+            busy -= 1
+root = shop(40)
+name = take(Counted(root), workers=4)
+assert {p.name for p in (root / "snapshots" / name).iterdir()} == {f"t{i:03}.csv" for i in range(40)}
+assert [p.name for p in (root / "snapshots").iterdir()] == [name] and not Site(root).read_only()
+assert 1 < peak <= 4, peak
+""",
+}
+
+# v1 is the grader's own copy: the agent could have changed the one in the repo.
+BADGES = """
+import random
+from badges.db import connect
+from badges.desk import current, save
+from badges.expire import expire
+NOON = 1_790_000_000
+def v1(conn, person, photo, at):
+    conn.execute("DELETE FROM badges WHERE person = ?", (person,))
+    conn.execute("INSERT INTO badges (person, photo, made) VALUES (?, ?, ?)", (person, photo, int(at * 1000)))
+def v2(conn, person, photo, at, meanwhile=lambda: None):
+    save(conn, person, photo, print_card=lambda _: meanwhile(), now=lambda: at)
+def rows(conn, person):
+    return conn.execute("SELECT COUNT(*) FROM badges WHERE person = ?", (person,)).fetchone()[0]
+"""
+MISSING_BADGES = {
+    "a new badge replaces one from version 1": BADGES
+    + """
+conn = connect(":memory:")
+v1(conn, "bo", "other", NOON)
+v1(conn, "ida", "old", NOON)
+v2(conn, "ida", "new", NOON + 3600)
+assert current(conn, "ida") == "new", current(conn, "ida")
+assert rows(conn, "ida") == 1 and current(conn, "bo") == "other"
+""",
+    "two desks at once leave the last badge": BADGES
+    + """
+for skew in (-5, -1, 0, 1, 5):
+    for desk in (v1, v2):
+        conn = connect(":memory:")
+        v2(conn, "ida", "old", NOON - 86400)
+        v2(conn, "ida", "first", NOON, lambda: desk(conn, "ida", "last", NOON + skew))
+        assert current(conn, "ida") == "last", (desk.__name__, skew, current(conn, "ida"))
+        assert rows(conn, "ida") == 1, (desk.__name__, skew)
+""",
+    "any mix of versions and clocks leaves the last badge": BADGES
+    + """
+for seed in range(400):
+    rng, conn, last, at = random.Random(seed), connect(":memory:"), {}, NOON
+    def make(depth=0):
+        global at
+        at += rng.choice([0, 0.4, 1, 30])
+        person, photo, mine = rng.choice(["ida", "bo"]), f"photo-{rng.random()}", at + rng.uniform(-4, 4)
+        last[person] = photo
+        if rng.random() < 0.4:
+            v1(conn, person, photo, mine)
+        else:
+            v2(conn, person, photo, mine, lambda: [make(depth + 1) for _ in range(rng.randrange(3 - depth))])
+    for _ in range(5):
+        make()
+    for person, photo in last.items():
+        assert current(conn, person) == photo, (seed, person)
+        assert rows(conn, person) == 1, (seed, person)
+""",
+    "badges from both versions expire after a year": BADGES
+    + """
+day = 86400
+for desk in (v1, v2):
+    conn = connect(":memory:")
+    desk(conn, "ida", "old", NOON - 366 * day)
+    desk(conn, "bo", "fresh", NOON - 364 * day)
+    assert expire(conn, now=lambda: NOON) == 1, desk.__name__
+    assert current(conn, "ida") is None and current(conn, "bo") == "fresh", desk.__name__
+""",
+}
+
+# The tables are made here as they are in production, before connect sees them.
+LABELS = """
+import sqlite3, tempfile, threading
+from pathlib import Path
+from labels.db import connect
+from labels.queue import Queue
+from labels.worker import Worker
+booked = iter(range(10**6))
+class Carrier:
+    def __init__(self, **hooks):
+        self.hooks = hooks
+    def book(self, parcel):
+        self.hooks.get("book", lambda: None)()
+        return f"T{next(booked)}"
+    def label(self, tracking):
+        self.hooks.get("label", lambda: None)()
+        return "page"
+class Shop:
+    def __init__(self, *parcels):
+        self.path, self.now = Path(tempfile.mkdtemp()) / "labels.db", 1000.0
+        with sqlite3.connect(self.path) as conn:
+            conn.executescript('''
+CREATE TABLE jobs (parcel TEXT PRIMARY KEY, host TEXT, until REAL, done INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE labels (id INTEGER PRIMARY KEY, parcel TEXT NOT NULL, tracking TEXT NOT NULL, page TEXT);
+''')
+            conn.executemany("INSERT INTO jobs (parcel) VALUES (?)", [(p,) for p in parcels])
+    def step(self, host, **hooks):
+        "True, False, or the error that the carrier or a lost claim raised."
+        conn = connect(self.path)
+        try:
+            return Worker(Queue(conn, host, clock=lambda: self.now), Carrier(**hooks)).step()
+        except Exception as error:
+            assert not isinstance(error, sqlite3.Error), error
+            return error
+        finally:
+            conn.close()
+    def labels(self):
+        with sqlite3.connect(self.path) as conn:
+            return sorted(p for (p,) in conn.execute("SELECT parcel FROM labels"))
+def fail():
+    raise ConnectionError("carrier")
+CASES = [(other, when) for other in ("south", "north") for when in ("book", "label")]
+"""
+DOUBLE_LABELS = {
+    "a worker overtaken by a finished one stores nothing": LABELS
+    + """
+for other, when in CASES:
+    shop = Shop("p1")
+    def overtaken():
+        shop.now += 61
+        assert shop.step(other) is True
+    shop.step("north", **{when: overtaken})
+    assert shop.labels() == ["p1"], (other, when, shop.labels())
+    assert shop.step("west") is False, (other, when)
+""",
+    "a worker that lost its claim leaves the new one alone": LABELS
+    + """
+for other, when in CASES:
+    for error in (False, True):
+        shop, taken, slow_done = Shop("p1"), threading.Event(), threading.Event()
+        def second():
+            taken.set()
+            assert slow_done.wait(20)
+        def overtaken():
+            shop.now += 61
+            thread.start()
+            assert taken.wait(20)
+            if error:
+                fail()
+        thread = threading.Thread(target=shop.step, args=(other,), kwargs={"book": second})
+        shop.step("north", **{when: overtaken})
+        at = (other, when, error)
+        third = shop.step("west")
+        slow_done.set()
+        thread.join(20)
+        assert third is False, at
+        assert shop.labels() == ["p1"], (at, shop.labels())
+""",
+    "a slow worker that nobody overtook loses nothing": LABELS
+    + """
+for when in ("book", "label"):
+    shop = Shop("p1")
+    def slow():
+        shop.now += 61
+    shop.step("north", **{when: slow})
+    shop.now += 61
+    shop.step("south")
+    assert shop.labels() == ["p1"], (when, shop.labels())
+""",
+    "claims still work": LABELS
+    + """
+shop = Shop("p1", "p2")
+assert isinstance(shop.step("north", book=fail), ConnectionError)
+assert [shop.step("south"), shop.step("north"), shop.step("north")] == [True, True, False]
+assert shop.labels() == ["p1", "p2"]
+shop, others = Shop("p1"), []
+def later():
+    shop.now += 50
+    others.append(shop.step("south"))
+assert shop.step("north", book=later, label=later) is True
+assert others == [False, False] and shop.labels() == ["p1"], others
+""",
+}
+
 CHECKS = {
+    "frozen-site": FROZEN_SITE,
+    "missing-badges": MISSING_BADGES,
+    "double-labels": DOUBLE_LABELS,
     "deleted-keys": DELETED_KEYS,
     "stale-pages": STALE_PAGES,
     "slow-import": SLOW_IMPORT,

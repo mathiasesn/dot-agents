@@ -1,0 +1,17 @@
+diff --git a/labels/queue.py b/labels/queue.py
+index 0386334..ffa07a6 100644
+--- a/labels/queue.py
++++ b/labels/queue.py
+@@ -27,8 +27,9 @@ class Queue:
+         )
+ 
+     def release(self, parcel):
+-        self.conn.execute("UPDATE jobs SET host = NULL, until = NULL WHERE parcel = ?", (parcel,))
++        self.conn.execute("UPDATE jobs SET host = NULL, until = NULL WHERE parcel = ? AND host = ?", (parcel, self.host))
+ 
+     def finish(self, parcel, tracking, page):
+-        self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))
+-        self.conn.execute("UPDATE jobs SET done = 1 WHERE parcel = ?", (parcel,))
++        query = "UPDATE jobs SET done = 1 WHERE parcel = ? AND host = ? AND NOT done"
++        if self.conn.execute(query, (parcel, self.host)).rowcount:
++            self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))

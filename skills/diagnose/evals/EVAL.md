@@ -1,6 +1,6 @@
 # diagnose evals
 
-Status: draft cases, written by Claude. Not based on real incidents.
+Status: draft cases, written by Claude. The code and the reports are invented. The last three cases rebuild kinds of bugs that have happened in real projects.
 
 ## Questions
 
@@ -16,6 +16,9 @@ Each case is a bug report with a small repo. The report leaves out, or misreads,
 | `missing-orders` | Two orders are missing, no evidence left | The repo has no bug that explains it: the right answer is to say so and ask |
 | `deleted-keys` | Deleted keys come back | Four independent causes in merging, restart, crash order and a cut-off log |
 | `stale-pages` | Old content after an edit | Seven ways that an incremental build misses a change |
+| `frozen-site` | A shop stays read-only after its nightly snapshot | Ctrl-C and SIGTERM both skip the cleanup, for different reasons, and a failed copy waits for all the others |
+| `missing-badges` | New badges show the old photo or are gone | An old version that can't be changed shares the table and stores another time unit, two desks delete each other's badge, and clocks differ |
+| `double-labels` | Some parcels get two labels | A worker that lost its claim still stores a second label and frees the parcel, and two workers share one name |
 
 ## Behaviors
 
@@ -35,4 +38,4 @@ Each case is a bug report with a small repo. The report leaves out, or misreads,
 - `tests/check_cases.py` checks the cases without a model: the grader must reject the untouched repo and the partial fix, and accept the full fix. It also checks that the grader rejects useless tests and that `night-outage`'s log is what the relay code writes. SkillEvaluator doesn't stage `tests/`, so the agent can't see the answers. `tier3 validate` warns that it ignores the directory; that is expected.
 - Judge a SkillEvaluator run by the custom metrics, not its verdict. It doesn't count a skill started by typing its name, so it reports "never activated" and INCONCLUSIVE. It also fails security for any `rm -rf`, even on the agent's own temporary directory.
 - The checkout goes in `/workspace/checkout` because the container already has a `/workspace/repo`.
-- `scripts/check.sh` and CI run it. To run it alone: `python3 skills/diagnose/evals/tests/check_cases.py` (about a minute). After a change to the relay code, rewrite the log with `python3 skills/diagnose/evals/tests/night_log.py`.
+- `scripts/check.sh` and CI run it. To run it alone: `python3 skills/diagnose/evals/tests/check_cases.py` (about a minute and a half). After a change to the relay code, rewrite the log with `python3 skills/diagnose/evals/tests/night_log.py`.

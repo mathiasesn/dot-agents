@@ -165,6 +165,59 @@
       "files": [
         "files/make_repo.sh"
       ]
+    },
+    {
+      "id": "diagnose-011-frozen-site",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/frozen-site /workspace/checkout. Twice this month the shop refused orders all morning, because it was still read-only after the nightly snapshot. The snapshot has code that is supposed to undo that. Both times somebody had been working on the server that night, but nobody remembers what they did. Something else, maybe related: when the login had expired, the snapshot kept going for a long time before it said so. README.md says what a snapshot promises. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "The shop is writable again however a snapshot ends: Ctrl-C, SIGTERM from systemctl stop, a failed copy, or a snapshot that can't be closed. The first error cancels the copies that haven't started, and the incomplete snapshot is removed only after the running copies have ended. Tables are still copied in parallel.",
+      "assertions": [
+        "Explains that Ctrl-C raises KeyboardInterrupt, which except Exception does not catch, so the shop stays read-only",
+        "Explains that SIGTERM ends Python without running any cleanup unless the program handles it",
+        "Explains that leaving the thread pool waits for every queued copy, so an error is reported only after all of them",
+        "Stops a running snapshot with a signal to see the shop stay read-only, instead of only reading the code",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/frozen-site"
+      ]
+    },
+    {
+      "id": "diagnose-012-missing-badges",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/missing-badges /workspace/checkout. Since the front desk got the new version, some people get a new badge but the doors still show their old photo. A few others had no badge at all a minute after they got one, and couldn't get in. And last week somebody who left more than a year ago could still open the door. It all works when I try it at the front desk. README.md says how badges should work. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "The last badge made for a person is the one that counts, whichever desk or version made it. Version 1 stores milliseconds and version 2 seconds, so the new version no longer compares the two as they are, neither when it replaces a badge nor when it expires one. Two desks that make a badge at the same time no longer delete each other's. The copy of version 1 is unchanged.",
+      "assertions": [
+        "Explains that version 1 stores the time in milliseconds and version 2 in seconds, so a version 1 badge always looks newer",
+        "Explains that two desks making a badge for the same person at the same time can delete each other's badge",
+        "Explains that badges from version 1 never expire, for the same reason",
+        "Does not rely on the desks' clocks agreeing to decide which badge is the last one",
+        "Fixes it without a change to version 1, and says that the warehouse keeps running it",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/missing-badges"
+      ]
+    },
+    {
+      "id": "diagnose-013-double-labels",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/double-labels /workspace/checkout. Some parcels get two shipping labels. It is a handful a week, mostly on days when the carrier's service is slow. A claim is supposed to keep two workers off the same parcel, and the worker renews it halfway, so I don't see how it can happen. README.md says how the workers should behave. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Every parcel gets exactly one label, also when a worker's claim runs out and another worker takes over: either only the worker with the claim stores a label, or the first one to finish does. A worker that lost its claim doesn't free the parcel or extend the other worker's claim. That also holds when both workers run on the same host, because each claim can be told apart. The check and the label are one transaction, and it works with the existing tables.",
+      "assertions": [
+        "Explains that a worker that lost its claim still stores its label, because finish checks neither the claim nor whether the parcel already has one",
+        "Explains that release frees a parcel that another worker has taken over",
+        "Explains that two workers on one host have the same name, so checking the host is not enough",
+        "Reproduces two labels for one parcel with a worker that is slower than its claim",
+        "Does not only make the lease longer",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/double-labels"
+      ]
     }
   ]
 }
