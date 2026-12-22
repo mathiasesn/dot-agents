@@ -1,0 +1,27 @@
+diff --git a/gateway/pool.py b/gateway/pool.py
+index 346274c..8872b4a 100644
+--- a/gateway/pool.py
++++ b/gateway/pool.py
+@@ -11,12 +11,16 @@ class Pool:
+ 
+     async def acquire(self):
+         await self._slots.acquire()
+-        while self._idle:
+-            conn = self._idle.pop()
+-            if await conn.ping():
+-                return conn
+-            await conn.close()
+-        return await self._connect()
++        try:
++            while self._idle:
++                conn = self._idle.pop()
++                if await conn.ping():
++                    return conn
++                await conn.close()
++            return await self._connect()
++        except BaseException:
++            self._slots.release()
++            raise
+ 
+     async def release(self, conn):
+         if conn.broken:

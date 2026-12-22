@@ -1,0 +1,89 @@
+diff --git a/keep/store.py b/keep/store.py
+index d698489..52bc300 100644
+--- a/keep/store.py
++++ b/keep/store.py
+@@ -16,10 +16,10 @@ class Store:
+         self.tables = {name: read_table(self.root / name) for name in self.manifest.tables}
+         self.wal = Wal(self.root / "wal.log")
+         self.recent = {}
+-        self.seq = 0
++        self.seq = max((seq for table in self.tables.values() for seq, _ in table.values()), default=0)
+         for seq, key, value in self.wal.replay():
+             self.recent[key] = [seq, value]
+-            self.seq = seq
++            self.seq = max(self.seq, seq)
+ 
+     def put(self, key, value):
+         self._write(key, value)
+@@ -48,9 +48,9 @@ class Store:
+ 
+     def _flush(self):
+         self._add_table(self.recent, len(self.manifest.tables))
++        self.manifest.save()
+         self.wal.reset()
+         self.recent = {}
+-        self.manifest.save()
+         self._compact()
+ 
+     def _add_table(self, records, position):
+@@ -65,7 +65,8 @@ class Store:
+             return
+         old = self.manifest.tables[start : start + self.fan_in]
+         del self.manifest.tables[start : start + self.fan_in]
+-        self._add_table(live(newest(self.tables[name] for name in old)), start)
++        merged = newest(self.tables[name] for name in old)
++        self._add_table(merged if start else live(merged), start)
+         self.manifest.save()
+         for name in old:
+             del self.tables[name]
+diff --git a/keep/wal.py b/keep/wal.py
+index 8a51d9a..5bcf821 100644
+--- a/keep/wal.py
++++ b/keep/wal.py
+@@ -15,13 +15,16 @@ class Wal:
+         self._file.flush()
+ 
+     def replay(self):
+-        """Yield the records in order, up to the first one that is damaged."""
++        """Yield the records in order. Cuts the log off at the first one that is damaged."""
++        good = 0
+         with open(self.path, "rb") as handle:
+             for line in handle:
+                 check, _, body = line.rstrip(b"\n").partition(b" ")
+-                if check != b"%08x" % zlib.crc32(body):
+-                    return
++                if not line.endswith(b"\n") or check != b"%08x" % zlib.crc32(body):
++                    break
++                good += len(line)
+                 yield json.loads(body)
++        self._file.truncate(good)
+ 
+     def reset(self):
+         self._file.close()
+diff --git a/tests/test_store.py b/tests/test_store.py
+index 542861e..8859ba3 100644
+--- a/tests/test_store.py
++++ b/tests/test_store.py
+@@ -30,6 +30,22 @@ class StoreTest(unittest.TestCase):
+         store.put("b", 2)
+         self.assertEqual(self.open().items(), {"b": 2})
+ 
++    def test_deleted_key_stays_deleted_after_a_merge(self):
++        store = self.open(flush_at=2, fan_in=2)
++        for i in range(6):
++            store.put(f"old {i}", i)
++        store.delete("old 0")
++        for i in range(9):
++            store.put(f"new {i}", i)
++        self.assertIsNone(store.get("old 0"))
++
++    def test_newest_write_wins_after_a_restart(self):
++        store = self.open(flush_at=2)
++        for i in range(4):
++            store.put(f"k{i}", "old")
++        self.open(flush_at=2).put("k0", "new")
++        self.assertEqual(self.open(flush_at=2).get("k0"), "new")
++
+     def test_many_writes_are_merged_into_few_tables(self):
+         store = self.open(flush_at=10)
+         for i in range(500):

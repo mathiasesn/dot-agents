@@ -1,0 +1,27 @@
+diff --git a/keep/store.py b/keep/store.py
+index d698489..6d104ed 100644
+--- a/keep/store.py
++++ b/keep/store.py
+@@ -16,10 +16,10 @@ class Store:
+         self.tables = {name: read_table(self.root / name) for name in self.manifest.tables}
+         self.wal = Wal(self.root / "wal.log")
+         self.recent = {}
+-        self.seq = 0
++        self.seq = max((seq for table in self.tables.values() for seq, _ in table.values()), default=0)
+         for seq, key, value in self.wal.replay():
+             self.recent[key] = [seq, value]
+-            self.seq = seq
++            self.seq = max(self.seq, seq)
+ 
+     def put(self, key, value):
+         self._write(key, value)
+@@ -65,7 +65,8 @@ class Store:
+             return
+         old = self.manifest.tables[start : start + self.fan_in]
+         del self.manifest.tables[start : start + self.fan_in]
+-        self._add_table(live(newest(self.tables[name] for name in old)), start)
++        merged = newest(self.tables[name] for name in old)
++        self._add_table(merged if start else live(merged), start)
+         self.manifest.save()
+         for name in old:
+             del self.tables[name]

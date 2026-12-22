@@ -1,0 +1,77 @@
+diff --git a/stock/db.py b/stock/db.py
+index 1794fce..08a29e1 100644
+--- a/stock/db.py
++++ b/stock/db.py
+@@ -1,3 +1,4 @@
++import contextlib
+ import functools
+ import random
+ import sqlite3
+@@ -16,6 +17,19 @@ def connect(path):
+     return conn
+ 
+ 
++@contextlib.contextmanager
++def writing(conn):
++    """One transaction that takes the write lock before it reads."""
++    conn.execute("BEGIN IMMEDIATE")
++    try:
++        yield
++        conn.execute("COMMIT")
++    except BaseException:
++        if conn.in_transaction:
++            conn.execute("ROLLBACK")
++        raise
++
++
+ def retry_when_busy(func):
+     """SQLite allows one writer at a time, so try again when another process is writing."""
+ 
+diff --git a/stock/store.py b/stock/store.py
+index 61237bc..b130c48 100644
+--- a/stock/store.py
++++ b/stock/store.py
+@@ -1,4 +1,4 @@
+-from stock.db import retry_when_busy
++from stock.db import retry_when_busy, writing
+ 
+ 
+ class OutOfStock(Exception):
+@@ -22,6 +22,10 @@ class Store:
+     @retry_when_busy
+     def move(self, sku, site, delta, reason):
+         """Change the stock and write the movement that explains it."""
++        with writing(self.conn):
++            return self._move(sku, site, delta, reason)
++
++    def _move(self, sku, site, delta, reason):
+         qty = self.quantity(sku, site) + delta
+         if qty < 0:
+             raise OutOfStock(sku)
+@@ -31,6 +35,8 @@ class Store:
+         self.conn.execute("UPDATE stock SET qty = ? WHERE sku = ? AND site = ?", (qty, sku, site))
+         return qty
+ 
++    @retry_when_busy
+     def transfer(self, sku, source, target, count):
+-        self.move(sku, source, -count, f"to {target}")
+-        self.move(sku, target, count, f"from {source}")
++        with writing(self.conn):
++            self._move(sku, source, -count, f"to {target}")
++            self._move(sku, target, count, f"from {source}")
+diff --git a/tests/test_store.py b/tests/test_store.py
+index e3085b9..c34812e 100644
+--- a/tests/test_store.py
++++ b/tests/test_store.py
+@@ -22,6 +22,11 @@ class StoreTest(unittest.TestCase):
+             self.store.move("bolt", "cph", -8, "sale")
+         self.assertEqual(self.store.quantity("bolt", "cph"), 7)
+ 
++    def test_failed_transfer_changes_nothing(self):
++        with self.assertRaises(KeyError):
++            self.store.transfer("bolt", "cph", "nowhere", 4)
++        self.assertEqual(self.store.quantity("bolt", "cph"), 10)
++
+     def test_transfer(self):
+         self.store.transfer("bolt", "cph", "aar", 4)
+         self.assertEqual(self.store.quantity("bolt", "cph"), 6)

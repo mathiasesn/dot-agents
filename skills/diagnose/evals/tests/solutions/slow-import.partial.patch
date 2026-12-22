@@ -1,0 +1,26 @@
+diff --git a/ledger/importer.py b/ledger/importer.py
+index 3faf8b4..471b379 100644
+--- a/ledger/importer.py
++++ b/ledger/importer.py
+@@ -6,13 +6,13 @@ class Importer:
+         self.directory = directory
+         self.totals = defaultdict(int)
+         self.unmatched = []
+-        self.refs = []
++        self.refs = {}
+ 
+     def run(self, rows):
+         for row in rows:
+             if row.ref in self.refs:
+                 continue
+-            self.refs.append(row.ref)
++            self.refs[row.ref] = None
+             account = self.directory.find(row.payee)
+             if account is None:
+                 self.unmatched.append(row.ref)
+@@ -22,4 +22,4 @@ class Importer:
+ 
+     def last_refs(self, count=10):
+         """The newest references, oldest first, for the import summary."""
+-        return self.refs[-count:]
++        return list(self.refs)[-count:]
