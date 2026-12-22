@@ -43,7 +43,7 @@ Run its own instructions end to end once: launch, doctor, drive ONE mapped featu
 
 ## 5. Hand over
 
-Tell the user what you proved (the feature, the commands, where the evidence is), what stays unverified, and that the feature map must change with the app: a renamed route, command or label means updating the matching feature file in the same change. Suggest a cadence only if they ask.
+Tell the user what you proved (the feature, the commands, where the evidence is), what stays unverified, and that the feature map must change with the app: a renamed route, command or label means updating the matching feature file in the same change. Point them at `/maintain-verification-skill` for auditing the map later. Suggest a cadence only if they ask.
 
 ## Examples
 
