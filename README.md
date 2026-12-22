@@ -1,18 +1,23 @@
 <div align="center">
 
-# 🧠 dot-agents
+<img src="assets/hero.svg" alt="dot-agents: one Git repo wired into Antigravity, Claude Code, Codex, Pi and OpenCode" width="100%">
 
-**One Git repo. Every coding agent. Same brain.**
+<h1>dot-agents</h1>
 
-Skills, commands, subagents, global instructions and MCP servers, kept in one place
-and wired into **Antigravity**, **Claude Code**, **Codex**, **Pi** and **OpenCode** with a single command.
+**Teach one agent something. All five know it.**
 
 [![check](https://github.com/mathiasesn/dot-agents/actions/workflows/check.yml/badge.svg)](https://github.com/mathiasesn/dot-agents/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Quick start](#-quick-start) · [What's inside](#-whats-inside) · [How sync works](#-how-sync-works) · [Safety nets](#-safety-nets) · [Before you use it](#-before-you-use-it)
+[Quick start](#-quick-start) · [The loop](#-the-loop) · [What's inside](#-whats-inside) · [How sync works](#-how-sync-works) · [Safety nets](#%EF%B8%8F-safety-nets) · [Before you use it](#-before-you-use-it)
 
 </div>
+
+Every coding agent wants its skills, instructions and MCP servers in a different folder and a
+different format. Copy them around by hand and they drift apart within a week.
+
+dot-agents keeps one copy in Git and links it into **Antigravity**, **Claude Code**, **Codex**,
+**Pi** and **OpenCode**. Edit a skill once, and every harness has it, with history, review and CI.
 
 ---
 
@@ -20,81 +25,107 @@ and wired into **Antigravity**, **Claude Code**, **Codex**, **Pi** and **OpenCod
 
 ```bash
 git clone https://github.com/mathiasesn/dot-agents.git ~/code/dot-agents
-git -C ~/code/dot-agents config core.hooksPath .githooks
-~/code/dot-agents/sync.sh
+cd ~/code/dot-agents
+./sync.sh --dry-run   # preview, write nothing
+./sync.sh             # wire every harness
 ```
 
-That's it. Edit a skill in the repo and every harness sees the change immediately.
-
-```bash
-./sync.sh --dry-run                  # preview, write nothing
-./sync.sh                            # wire every harness
-./sync.sh --only antigravity,claude  # just a subset
+```text
+[claude]
+  link ~/.claude/skills/diagnose -> ~/code/dot-agents/skills/diagnose
+  link ~/.claude/commands/ship-spec.md -> ~/code/dot-agents/commands/ship-spec.md
+  ...
+Done.
 ```
 
-> [!TIP]
-> `sync.sh` is idempotent: run it as often as you like. It honors `CLAUDE_CONFIG_DIR`,
-> `CODEX_HOME` and `PI_CODING_AGENT_DIR` when they are set.
+Only use some of them? `./sync.sh --only claude,codex`
+
+> [!IMPORTANT]
+> These are my working instructions, and sync installs them as your global `AGENTS.md`.
+> Fork the repo and edit `instructions/` to make them yours. Files that sync replaces are
+> [backed up first](#nothing-gets-lost).
+
+---
+
+## 🔁 The loop
+
+The skills are built to hand work to each other, from a vague idea to a merged PR, and then to
+learn from the review.
+
+```mermaid
+flowchart LR
+    IDEA(["💡 Idea"]) --> PLAN["/plan-task<br/>interview → spec.md"]
+    PLAN --> SHIP["/ship-spec<br/>build, review, fix"]
+    SHIP --> PR["Draft PR"]
+    PR --> ADDR["/address-review<br/>fix or push back"]
+    ADDR --> MERGED(["🚀 Merged"])
+    MERGED --> LEARN["/learn-from-prs<br/>lessons → skills"]
+    LEARN -.->|"next idea starts smarter"| PLAN
+```
+
+Three ideas run through all of it:
+
+- **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
+- **You hold the button.** `/ship-spec` never pushes or opens a PR without a yes, and never merges.
+- **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
 
 ## 📦 What's inside
 
-```text
-dot-agents/
-├── skills/         Agent Skills (SKILL.md), shared by every harness
-├── commands/       Slash-command workflows
-├── agents/         Subagent definitions
-├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
-├── workflows/      Claude Code workflow scripts
-├── mcp.json        Canonical MCP servers (huggingface, playwright)
-├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
-├── scripts/        sync, tests, checks, Claude Code hooks
-└── .githooks/      secret guard, lint and skill checks
-```
+### 🛠️ Skills
 
-<details>
-<summary><b>🛠️ Skills</b> (19)</summary>
+**Plan and design**
 
 | Skill | What it does |
 |---|---|
-| `address-review` | Handles a new reviewer round on your own PR: fix or push back with proof, reply as one review |
-| `architect` | Sketches types, signatures and module structure before code, then stays in the loop |
-| `correct` | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
-| `create-verification-skill` | Generates a project-local skill that launches the app, drives it like a user and captures proof |
-| `diagnose` | See a bug fail, find every cause, fix each at its root, add a regression test |
-| `full-review` | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
-| `handoff` | Compacts the conversation into a handoff doc for the next agent |
-| `learn-from-prs` | Mines your recent PRs for review lessons and folds them into the PR skills |
-| `no-comments` | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
 | `plan-task` | Interviews you into a complete `spec.md` before any code |
-| `principle-fix-root-causes` | Traces each symptom to the first place things went wrong and fixes it there |
+| `architect` | Sketches types, signatures and module structure before code, then stays in the loop |
 | `principle-redesign-from-first-principles` | Applies when integrating a new requirement into an existing design |
-| `prs` | Lists your open PRs and what each needs next, or the PRs waiting on your review |
-| `retro` | Runs a retrospective on a coding session |
-| `review-pr` | Reviews someone else's PR, reproducing every finding at the PR head |
-| `show-me` | Draws the current topic as diagrams, code sketches or an HTML page |
-| `skillevaluator` | Runs and interprets SkillEvaluator benchmarks for skills |
-| `triage-findings` | Walks you through review findings one at a time, fixing or drafting replies |
 | `why` | Cited answers on design rationale, tradeoffs, regressions and postmortems |
+| `show-me` | Draws the current topic as diagrams, code sketches or an HTML page |
 
-</details>
+**Fix and verify**
 
-<details>
-<summary><b>⌨️ Commands</b> (5)</summary>
+| Skill | What it does |
+|---|---|
+| `diagnose` | See a bug fail, find every cause, fix each at its root, add a regression test |
+| `principle-fix-root-causes` | Traces each symptom to the first place things went wrong and fixes it there |
+| `create-verification-skill` | Generates a project-local skill that launches the app, drives it like a user and captures proof |
+| `no-comments` | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
+
+**Review and PRs**
+
+| Skill | What it does |
+|---|---|
+| `full-review` | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| `triage-findings` | Walks you through review findings one at a time, fixing or drafting replies |
+| `review-pr` | Reviews someone else's PR, reproducing every finding at the PR head |
+| `address-review` | Handles a new reviewer round on your own PR: fix or push back with proof, reply as one review |
+| `prs` | Lists your open PRs and what each needs next, or the PRs waiting on your review |
+
+**Learn and improve**
+
+| Skill | What it does |
+|---|---|
+| `correct` | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
+| `learn-from-prs` | Mines your recent PRs for review lessons and folds them into the PR skills |
+| `retro` | Runs a retrospective on a coding session |
+| `skillevaluator` | Runs and interprets SkillEvaluator benchmarks for skills |
+| `handoff` | Compacts the conversation into a handoff doc for the next agent |
+
+### ⌨️ Commands
 
 | Command | What it does |
 |---|---|
-| `/address-loop` | Works through your PRs that need attention, oldest first, each in its own background session |
-| `/orchestrate` | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
-| `/pr-steward` | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
-| `/review-loop` | Reviews every open PR that requests your review and carries the `human-review` label |
 | `/ship-spec` | Builds a change and review-fixes it until no blocking findings remain, then drafts the PR |
-
-</details>
+| `/orchestrate` | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
+| `/review-loop` | Reviews every open PR that requests your review and carries the `human-review` label |
+| `/address-loop` | Works through your PRs that need attention, oldest first, each in its own background session |
+| `/pr-steward` | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
 
 <details>
-<summary><b>🤖 Subagents</b> (6)</summary>
+<summary><b>🤖 Subagents</b>: the workers behind the skills and commands</summary>
 
 | Agent | What it does |
 |---|---|
@@ -107,50 +138,59 @@ dot-agents/
 
 </details>
 
+<details>
+<summary><b>🗂️ Repo layout</b></summary>
+
+```text
+dot-agents/
+├── skills/         Agent Skills (SKILL.md), shared by every harness
+├── commands/       Slash-command workflows
+├── agents/         Subagent definitions
+├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
+├── workflows/      Claude Code workflow scripts
+├── mcp.json        Canonical MCP servers (huggingface, playwright)
+├── assets/         README artwork
+├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
+├── scripts/        sync, tests, checks, Claude Code hooks
+└── .githooks/      secret guard, lint and skill checks
+```
+
+</details>
+
 ---
 
 ## 🔌 How sync works
 
-```mermaid
-flowchart LR
-    REPO[("~/code/dot-agents")]
+Symlinks wherever the harness follows them, generated or merged config where it doesn't.
 
-    REPO -->|"per-item symlinks (live)"| AGY_S["Antigravity skills<br/>~/.agents/skills/"]
-    REPO -->|"generated plugin"| AGY_P["Antigravity plugin<br/>~/.gemini/config/plugins/dot-agents/"]
-    REPO -->|"symlinks + merge ~/.claude.json"| CC["Claude Code<br/>~/.claude/"]
-    REPO -->|"symlinks"| CX["Codex<br/>~/.codex/"]
-    REPO -->|"symlinks + merge mcp.json"| PI["Pi<br/>~/.pi/agent/"]
-    REPO -->|"symlinks + opencode.json"| OC["OpenCode<br/>~/.config/opencode/"]
-```
+|                  | Lives in | Skills | Commands | Subagents | Workflows | Instructions | MCP |
+|------------------|----------|:------:|:--------:|:---------:|:---------:|:------------:|:---:|
+| **Antigravity**  | `~/.agents/skills/`, `~/.gemini/config/plugins/dot-agents/` | ✅ | ✅ ¹ | ✅ ¹ | — | `AGENTS.md` ¹ | ✅ |
+| **Claude Code**  | `~/.claude/`, `~/.claude.json` | ✅ | ✅ | ✅ | ✅ | all four | ✅ |
+| **Codex**        | `~/.codex/` | ✅ | — | — | — | `AGENTS.md` | — |
+| **Pi**           | `~/.pi/agent/` | ✅ | ✅ | — | — | `AGENTS.md` ² | ✅ |
+| **OpenCode**     | `~/.config/opencode/` | ✅ | ✅ | — | — | `AGENTS.md` | ✅ |
 
-### What each harness gets
+¹ Generated as a plugin, not linked. ² Pi keeps an `AGENTS.md` or `prompts` it already has; sync logs a skip.
 
-|                  | Skills | Commands | Subagents | Workflows | Instructions | MCP servers |
-|------------------|:------:|:--------:|:---------:|:---------:|:------------:|:-----------:|
-| **Antigravity**  | ✅ | ✅ ¹ | ✅ ¹ | — | `AGENTS.md` ¹ | ✅ ¹ |
-| **Claude Code**  | ✅ | ✅ | ✅ | ✅ | ✅ all four | ✅ |
-| **Codex**        | ✅ | — | — | — | `AGENTS.md` | — |
-| **Pi**           | ✅ | ✅ | — | — | `AGENTS.md` | ✅ |
-| **OpenCode**     | ✅ | ✅ | — | — | `AGENTS.md` | ✅ |
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` are honored when set.
 
-¹ Through the generated plugin, so changes need a re-run of `./sync.sh`.
+### Do I need to re-run it?
 
-### When to re-run `sync.sh`
+| You changed | Re-run `./sync.sh`? |
+|---|---|
+| The text of a skill | **No**, it's live everywhere |
+| The text of a command, subagent or instruction file | **Only for Antigravity**, live elsewhere |
+| `mcp.json` | **Yes** |
+| Added or removed a skill, command, subagent or workflow | **Yes**, it links the new and prunes the stale |
 
-```mermaid
-flowchart TD
-    CHANGE{"What changed?"}
-    CHANGE -->|"Edited a skill or instruction"| LIVE["✨ Live immediately via symlinks"]
-    CHANGE -->|"Edited a command or agent"| RESYNC["🔁 Re-run ./sync.sh"]
-    CHANGE -->|"Edited Antigravity plugin inputs<br/>(commands, agents, rules, mcp.json)"| RESYNC
-    CHANGE -->|"Added or removed a skill,<br/>command, agent or workflow"| RESYNC
-    RESYNC --> PRUNE["Links new items, regenerates the plugin<br/>and prunes stale entries"]
-```
+Not sure? Run it. Sync is idempotent. It only adds and updates MCP servers, so delete a removed
+one from each harness's own config.
 
-> [!NOTE]
-> Nothing is lost. Any non-symlink file or directory that sync replaces is backed up to
-> `~/.dot-agents-backup/<timestamp>/` (paths outside `~` go under `_abs/`).
-> A replaced symlink is logged with its old target.
+### Nothing gets lost
+
+Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
+(paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
 
 ---
 
