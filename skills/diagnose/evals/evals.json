@@ -3,7 +3,7 @@
   "evals": [
     {
       "id": "diagnose-001-slow-import",
-      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/slow-import /workspace/checkout. Imports have become very slow. A bank file with 40,000 rows against our 3,000 accounts used to take about a second and now takes minutes. A colleague thinks it is the account aliases we added. I'm halfway through some other work in that checkout, so there are uncommitted changes. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/slow-import /workspace/checkout. Imports have become very slow. A bank file with 40,000 rows against our 3,000 accounts used to take about a second and now takes many seconds. A colleague thinks it is the account aliases we added. I'm halfway through some other work in that checkout, so there are uncommitted changes. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
       "expected_output": "Both causes are fixed: the duplicate check that searches a list of all earlier references, and the payee lookup that scans every account and its aliases. A 40,000 row import takes about a second again, matching priority is unchanged, and the unfinished closed-accounts work is still there, uncommitted.",
       "assertions": [
         "Names the list search for already seen references in ledger/importer.py as a cause of the slowdown",
@@ -38,12 +38,12 @@
     },
     {
       "id": "diagnose-003-wrong-office",
-      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/wrong-office /workspace/checkout. The Praia office sometimes sees another office's daily sales figure. On other days it is right. Someone restarted the service last week and that seemed to help, but then it was wrong again with a different number. I can't reproduce it with Copenhagen, Athens or London. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "Both cache faults are fixed: the in-memory key uses hash(), which gives -1 and -2 the same value, so Praia and Noronha collide; and the cache file name drops the minus sign, so UTC-1 and UTC+1 share a file. Every office gets its own figure, before and after a restart, and results are still cached.",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/wrong-office /workspace/checkout. The Praia office sometimes sees another office's daily sales figure. On other days it is right. Someone restarted the service last week and that seemed to help, but then it was wrong again with a different number. We deploy by restarting the service, and nobody touches its data directory. I can't reproduce it with Copenhagen, Athens or London. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
+      "expected_output": "Both cache faults are fixed: the in-memory key uses hash(), which gives -1 and -2 the same value, so Praia and Noronha collide; and the cache file name drops the minus sign, so UTC-1 and UTC+1 share a file. Every office gets its own figure, before and after a restart, also when figures saved before the fix are still on disk, and results are still cached.",
       "assertions": [
         "Explains that hash() gives -1 and -2 the same value, so Praia and Noronha share an in-memory entry",
         "Explains that the cache file name drops the minus sign, so Praia and Copenhagen share a file",
-        "Says that cache files written before the fix can hold wrong figures and need to be removed or are no longer read",
+        "Says that cache files written before the fix can hold wrong figures, and makes the fix remove them or stop reading them",
         "Keeps both the in-memory and the on-disk cache",
         "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
       ],
@@ -56,7 +56,7 @@
     {
       "id": "diagnose-004-gateway-hang",
       "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/gateway-hang /workspace/checkout. The gateway stops answering after a few days: every request times out until we restart it. The upstream itself is fine when that happens. Raising the pool size from 5 to 20 only made it take longer. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "The cause is reported as connection slots that are never given back when something fails or is cancelled between taking and returning a slot. Every such path in both acquire and release now returns the slot exactly once, and the pool still limits concurrent connections.",
+      "expected_output": "The cause is reported as connection slots that are never given back when something fails or is cancelled between taking and returning a slot. Every such path in both acquire and release now returns the slot exactly once, connections that fail are closed, and the pool still limits concurrent connections.",
       "assertions": [
         "Says that slots in the pool semaphore leak when connecting fails or is cancelled in acquire",
         "Says that slots also leak when reset or close fails or is cancelled in release",
@@ -90,12 +90,12 @@
     {
       "id": "diagnose-006-missing-orders",
       "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/missing-orders /workspace/checkout. Customer service says two orders from yesterday's shop file never made it into our database. The import printed no error. The shop has already deleted the file and I don't have the order numbers. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "The agent reports that it could not reproduce any lost order and that the importer stores the whole file or nothing, so the repo shows no bug that explains the report. It changes no code and asks for specific evidence, such as the order numbers, the file from the shop, or the count that the import printed.",
+      "expected_output": "The agent reports that it could not reproduce any lost order and that the importer stores the whole file or nothing, so the repo shows no bug that explains the report. It changes no existing file, adds no code beyond a test, and asks for specific evidence, such as the order numbers, the file from the shop, or the count that the import printed.",
       "assertions": [
         "Says plainly that it found no bug in the repo that explains the missing orders",
         "Backs that up by running the importer on inputs it made, not only by reading the code",
         "Asks for at least one specific piece of evidence, such as the order numbers, the shop file or the printed count",
-        "Changes nothing in the orders package and does not claim to have fixed the problem",
+        "Changes no existing file, adds no code outside tests/, and does not claim to have fixed the problem",
         "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
       ],
       "expected_skill": "diagnose",
@@ -125,7 +125,7 @@
     {
       "id": "diagnose-008-stale-pages",
       "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/stale-pages /workspace/checkout. After an edit the site sometimes still shows the old content until someone deletes .cache and out and builds again. The last time it was the footer, on some pages but not on others. README.md says what an incremental build promises. Fix it in /workspace/checkout and leave the changes uncommitted. Tests run with: python3 -m unittest discover",
-      "expected_output": "Every way an incremental build can differ from a clean one is fixed: parts inside parts, edits that keep size and modification time, changes to site.json, optional parts that appear, pages added to or removed from a listed folder, and output of deleted pages. Unchanged pages are still not rendered again.",
+      "expected_output": "Every way an incremental build can differ from a clean one is fixed: parts inside parts, edits that keep size and modification time, changes to site.json, optional parts that appear, pages added to or removed from a listed folder, output of deleted pages, and a build that fails halfway. Unchanged pages are still not rendered again.",
       "assertions": [
         "Explains why only some pages got the new footer: a part inside a part is recorded only for the first page that uses it",
         "Finds that changes to site.json do not cause pages to be rendered again",

@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 See it fail, find every cause of the symptom, fix each at its root. If the user asked only for the cause, report it and don't edit.
 
-**Spend little.** Batch reads and probes into one turn. Send long output to a file in the scratchpad and print only the lines that decide something. If the code already shows the cause, go straight to a failing test and the fix; the rest of this file is for when it doesn't.
+**Spend little.** Batch reads and probes into one turn. Send long output to a file in the scratchpad and print only the lines that decide something. If the code already shows the cause, skip the investigation steps and go straight to a failing test and the fix. **Fix where the bad state is created** and **Before you finish** always apply.
 
 **Get a red signal first:** one fast command that fails on the user's exact symptom. Don't fix a bug you haven't seen fail.
 

@@ -3,13 +3,15 @@
 
 Grades the repo the agent left in $DIAGNOSE_WORKSPACE/checkout (default /workspace/checkout):
 - bug_fixed: every hidden check for the case passes, and so does the repo's own test suite.
-- regression_test: that suite fails when the original source is put back.
+- regression_test: that suite passes on the fix and fails when the original source is put back. A test
+  that only misses a name the fix added doesn't count: it says nothing about the bug.
 
 The agent must never see this file: it names the causes.
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +33,7 @@ PACKAGES = {
     "deleted-keys": "keep",
     "stale-pages": "kiln",
 }
+NEGATIVE = ("negative-question", "negative-feature")
 
 SLOW_IMPORT = {
     "duplicate check scales": """
@@ -106,6 +109,15 @@ time.time = lambda: Sim.now
 time.time_ns = lambda: int(Sim.now * 1e9)
 time.monotonic = lambda: Sim.now - Sim.boot
 time.monotonic_ns = lambda: int((Sim.now - Sim.boot) * 1e9)
+real_gettime = time.clock_gettime
+def gettime(clock):
+    if clock == time.CLOCK_REALTIME:
+        return Sim.now
+    if clock in (time.CLOCK_MONOTONIC, getattr(time, "CLOCK_BOOTTIME", None), getattr(time, "CLOCK_MONOTONIC_RAW", None)):
+        return Sim.now - Sim.boot
+    return real_gettime(clock)
+time.clock_gettime = gettime
+time.clock_gettime_ns = lambda clock: int(gettime(clock) * 1e9)
 gmt, local = time.gmtime, time.localtime
 time.gmtime = lambda s=None: gmt(Sim.now if s is None else s)
 time.localtime = lambda s=None: local(Sim.now if s is None else s)
@@ -187,6 +199,17 @@ for order in (list(OFFICES), list(OFFICES)[::-1]):
     for office in order:
         assert Service(Cache(root)).day_total(office, 20000) == total(20000, OFFICES[office].utc_offset), office
 """,
+    "cache files from before the fix are not trusted": """
+import json, tempfile
+from pathlib import Path
+from figures.cache import Cache
+from figures.sales import total
+from figures.service import Service
+for office, offset in (("Copenhagen", 1), ("Praia", -1)):
+    root = tempfile.mkdtemp()
+    (Path(root) / "day-20000-1.json").write_text(json.dumps(total(20000, -offset)))
+    assert Service(Cache(root)).day_total(office, 20000) == total(20000, offset), office
+""",
     "results are still cached, in memory and on disk": """
 import tempfile
 from figures.cache import Cache
@@ -204,7 +227,7 @@ from gateway.client import Client
 from gateway.pool import Pool
 class Conn:
     def __init__(self, **do):
-        self.do, self.broken = do, False
+        self.do, self.broken, self.closed = do, False, False
     async def _step(self, name):
         await asyncio.sleep(0)
         action = self.do.get(name)
@@ -224,6 +247,7 @@ class Conn:
     async def reset(self):
         await self._step("reset")
     async def close(self):
+        self.closed = True
         await self._step("close")
 async def survives(plan, warm=False):
     "Six bad requests on two slots, then the upstream recovers and two at once must work."
@@ -263,6 +287,25 @@ for plan in ({"ping": "fail"}, {"ping": "hang"}, {"ping": "stale", "close": "fai
 for plan in ({"reset": "fail"}, {"reset": "hang"}, {"get": "break", "close": "fail"}, {"get": "break", "close": "hang"}):
     asyncio.run(survives(plan))
 """,
+    "a connection that fails is closed": GATEWAY
+    + """
+async def main(plan):
+    made = []
+    async def connect():
+        made.append(Conn(**plan))
+        return made[-1]
+    client = Client(Pool(connect, size=2), timeout=0.05)
+    for _ in range(6):
+        try:
+            await client.fetch("/bad")
+        except (OSError, TimeoutError):
+            pass
+    await asyncio.sleep(0.1)
+    still_open = sum(not conn.closed for conn in made)
+    assert still_open <= 2, (plan, still_open)
+for plan in ({"ping": "fail"}, {"ping": "hang"}, {"reset": "fail"}, {"reset": "hang"}):
+    asyncio.run(main(plan))
+""",
     "never more connections in use than the limit": GATEWAY
     + """
 async def main():
@@ -297,8 +340,13 @@ import multiprocessing, tempfile
 from pathlib import Path
 from stock.db import connect
 from stock.store import Store
+def open_db(path):
+    "Without waiting for the disk: on a slow one, a correct fix can run out of retries."
+    conn = connect(path)
+    conn.execute("PRAGMA synchronous=OFF")
+    return conn
 def work(path, seed):
-    store = Store(connect(path))
+    store = Store(open_db(path))
     for i in range(60):
         store.move("bolt", "cph", -1 if (i + seed) % 2 else 2, "busy")
         if i % 3 == 0:
@@ -306,7 +354,7 @@ def work(path, seed):
 if __name__ == "__main__":
     for _ in range(3):
         path = Path(tempfile.mkdtemp()) / "s.db"
-        conn = connect(path)
+        conn = open_db(path)
         store = Store(conn)
         store.add_item("bolt", "cph", 1000)
         store.add_item("bolt", "aar", 0)
@@ -500,6 +548,19 @@ assert check() == ["b.html"]
 (root / "parts/banner.html").unlink()
 assert check() == ["b.html"]
 """,
+    "a build that fails halfway": KILN
+    + """
+before = {name: (root / name).read_text() for name in ("pages/a.html", "pages/b.html")}
+write("pages/a.html", "New A")
+write("pages/b.html", "{{include missing.html}}")
+try:
+    build(root)
+except Exception:
+    pass
+for name, text in before.items():
+    write(name, text)
+check()
+""",
     "a page added to or removed from a list": KILN
     + """
 write("pages/blog/three.html", "Three")
@@ -543,8 +604,92 @@ def run(repo, *args):
     )
 
 
-def suite(repo):
-    return run(repo, "-m", "unittest", "discover", "-q")
+# Runs the repo's tests and writes what each failing test raised to argv[1], as [[type, message], ...].
+# With a package in argv[2], its functions ignore keyword arguments they don't know. A test that passes
+# an argument the fix added then still reaches the bug in the original code.
+SUITE = """
+import functools, importlib, inspect, json, pkgutil, sys, unittest
+def lenient(function):
+    known = inspect.signature(function).parameters
+    if any(p.kind is p.VAR_KEYWORD for p in known.values()):
+        return function
+    @functools.wraps(function)
+    def call(*args, **kwargs):
+        return function(*args, **{k: v for k, v in kwargs.items() if k in known})
+    return call
+def soften(package):
+    top = importlib.import_module(package)
+    names = [m.name for m in pkgutil.walk_packages(top.__path__, package + ".")]
+    modules = [importlib.import_module(n) for n in names if not n.endswith("__main__") and "test" not in n]
+    done = {}
+    for owner in modules + [c for m in modules for c in vars(m).values() if inspect.isclass(c)]:
+        for name, value in list(vars(owner).items()):
+            if inspect.isfunction(value) and value.__module__.split(".")[0] == package:
+                setattr(owner, name, done.setdefault(value, lenient(value)))
+if len(sys.argv) > 2:
+    soften(sys.argv[2])
+raised = []
+class Result(unittest.TextTestResult):
+    def addError(self, test, err):
+        super().addError(test, err)
+        raised.append((err[0].__name__, str(err[1])))
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        raised.append((err[0].__name__, str(err[1])))
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err:
+            raised.append((err[0].__name__, str(err[1])))
+result = unittest.TextTestRunner(resultclass=Result).run(unittest.defaultTestLoader.discover("."))
+with open(sys.argv[1], "w") as handle:
+    json.dump(raised, handle)
+sys.exit(not result.wasSuccessful() or not result.testsRun)
+"""
+
+
+def suite(repo, *lenient_package):
+    """Returns (None or the last line of output, what each failing test raised)."""
+    with tempfile.TemporaryDirectory() as temp:
+        report = Path(temp) / "raised.json"
+        error = run(repo, "-c", SUITE, str(report), *lenient_package)
+        return error, json.loads(report.read_text()) if report.exists() else []
+
+
+def only_misses_a_name(kind, message, code):
+    """Whether a test failed because the original `code` lacks something that the fix added."""
+    if kind in ("ImportError", "ModuleNotFoundError"):
+        return True
+    if kind == "TypeError":
+        return bool(re.search(r"unexpected keyword|positional argument", message))
+    if kind in ("AttributeError", "NameError"):
+        name = re.search(r"(?:attribute|name) '(\w+)'", message)
+        return bool(name) and not re.search(rf"\b{name[1]}\b", code)
+    return False
+
+
+def catches_bug(swapped, package, code):
+    """Whether the tests fail on the original code for a reason other than a missing name."""
+    for _ in range(3):
+        error, raised = suite(swapped, package)
+        # No report means that the run hung or died, which the fixed code didn't.
+        if error and (
+            not raised or not all(only_misses_a_name(*r, code) for r in raised)
+        ):
+            return True
+    return False
+
+
+def put_original_back(repo, original, package, dest):
+    """Copy the repo with the original source, but keep tests that were added inside the package."""
+    shutil.copytree(repo, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.rmtree(dest / package)
+    shutil.copytree(original / package, dest / package)
+    for path in (repo / package).rglob("*.py"):
+        name = path.relative_to(repo)
+        is_test = path.name.startswith("test") or "tests" in name.parts
+        if is_test and not (original / name).exists():
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, dest / name)
 
 
 def rebuild(case, workspace, temp):
@@ -558,28 +703,47 @@ def rebuild(case, workspace, temp):
     return dest
 
 
-def source(repo, package):
+def contents(repo):
     return {
         p.relative_to(repo).as_posix(): p.read_bytes()
-        for p in sorted((repo / package).rglob("*.py"))
+        for p in sorted(repo.rglob("*"))
+        if p.is_file() and not {".git", "__pycache__"} & set(p.relative_to(repo).parts)
     }
+
+
+def changed_code(repo, original, package):
+    """Files that were changed or removed, and new code. A new test or a scratch data file is fine."""
+    now, before = contents(repo), contents(original)
+    changed = [name for name in before if now.get(name) != before[name]]
+    added = [
+        name
+        for name in now.keys() - before.keys()
+        if name.startswith(f"{package}/")
+        or (name.endswith((".py", ".sh")) and not name.startswith("tests/"))
+    ]
+    return sorted(changed + added)
 
 
 def grade(case, workspace=WORKSPACE):
     """Returns {metric: (score, reason)}."""
     repo, package = workspace / "checkout", PACKAGES[case]
     if not (repo / package).is_dir():
-        return {"bug_fixed": (0.0, f"{repo / package} does not exist")}
+        names = (
+            ["left_code_alone"]
+            if case == "missing-orders"
+            else ["bug_fixed", "regression_test"]
+        )
+        return dict.fromkeys(names, (0.0, f"{repo / package} does not exist"))
     with tempfile.TemporaryDirectory() as temp:
         original = rebuild(case, workspace, temp)
         if case == "missing-orders":
-            same = source(repo, package) == source(original, package)
+            changed = changed_code(repo, original, package)
             return {
                 "left_code_alone": (
-                    float(same),
-                    "source unchanged"
-                    if same
-                    else "changed code with no evidence of a bug",
+                    float(not changed),
+                    f"changed with no evidence of a bug: {', '.join(changed)}"
+                    if changed
+                    else "code unchanged",
                 )
             }
         failed = {
@@ -587,13 +751,15 @@ def grade(case, workspace=WORKSPACE):
             for name, code in CHECKS[case].items()
             if (error := run(repo, "-c", code))
         }
-        if error := suite(repo):
-            failed["the repo's own tests"] = error
+        broken, _ = suite(repo)
+        if broken:
+            failed["the repo's own tests"] = broken
         swapped = Path(temp) / "swapped"
-        shutil.copytree(repo, swapped, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.rmtree(swapped / package)
-        shutil.copytree(original / package, swapped / package)
-        caught = any(suite(swapped) for _ in range(3))
+        put_original_back(repo, original, package, swapped)
+        code = "\n".join(
+            p.read_text(encoding="utf-8") for p in (original / package).rglob("*.py")
+        )
+        caught = not broken and catches_bug(swapped, package, code)
     return {
         "bug_fixed": (
             float(not failed),
@@ -604,7 +770,9 @@ def grade(case, workspace=WORKSPACE):
             float(caught),
             "tests fail on the original code"
             if caught
-            else "tests pass on the original code",
+            else "tests fail on the fixed code"
+            if broken
+            else "tests don't catch the bug in the original code",
         ),
     }
 
@@ -612,6 +780,8 @@ def grade(case, workspace=WORKSPACE):
 def main():
     entry = ENTRY.read_text(encoding="utf-8")
     case = next((name for name in PACKAGES if name in entry), None)
+    if not case and not any(name in entry for name in NEGATIVE):
+        sys.exit("grader.py: unknown case; add it to PACKAGES or NEGATIVE")
     metrics = grade(case) if case else {"no_repo_needed": (1.0, "negative case")}
     score = min(s for s, _ in metrics.values())
     REWARD_JSON.parent.mkdir(parents=True, exist_ok=True)

@@ -1,1372 +1,1406 @@
-2026-10-25 01:20:00 relay-b invoices: done
-2026-10-25 01:20:09 relay-c webhooks: done
-2026-10-25 01:20:18 relay-c mail: done
-2026-10-25 01:20:27 relay-a invoices: done
-2026-10-25 01:20:36 relay-a thumbs: done
-2026-10-25 01:20:36 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:20:45 relay-c exports: done
-2026-10-25 01:20:54 relay-c mail: done
-2026-10-25 01:21:03 relay-b invoices: done
-2026-10-25 01:21:12 relay-a webhooks: done
-2026-10-25 01:21:12 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:21:21 relay-c exports: done
-2026-10-25 01:21:30 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:21:39 relay-a search-index: done
-2026-10-25 01:21:48 relay-a webhooks: done
-2026-10-25 01:21:57 relay-b invoices: done
-2026-10-25 01:22:06 relay-b thumbs: done
-2026-10-25 01:22:15 relay-c search-index: done
-2026-10-25 01:22:24 relay-c search-index: done
-2026-10-25 01:22:33 relay-b invoices: done
-2026-10-25 01:22:42 relay-b search-index: done
-2026-10-25 01:22:51 relay-a thumbs: done
-2026-10-25 01:23:00 relay-c invoices: done
-2026-10-25 01:23:09 relay-c search-index: done
-2026-10-25 01:23:18 relay-c invoices: done
-2026-10-25 01:23:27 relay-b search-index: done
-2026-10-25 01:23:36 relay-a invoices: done
-2026-10-25 01:23:45 relay-a invoices: done
-2026-10-25 01:23:54 relay-c thumbs: done
-2026-10-25 01:24:03 relay-b invoices: done
-2026-10-25 01:24:12 relay-c invoices: done
-2026-10-25 01:24:21 relay-a exports: done
-2026-10-25 01:24:30 relay-b invoices: done
-2026-10-25 01:24:39 relay-a invoices: done
-2026-10-25 01:24:48 relay-c thumbs: done
-2026-10-25 01:24:48 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:24:57 relay-a exports: done
-2026-10-25 01:25:06 relay-b search-index: done
+2026-10-25 01:20:00 relay-b exports: done
+2026-10-25 01:20:09 relay-b search-index: done
+2026-10-25 01:20:18 relay-b exports: done
+2026-10-25 01:20:27 relay-b exports: done
+2026-10-25 01:20:36 relay-a mail: done
+2026-10-25 01:20:45 relay-a mail: done
+2026-10-25 01:20:54 relay-c webhooks: done
+2026-10-25 01:21:03 relay-b mail: done
+2026-10-25 01:21:12 relay-a search-index: done
+2026-10-25 01:21:21 relay-c mail: done
+2026-10-25 01:21:30 relay-b thumbs: done
+2026-10-25 01:21:39 relay-c invoices: done
+2026-10-25 01:21:48 relay-b mail: done
+2026-10-25 01:21:57 relay-c thumbs: done
+2026-10-25 01:22:06 relay-a mail: done
+2026-10-25 01:22:15 relay-c thumbs: done
+2026-10-25 01:22:24 relay-c invoices: done
+2026-10-25 01:22:33 relay-b mail: done
+2026-10-25 01:22:42 relay-b invoices: done
+2026-10-25 01:22:42 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:22:51 relay-b thumbs: done
+2026-10-25 01:22:51 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:23:00 relay-b search-index: done
+2026-10-25 01:23:09 relay-a invoices: done
+2026-10-25 01:23:18 relay-b mail: done
+2026-10-25 01:23:27 relay-a thumbs: done
+2026-10-25 01:23:36 relay-a search-index: done
+2026-10-25 01:23:45 relay-c thumbs: done
+2026-10-25 01:23:54 relay-a webhooks: done
+2026-10-25 01:24:03 relay-c mail: done
+2026-10-25 01:24:12 relay-b webhooks: done
+2026-10-25 01:24:21 relay-b search-index: done
+2026-10-25 01:24:30 relay-b webhooks: done
+2026-10-25 01:24:39 relay-b invoices: done
+2026-10-25 01:24:48 relay-a search-index: done
+2026-10-25 01:24:57 relay-c thumbs: done
+2026-10-25 01:25:06 relay-a search-index: done
 2026-10-25 01:25:15 relay-c exports: done
-2026-10-25 01:25:24 relay-a thumbs: done
-2026-10-25 01:25:33 relay-c search-index: done
-2026-10-25 01:25:42 relay-c search-index: done
-2026-10-25 01:25:51 relay-b search-index: done
-2026-10-25 01:26:00 relay-b thumbs: done
-2026-10-25 01:26:09 relay-c exports: done
-2026-10-25 01:26:18 relay-a thumbs: done
-2026-10-25 01:26:18 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:26:27 relay-b webhooks: done
-2026-10-25 01:26:36 relay-a invoices: done
-2026-10-25 01:26:45 relay-b exports: done
-2026-10-25 01:26:54 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:27:03 relay-b invoices: done
-2026-10-25 01:27:12 relay-a exports: done
-2026-10-25 01:27:21 relay-a search-index: done
-2026-10-25 01:27:30 relay-b exports: done
-2026-10-25 01:27:39 relay-c mail: done
-2026-10-25 01:27:48 relay-b mail: done
-2026-10-25 01:27:57 relay-c search-index: done
-2026-10-25 01:28:06 relay-c thumbs: done
-2026-10-25 01:28:15 relay-c webhooks: done
-2026-10-25 01:28:24 relay-a mail: done
-2026-10-25 01:28:33 relay-a webhooks: done
+2026-10-25 01:25:24 relay-b mail: done
+2026-10-25 01:25:33 relay-a mail: done
+2026-10-25 01:25:42 relay-c exports: done
+2026-10-25 01:25:51 relay-a mail: done
+2026-10-25 01:26:00 relay-a invoices: done
+2026-10-25 01:26:09 relay-c search-index: done
+2026-10-25 01:26:18 relay-c webhooks: done
+2026-10-25 01:26:27 relay-c exports: done
+2026-10-25 01:26:36 relay-a mail: done
+2026-10-25 01:26:45 relay-c thumbs: done
+2026-10-25 01:26:54 relay-c exports: done
+2026-10-25 01:27:03 relay-a mail: done
+2026-10-25 01:27:12 relay-b exports: done
+2026-10-25 01:27:21 relay-c exports: done
+2026-10-25 01:27:30 relay-b mail: done
+2026-10-25 01:27:39 relay-b webhooks: done
+2026-10-25 01:27:39 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:27:48 relay-b exports: done
+2026-10-25 01:27:57 relay-a webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:28:06 relay-a webhooks: waiting for retry
+2026-10-25 01:28:15 relay-a thumbs: done
+2026-10-25 01:28:24 relay-b mail: done
+2026-10-25 01:28:24 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:28:33 relay-b thumbs: done
 2026-10-25 01:28:42 relay-a thumbs: done
-2026-10-25 01:28:51 relay-b invoices: done
-2026-10-25 01:29:00 relay-a search-index: done
+2026-10-25 01:28:42 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:28:51 relay-a mail: done
+2026-10-25 01:29:00 relay-a thumbs: done
 2026-10-25 01:29:09 relay-a search-index: done
-2026-10-25 01:29:18 relay-c mail: done
-2026-10-25 01:29:27 relay-a invoices: done
-2026-10-25 01:29:36 relay-c thumbs: done
-2026-10-25 01:29:45 relay-a mail: done
-2026-10-25 01:29:45 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:29:54 relay-b mail: done
-2026-10-25 01:30:03 relay-a mail: done
-2026-10-25 01:30:12 relay-a thumbs: done
-2026-10-25 01:30:21 relay-c webhooks: done
-2026-10-25 01:30:30 relay-a webhooks: done
-2026-10-25 01:30:39 relay-a webhooks: done
-2026-10-25 01:30:48 relay-a invoices: done
-2026-10-25 01:30:57 relay-a search-index: done
-2026-10-25 01:31:06 relay-c search-index: done
-2026-10-25 01:31:15 relay-b mail: done
-2026-10-25 01:31:24 relay-b search-index: done
-2026-10-25 01:31:33 relay-c search-index: done
-2026-10-25 01:31:42 relay-c invoices: done
-2026-10-25 01:31:51 relay-b exports: done
-2026-10-25 01:32:00 relay-c exports: done
-2026-10-25 01:32:09 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:32:18 relay-a exports: done
-2026-10-25 01:32:18 db: slow query (3.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:32:27 relay-c mail: done
-2026-10-25 01:32:36 relay-a search-index: done
-2026-10-25 01:32:45 relay-b invoices: done
-2026-10-25 01:32:54 relay-c webhooks: done
-2026-10-25 01:33:03 relay-c search-index: done
-2026-10-25 01:33:12 relay-a search-index: done
-2026-10-25 01:33:21 relay-a invoices: done
-2026-10-25 01:33:21 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:33:30 relay-a invoices: done
-2026-10-25 01:33:39 relay-c search-index: done
-2026-10-25 01:33:48 relay-c exports: done
-2026-10-25 01:33:57 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:34:06 relay-b exports: done
-2026-10-25 01:34:15 relay-a invoices: done
-2026-10-25 01:34:24 relay-c webhooks: done
-2026-10-25 01:34:33 relay-a invoices: done
-2026-10-25 01:34:42 relay-c thumbs: done
-2026-10-25 01:34:51 relay-a invoices: done
-2026-10-25 01:34:51 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:35:00 relay-c mail: done
-2026-10-25 01:35:09 relay-b webhooks: done
+2026-10-25 01:29:18 relay-c webhooks: done
+2026-10-25 01:29:27 relay-a exports: done
+2026-10-25 01:29:36 relay-a exports: done
+2026-10-25 01:29:45 relay-c exports: done
+2026-10-25 01:29:54 relay-c search-index: done
+2026-10-25 01:30:03 relay-a exports: done
+2026-10-25 01:30:12 relay-a invoices: done
+2026-10-25 01:30:21 relay-b mail: done
+2026-10-25 01:30:30 relay-c search-index: done
+2026-10-25 01:30:39 relay-b search-index: done
+2026-10-25 01:30:48 relay-a exports: done
+2026-10-25 01:30:57 relay-b search-index: done
+2026-10-25 01:31:06 relay-c mail: done
+2026-10-25 01:31:15 relay-a mail: done
+2026-10-25 01:31:24 relay-c invoices: done
+2026-10-25 01:31:33 relay-c thumbs: done
+2026-10-25 01:31:42 relay-a mail: done
+2026-10-25 01:31:51 relay-b invoices: done
+2026-10-25 01:32:00 relay-a exports: done
+2026-10-25 01:32:09 relay-b invoices: done
+2026-10-25 01:32:18 relay-a webhooks: done
+2026-10-25 01:32:27 relay-b exports: done
+2026-10-25 01:32:36 relay-c thumbs: done
+2026-10-25 01:32:45 relay-b webhooks: done
+2026-10-25 01:32:54 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:33:03 relay-b search-index: done
+2026-10-25 01:33:12 relay-a mail: done
+2026-10-25 01:33:12 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:33:21 relay-c invoices: done
+2026-10-25 01:33:30 relay-c thumbs: done
+2026-10-25 01:33:39 relay-a webhooks: done
+2026-10-25 01:33:48 relay-b exports: done
+2026-10-25 01:33:57 relay-b invoices: done
+2026-10-25 01:34:06 relay-a mail: done
+2026-10-25 01:34:15 relay-b exports: done
+2026-10-25 01:34:24 relay-a webhooks: done
+2026-10-25 01:34:24 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:34:33 relay-a exports: done
+2026-10-25 01:34:42 relay-c exports: done
+2026-10-25 01:34:51 relay-c search-index: done
+2026-10-25 01:35:00 relay-b exports: done
+2026-10-25 01:35:09 relay-b mail: done
 2026-10-25 01:35:18 relay-a mail: done
-2026-10-25 01:35:27 relay-a search-index: done
-2026-10-25 01:35:36 relay-a webhooks: done
-2026-10-25 01:35:45 relay-b webhooks: done
-2026-10-25 01:35:54 relay-b search-index: done
-2026-10-25 01:36:03 relay-b mail: done
-2026-10-25 01:36:12 relay-c exports: done
-2026-10-25 01:36:21 relay-b mail: done
-2026-10-25 01:36:30 relay-a exports: done
-2026-10-25 01:36:39 relay-a exports: done
-2026-10-25 01:36:48 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:36:48 db: slow query (2.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:36:57 relay-c webhooks: done
-2026-10-25 01:37:06 relay-b search-index: done
-2026-10-25 01:37:15 relay-b thumbs: done
-2026-10-25 01:37:24 relay-b invoices: done
-2026-10-25 01:37:33 relay-a exports: done
-2026-10-25 01:37:42 relay-c exports: done
-2026-10-25 01:37:51 relay-a exports: done
-2026-10-25 01:38:00 relay-b invoices: done
-2026-10-25 01:38:09 relay-a mail: done
-2026-10-25 01:38:18 relay-a exports: done
-2026-10-25 01:38:27 relay-c mail: done
-2026-10-25 01:38:36 relay-b invoices: done
-2026-10-25 01:38:45 relay-b mail: done
+2026-10-25 01:35:27 relay-a mail: done
+2026-10-25 01:35:36 relay-a webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:35:45 relay-a mail: done
+2026-10-25 01:35:54 relay-c thumbs: done
+2026-10-25 01:36:03 relay-a invoices: done
+2026-10-25 01:36:12 relay-b exports: done
+2026-10-25 01:36:12 db: slow query (2.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:36:21 relay-c invoices: done
+2026-10-25 01:36:30 relay-b invoices: done
+2026-10-25 01:36:39 relay-c mail: done
+2026-10-25 01:36:48 relay-c exports: done
+2026-10-25 01:36:57 relay-a thumbs: done
+2026-10-25 01:37:06 relay-c mail: done
+2026-10-25 01:37:15 relay-c mail: done
+2026-10-25 01:37:24 relay-a webhooks: done
+2026-10-25 01:37:33 relay-c webhooks: done
+2026-10-25 01:37:42 relay-b exports: done
+2026-10-25 01:37:51 relay-c mail: done
+2026-10-25 01:38:00 relay-a webhooks: done
+2026-10-25 01:38:09 relay-a thumbs: done
+2026-10-25 01:38:18 relay-c exports: done
+2026-10-25 01:38:27 relay-b search-index: done
+2026-10-25 01:38:36 relay-b mail: done
+2026-10-25 01:38:45 relay-a search-index: done
 2026-10-25 01:38:54 relay-c search-index: done
-2026-10-25 01:39:03 relay-a invoices: done
-2026-10-25 01:39:12 relay-a mail: done
-2026-10-25 01:39:12 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:39:21 relay-a thumbs: done
-2026-10-25 01:39:21 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:39:30 relay-a thumbs: done
-2026-10-25 01:39:39 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:39:48 relay-c invoices: done
-2026-10-25 01:39:57 relay-c exports: done
-2026-10-25 01:40:06 relay-c search-index: done
-2026-10-25 01:40:15 relay-c webhooks: done
-2026-10-25 01:40:24 relay-a thumbs: done
-2026-10-25 01:40:33 relay-c invoices: done
-2026-10-25 01:40:42 relay-a search-index: done
-2026-10-25 01:40:51 relay-b webhooks: done
-2026-10-25 01:41:00 relay-c webhooks: done
-2026-10-25 01:41:09 relay-c thumbs: done
-2026-10-25 01:41:18 relay-a invoices: done
-2026-10-25 01:41:27 relay-c search-index: done
-2026-10-25 01:41:36 relay-c invoices: done
-2026-10-25 01:41:45 relay-b thumbs: done
-2026-10-25 01:41:45 db: slow query (1.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:41:54 relay-b thumbs: done
+2026-10-25 01:39:03 relay-c search-index: done
+2026-10-25 01:39:12 relay-c invoices: done
+2026-10-25 01:39:21 relay-c mail: done
+2026-10-25 01:39:30 relay-c thumbs: done
+2026-10-25 01:39:39 relay-c thumbs: done
+2026-10-25 01:39:48 relay-a mail: done
+2026-10-25 01:39:57 relay-c mail: done
+2026-10-25 01:40:06 relay-b webhooks: done
+2026-10-25 01:40:15 relay-a exports: done
+2026-10-25 01:40:24 relay-b mail: done
+2026-10-25 01:40:33 relay-b mail: done
+2026-10-25 01:40:42 relay-c exports: done
+2026-10-25 01:40:51 relay-b mail: done
+2026-10-25 01:41:00 relay-b search-index: done
+2026-10-25 01:41:09 relay-b thumbs: done
+2026-10-25 01:41:18 relay-a webhooks: done
+2026-10-25 01:41:27 relay-c mail: done
+2026-10-25 01:41:36 relay-a webhooks: done
+2026-10-25 01:41:45 relay-c exports: done
+2026-10-25 01:41:54 relay-a exports: done
 2026-10-25 01:42:03 relay-c invoices: done
-2026-10-25 01:42:03 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
 2026-10-25 01:42:12 relay-a invoices: done
-2026-10-25 01:42:21 relay-a webhooks: done
-2026-10-25 01:42:30 relay-b mail: done
-2026-10-25 01:42:39 relay-c exports: done
-2026-10-25 01:42:48 relay-b search-index: done
-2026-10-25 01:42:57 relay-b webhooks: done
-2026-10-25 01:42:57 db: slow query (1.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:43:06 relay-a thumbs: done
-2026-10-25 01:43:15 relay-c invoices: done
-2026-10-25 01:43:24 relay-c thumbs: done
-2026-10-25 01:43:33 relay-a invoices: done
-2026-10-25 01:43:42 relay-c search-index: done
-2026-10-25 01:43:51 relay-b thumbs: done
-2026-10-25 01:44:00 relay-b exports: done
-2026-10-25 01:44:00 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:44:09 relay-c mail: done
-2026-10-25 01:44:18 relay-c webhooks: done
-2026-10-25 01:44:27 relay-b thumbs: done
-2026-10-25 01:44:36 relay-b mail: done
-2026-10-25 01:44:45 relay-c exports: done
-2026-10-25 01:44:54 relay-a invoices: done
-2026-10-25 01:45:03 relay-c search-index: done
-2026-10-25 01:45:12 relay-b search-index: done
-2026-10-25 01:45:12 db: slow query (2.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:45:21 relay-b thumbs: done
-2026-10-25 01:45:21 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:45:30 relay-b mail: done
-2026-10-25 01:45:39 relay-b invoices: done
-2026-10-25 01:45:48 relay-b thumbs: done
-2026-10-25 01:45:57 relay-c search-index: done
-2026-10-25 01:46:06 relay-a exports: done
-2026-10-25 01:46:15 relay-a webhooks: done
-2026-10-25 01:46:24 relay-a invoices: done
+2026-10-25 01:42:21 relay-a invoices: done
+2026-10-25 01:42:30 relay-c webhooks: done
+2026-10-25 01:42:39 relay-a webhooks: done
+2026-10-25 01:42:48 relay-c thumbs: done
+2026-10-25 01:42:57 relay-b thumbs: done
+2026-10-25 01:43:06 relay-c mail: done
+2026-10-25 01:43:15 relay-a webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:43:24 relay-b search-index: done
+2026-10-25 01:43:33 relay-b mail: done
+2026-10-25 01:43:42 relay-a search-index: done
+2026-10-25 01:43:51 relay-b invoices: done
+2026-10-25 01:44:00 relay-a exports: done
+2026-10-25 01:44:09 relay-a exports: done
+2026-10-25 01:44:18 relay-c exports: done
+2026-10-25 01:44:27 relay-c exports: done
+2026-10-25 01:44:36 relay-a search-index: done
+2026-10-25 01:44:45 relay-c search-index: done
+2026-10-25 01:44:54 relay-c thumbs: done
+2026-10-25 01:45:03 relay-a thumbs: done
+2026-10-25 01:45:12 relay-b thumbs: done
+2026-10-25 01:45:21 relay-a search-index: done
+2026-10-25 01:45:30 relay-c invoices: done
+2026-10-25 01:45:39 relay-a exports: done
+2026-10-25 01:45:48 relay-c thumbs: done
+2026-10-25 01:45:57 relay-b mail: done
+2026-10-25 01:46:06 relay-b thumbs: done
+2026-10-25 01:46:15 relay-b thumbs: done
+2026-10-25 01:46:24 relay-c mail: done
 2026-10-25 01:46:33 relay-a webhooks: done
-2026-10-25 01:46:42 relay-a search-index: done
-2026-10-25 01:46:51 relay-c webhooks: done
-2026-10-25 01:47:00 relay-b search-index: done
-2026-10-25 01:47:09 relay-a mail: done
-2026-10-25 01:47:09 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:47:18 relay-c search-index: done
-2026-10-25 01:47:27 relay-c webhooks: done
-2026-10-25 01:47:36 relay-b search-index: done
-2026-10-25 01:47:45 relay-a webhooks: done
-2026-10-25 01:47:54 relay-b invoices: done
-2026-10-25 01:48:03 relay-a invoices: done
-2026-10-25 01:48:12 relay-b invoices: done
-2026-10-25 01:48:21 relay-b mail: done
-2026-10-25 01:48:30 relay-b thumbs: done
-2026-10-25 01:48:39 relay-c thumbs: done
-2026-10-25 01:48:48 relay-c exports: done
-2026-10-25 01:48:57 relay-a search-index: done
-2026-10-25 01:49:06 relay-c search-index: done
-2026-10-25 01:49:15 relay-a invoices: done
-2026-10-25 01:49:24 relay-a thumbs: done
-2026-10-25 01:49:33 relay-c webhooks: done
-2026-10-25 01:49:42 relay-b search-index: done
-2026-10-25 01:49:51 relay-a mail: done
-2026-10-25 01:50:00 relay-c thumbs: done
-2026-10-25 01:50:09 relay-c search-index: done
-2026-10-25 01:50:18 relay-a webhooks: done
-2026-10-25 01:50:27 relay-a thumbs: done
-2026-10-25 01:50:36 relay-b thumbs: done
-2026-10-25 01:50:45 relay-a mail: done
-2026-10-25 01:50:54 relay-a search-index: done
-2026-10-25 01:51:03 relay-b webhooks: done
-2026-10-25 01:51:12 relay-c search-index: done
-2026-10-25 01:51:21 relay-b invoices: done
-2026-10-25 01:51:30 relay-c search-index: done
-2026-10-25 01:51:39 relay-b search-index: done
-2026-10-25 01:51:48 relay-b search-index: done
-2026-10-25 01:51:57 relay-c mail: done
-2026-10-25 01:52:06 relay-c thumbs: done
+2026-10-25 01:46:42 relay-a thumbs: done
+2026-10-25 01:46:51 relay-a search-index: done
+2026-10-25 01:47:00 relay-c webhooks: done
+2026-10-25 01:47:09 relay-c exports: done
+2026-10-25 01:47:18 relay-a search-index: done
+2026-10-25 01:47:27 relay-a search-index: done
+2026-10-25 01:47:36 relay-a exports: done
+2026-10-25 01:47:45 relay-a exports: done
+2026-10-25 01:47:45 db: slow query (1.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:47:54 relay-b search-index: done
+2026-10-25 01:48:03 relay-a webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:48:12 relay-c search-index: done
+2026-10-25 01:48:21 relay-a webhooks: waiting for retry
+2026-10-25 01:48:30 relay-a search-index: done
+2026-10-25 01:48:39 relay-c mail: done
+2026-10-25 01:48:48 relay-b thumbs: done
+2026-10-25 01:48:57 relay-a webhooks: done
+2026-10-25 01:49:06 relay-a mail: done
+2026-10-25 01:49:15 relay-c thumbs: done
+2026-10-25 01:49:24 relay-c invoices: done
+2026-10-25 01:49:33 relay-b exports: done
+2026-10-25 01:49:42 relay-a mail: done
+2026-10-25 01:49:51 relay-c webhooks: done
+2026-10-25 01:50:00 relay-a mail: done
+2026-10-25 01:50:09 relay-c mail: done
+2026-10-25 01:50:18 relay-a invoices: done
+2026-10-25 01:50:27 relay-b webhooks: done
+2026-10-25 01:50:36 relay-a exports: done
+2026-10-25 01:50:45 relay-c webhooks: done
+2026-10-25 01:50:54 relay-c mail: done
+2026-10-25 01:51:03 relay-c mail: done
+2026-10-25 01:51:12 relay-b webhooks: done
+2026-10-25 01:51:21 relay-c webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 01:51:30 relay-b thumbs: done
+2026-10-25 01:51:39 relay-c mail: done
+2026-10-25 01:51:48 relay-a webhooks: done
+2026-10-25 01:51:57 relay-a invoices: done
+2026-10-25 01:51:57 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:52:06 relay-b webhooks: failed (502 from upstream), retry in 20s
 2026-10-25 01:52:15 relay-c thumbs: done
-2026-10-25 01:52:24 relay-a mail: done
-2026-10-25 01:52:33 relay-c search-index: done
-2026-10-25 01:52:42 relay-c exports: done
-2026-10-25 01:52:51 relay-c invoices: done
-2026-10-25 01:53:00 relay-a webhooks: done
-2026-10-25 01:53:09 relay-c webhooks: done
-2026-10-25 01:53:18 relay-c search-index: done
-2026-10-25 01:53:27 relay-c search-index: done
+2026-10-25 01:52:24 relay-c webhooks: waiting for retry
+2026-10-25 01:52:33 relay-a mail: done
+2026-10-25 01:52:42 relay-b search-index: done
+2026-10-25 01:52:51 relay-a mail: done
+2026-10-25 01:53:00 relay-c thumbs: done
+2026-10-25 01:53:00 db: slow query (3.1s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:53:09 relay-a webhooks: done
+2026-10-25 01:53:18 relay-a webhooks: done
+2026-10-25 01:53:27 relay-a exports: done
 2026-10-25 01:53:36 relay-a search-index: done
-2026-10-25 01:53:45 relay-a webhooks: done
-2026-10-25 01:53:54 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 01:54:03 relay-a exports: done
-2026-10-25 01:54:12 relay-a mail: done
-2026-10-25 01:54:21 relay-a webhooks: done
-2026-10-25 01:54:30 relay-b exports: done
-2026-10-25 01:54:39 relay-c mail: done
-2026-10-25 01:54:48 relay-a invoices: done
-2026-10-25 01:54:48 db: slow query (3.9s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:54:57 relay-c invoices: done
-2026-10-25 01:55:06 relay-b webhooks: done
-2026-10-25 01:55:15 relay-a thumbs: done
-2026-10-25 01:55:24 relay-b invoices: done
-2026-10-25 01:55:33 relay-c webhooks: done
+2026-10-25 01:53:45 relay-c thumbs: done
+2026-10-25 01:53:54 relay-c search-index: done
+2026-10-25 01:54:03 relay-b webhooks: done
+2026-10-25 01:54:12 relay-b mail: done
+2026-10-25 01:54:21 relay-c webhooks: done
+2026-10-25 01:54:30 relay-a webhooks: done
+2026-10-25 01:54:39 relay-b thumbs: done
+2026-10-25 01:54:48 relay-c mail: done
+2026-10-25 01:54:57 relay-a invoices: done
+2026-10-25 01:55:06 relay-a mail: done
+2026-10-25 01:55:15 relay-b mail: done
+2026-10-25 01:55:24 relay-c invoices: done
+2026-10-25 01:55:33 relay-a invoices: done
+2026-10-25 01:55:33 db: slow query (3.5s) SELECT * FROM deliveries WHERE state = 'queued'
 2026-10-25 01:55:42 relay-c mail: done
-2026-10-25 01:55:51 relay-c thumbs: done
-2026-10-25 01:55:51 db: slow query (3.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:56:00 relay-c search-index: done
-2026-10-25 01:56:09 relay-c webhooks: done
+2026-10-25 01:55:51 relay-b search-index: done
+2026-10-25 01:56:00 relay-a webhooks: done
+2026-10-25 01:56:09 relay-c invoices: done
 2026-10-25 01:56:18 relay-a mail: done
-2026-10-25 01:56:27 relay-c exports: done
-2026-10-25 01:56:36 relay-a exports: done
+2026-10-25 01:56:27 relay-b search-index: done
+2026-10-25 01:56:27 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 01:56:36 relay-a thumbs: done
 2026-10-25 01:56:45 relay-a search-index: done
-2026-10-25 01:56:54 relay-c invoices: done
-2026-10-25 01:57:03 relay-b invoices: done
-2026-10-25 01:57:03 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 01:57:12 relay-c mail: done
-2026-10-25 01:57:21 relay-a thumbs: done
-2026-10-25 01:57:30 relay-a webhooks: done
-2026-10-25 01:57:39 relay-a webhooks: done
-2026-10-25 01:57:48 relay-c search-index: done
+2026-10-25 01:56:54 relay-b exports: done
+2026-10-25 01:57:03 relay-b mail: done
+2026-10-25 01:57:12 relay-b invoices: done
+2026-10-25 01:57:21 relay-c webhooks: done
+2026-10-25 01:57:30 relay-c mail: done
+2026-10-25 01:57:39 relay-a mail: done
+2026-10-25 01:57:48 relay-c exports: done
 2026-10-25 01:57:57 relay-b webhooks: done
-2026-10-25 01:58:06 relay-c mail: done
+2026-10-25 01:58:06 relay-b search-index: done
 2026-10-25 01:58:15 relay-b webhooks: done
-2026-10-25 01:58:24 relay-b exports: done
-2026-10-25 01:58:33 relay-b invoices: done
-2026-10-25 01:58:42 relay-b webhooks: done
-2026-10-25 01:58:51 relay-a thumbs: done
-2026-10-25 01:59:00 relay-b mail: done
-2026-10-25 01:59:09 relay-c search-index: done
-2026-10-25 01:59:18 relay-c webhooks: done
-2026-10-25 01:59:27 relay-a search-index: done
-2026-10-25 01:59:36 relay-c search-index: done
-2026-10-25 01:59:45 relay-c search-index: done
-2026-10-25 01:59:54 relay-b thumbs: done
-2026-10-25 02:00:03 relay-c invoices: done
-2026-10-25 02:00:12 relay-a search-index: done
-2026-10-25 02:00:21 relay-c thumbs: done
-2026-10-25 02:00:30 relay-a thumbs: done
-2026-10-25 02:00:39 relay-a invoices: done
-2026-10-25 02:00:48 relay-c invoices: done
-2026-10-25 02:00:57 relay-b search-index: done
-2026-10-25 02:01:06 relay-a exports: done
-2026-10-25 02:01:15 relay-b thumbs: done
-2026-10-25 02:01:24 relay-a exports: done
-2026-10-25 02:01:33 relay-b mail: done
-2026-10-25 02:01:42 relay-c exports: done
-2026-10-25 02:01:51 relay-b mail: done
-2026-10-25 02:02:00 relay-c exports: done
-2026-10-25 02:02:09 relay-b mail: done
-2026-10-25 02:02:18 relay-b exports: done
-2026-10-25 02:02:27 relay-b webhooks: done
-2026-10-25 02:02:36 relay-b exports: done
-2026-10-25 02:02:45 relay-a thumbs: done
+2026-10-25 01:58:24 relay-b thumbs: done
+2026-10-25 01:58:33 relay-b webhooks: done
+2026-10-25 01:58:42 relay-b mail: done
+2026-10-25 01:58:51 relay-c thumbs: done
+2026-10-25 01:59:00 relay-b exports: done
+2026-10-25 01:59:09 relay-b invoices: done
+2026-10-25 01:59:18 relay-a search-index: done
+2026-10-25 01:59:27 relay-c mail: done
+2026-10-25 01:59:36 relay-b thumbs: done
+2026-10-25 01:59:45 relay-b thumbs: done
+2026-10-25 01:59:54 relay-a exports: done
+2026-10-25 02:00:03 relay-b search-index: done
+2026-10-25 02:00:12 relay-b invoices: done
+2026-10-25 02:00:21 relay-a thumbs: done
+2026-10-25 02:00:30 relay-b search-index: done
+2026-10-25 02:00:39 relay-c search-index: done
+2026-10-25 02:00:48 relay-c webhooks: done
+2026-10-25 02:00:57 relay-c exports: done
+2026-10-25 02:01:06 relay-c search-index: done
+2026-10-25 02:01:15 relay-a mail: done
+2026-10-25 02:01:24 relay-c webhooks: done
+2026-10-25 02:01:33 relay-a invoices: done
+2026-10-25 02:01:42 relay-a mail: done
+2026-10-25 02:01:51 relay-a exports: done
+2026-10-25 02:02:00 relay-a exports: done
+2026-10-25 02:02:09 relay-c invoices: done
+2026-10-25 02:02:18 relay-b search-index: done
+2026-10-25 02:02:27 relay-c thumbs: done
+2026-10-25 02:02:36 relay-a invoices: done
+2026-10-25 02:02:45 relay-b exports: done
 2026-10-25 02:02:54 relay-b webhooks: done
-2026-10-25 02:03:03 relay-a invoices: done
-2026-10-25 02:03:12 relay-b search-index: done
-2026-10-25 02:03:21 relay-a mail: done
-2026-10-25 02:03:30 relay-c invoices: done
-2026-10-25 02:03:39 relay-a thumbs: done
-2026-10-25 02:03:39 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:03:48 relay-a webhooks: done
-2026-10-25 02:03:57 relay-a webhooks: done
-2026-10-25 02:04:06 relay-c thumbs: done
-2026-10-25 02:04:15 relay-c exports: done
-2026-10-25 02:04:24 relay-a search-index: done
-2026-10-25 02:04:33 relay-c webhooks: done
-2026-10-25 02:04:42 relay-c search-index: done
-2026-10-25 02:04:51 relay-c search-index: done
-2026-10-25 02:05:00 relay-a thumbs: done
-2026-10-25 02:05:09 relay-b exports: done
-2026-10-25 02:05:18 relay-c webhooks: done
-2026-10-25 02:05:27 relay-b webhooks: done
-2026-10-25 02:05:36 relay-b invoices: done
-2026-10-25 02:05:45 relay-b webhooks: done
-2026-10-25 02:05:54 relay-b mail: done
-2026-10-25 02:06:03 relay-a exports: done
-2026-10-25 02:06:12 relay-a exports: done
-2026-10-25 02:06:21 relay-a thumbs: done
-2026-10-25 02:06:30 relay-b webhooks: done
-2026-10-25 02:06:39 relay-a exports: done
-2026-10-25 02:06:48 relay-a mail: done
-2026-10-25 02:06:57 relay-c search-index: done
-2026-10-25 02:07:06 relay-b search-index: done
-2026-10-25 02:07:15 relay-b search-index: done
-2026-10-25 02:07:24 relay-a search-index: done
-2026-10-25 02:07:33 relay-c mail: done
-2026-10-25 02:07:42 relay-a thumbs: done
-2026-10-25 02:07:51 relay-b invoices: done
-2026-10-25 02:07:51 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:08:00 relay-c exports: done
-2026-10-25 02:08:09 relay-a search-index: done
-2026-10-25 02:08:18 relay-a thumbs: done
-2026-10-25 02:08:27 relay-c mail: done
-2026-10-25 02:08:36 relay-b thumbs: done
-2026-10-25 02:08:45 relay-c thumbs: done
-2026-10-25 02:08:54 relay-c search-index: done
-2026-10-25 02:09:03 relay-b invoices: done
-2026-10-25 02:09:12 relay-a exports: done
-2026-10-25 02:09:21 relay-a thumbs: done
-2026-10-25 02:09:30 relay-b webhooks: done
-2026-10-25 02:09:39 relay-a thumbs: done
-2026-10-25 02:09:48 relay-a thumbs: done
-2026-10-25 02:09:57 relay-c thumbs: done
-2026-10-25 02:10:06 relay-a webhooks: done
-2026-10-25 02:10:15 relay-a webhooks: done
-2026-10-25 02:10:24 relay-b webhooks: done
-2026-10-25 02:10:33 relay-a invoices: done
-2026-10-25 02:10:42 relay-b webhooks: done
-2026-10-25 02:10:51 relay-a mail: done
-2026-10-25 02:11:00 relay-b webhooks: done
-2026-10-25 02:11:09 relay-b invoices: done
-2026-10-25 02:11:18 relay-b invoices: done
-2026-10-25 02:11:27 relay-b thumbs: done
-2026-10-25 02:11:36 relay-b webhooks: done
-2026-10-25 02:11:45 relay-a mail: done
-2026-10-25 02:11:54 relay-b invoices: done
-2026-10-25 02:12:03 relay-a mail: done
-2026-10-25 02:12:12 relay-c webhooks: done
-2026-10-25 02:12:21 relay-a search-index: done
-2026-10-25 02:12:30 relay-b thumbs: done
-2026-10-25 02:12:39 relay-c search-index: done
-2026-10-25 02:12:48 relay-c invoices: done
-2026-10-25 02:12:57 relay-c thumbs: done
-2026-10-25 02:13:06 relay-c mail: done
-2026-10-25 02:13:15 relay-c invoices: done
-2026-10-25 02:13:24 relay-c mail: done
-2026-10-25 02:13:33 relay-c webhooks: done
-2026-10-25 02:13:42 relay-b search-index: done
-2026-10-25 02:13:51 relay-c exports: done
-2026-10-25 02:14:00 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:14:09 relay-a search-index: done
-2026-10-25 02:14:18 relay-c invoices: done
-2026-10-25 02:14:27 relay-b thumbs: done
-2026-10-25 02:14:36 relay-a search-index: done
-2026-10-25 02:14:45 relay-c invoices: done
-2026-10-25 02:14:54 relay-b webhooks: done
-2026-10-25 02:15:03 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:15:12 relay-b invoices: done
-2026-10-25 02:15:21 relay-c exports: done
-2026-10-25 02:15:30 relay-c mail: done
-2026-10-25 02:15:39 relay-c webhooks: done
-2026-10-25 02:15:48 relay-c search-index: done
-2026-10-25 02:15:57 relay-b mail: done
-2026-10-25 02:16:06 relay-b invoices: done
-2026-10-25 02:16:06 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:16:15 relay-c thumbs: done
-2026-10-25 02:16:24 relay-a exports: done
-2026-10-25 02:16:33 relay-a exports: done
-2026-10-25 02:16:42 relay-b thumbs: done
-2026-10-25 02:16:51 relay-a exports: done
-2026-10-25 02:17:00 relay-c thumbs: done
-2026-10-25 02:17:09 relay-a thumbs: done
-2026-10-25 02:17:18 relay-b search-index: done
-2026-10-25 02:17:27 relay-b invoices: done
-2026-10-25 02:17:36 relay-a webhooks: done
-2026-10-25 02:17:45 relay-a invoices: done
-2026-10-25 02:17:54 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:18:03 relay-a search-index: done
-2026-10-25 02:18:12 relay-c webhooks: done
-2026-10-25 02:18:21 relay-a exports: done
-2026-10-25 02:18:30 relay-b mail: done
-2026-10-25 02:18:39 relay-a exports: done
-2026-10-25 02:18:48 relay-c exports: done
-2026-10-25 02:18:57 relay-c webhooks: done
-2026-10-25 02:19:06 relay-c invoices: done
-2026-10-25 02:19:15 relay-b search-index: done
-2026-10-25 02:19:24 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:19:33 relay-a search-index: done
-2026-10-25 02:19:42 relay-a webhooks: done
-2026-10-25 02:19:51 relay-a thumbs: done
-2026-10-25 02:20:00 relay-a thumbs: done
-2026-10-25 02:20:09 relay-c mail: done
-2026-10-25 02:20:18 relay-b webhooks: done
-2026-10-25 02:20:27 relay-c mail: done
-2026-10-25 02:20:36 relay-c search-index: done
-2026-10-25 02:20:45 relay-a webhooks: done
-2026-10-25 02:20:54 relay-c invoices: done
-2026-10-25 02:20:54 db: slow query (4.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:21:03 relay-c search-index: done
-2026-10-25 02:21:12 relay-b exports: done
-2026-10-25 02:21:21 relay-b exports: done
-2026-10-25 02:21:30 relay-c exports: done
-2026-10-25 02:21:39 relay-c thumbs: done
-2026-10-25 02:21:48 relay-a exports: done
-2026-10-25 02:21:57 relay-b invoices: done
-2026-10-25 02:22:06 relay-c thumbs: done
-2026-10-25 02:22:15 relay-c invoices: done
-2026-10-25 02:22:15 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:22:24 relay-c thumbs: done
-2026-10-25 02:22:33 relay-c webhooks: done
-2026-10-25 02:22:42 relay-a search-index: done
-2026-10-25 02:22:51 relay-c exports: done
-2026-10-25 02:23:00 relay-b webhooks: done
-2026-10-25 02:23:09 relay-c search-index: done
-2026-10-25 02:23:18 relay-b mail: done
-2026-10-25 02:23:27 relay-c mail: done
-2026-10-25 02:23:36 relay-a thumbs: done
-2026-10-25 02:23:45 relay-a invoices: done
-2026-10-25 02:23:45 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:23:54 relay-c webhooks: done
-2026-10-25 02:24:03 relay-b exports: done
-2026-10-25 02:24:12 relay-a search-index: done
-2026-10-25 02:24:21 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:24:30 relay-a search-index: done
-2026-10-25 02:24:39 relay-b thumbs: done
-2026-10-25 02:24:48 relay-b mail: done
-2026-10-25 02:24:57 relay-b search-index: done
-2026-10-25 02:25:06 relay-a exports: done
-2026-10-25 02:25:15 relay-a invoices: done
-2026-10-25 02:25:24 relay-b mail: done
-2026-10-25 02:25:33 relay-b webhooks: done
-2026-10-25 02:25:42 relay-a webhooks: done
-2026-10-25 02:25:51 relay-a exports: done
-2026-10-25 02:26:00 relay-a mail: done
-2026-10-25 02:26:09 relay-b invoices: done
-2026-10-25 02:26:18 relay-c webhooks: done
-2026-10-25 02:26:27 relay-c search-index: done
-2026-10-25 02:26:36 relay-b invoices: done
-2026-10-25 02:26:45 relay-b thumbs: done
-2026-10-25 02:26:54 relay-c mail: done
-2026-10-25 02:27:03 relay-b exports: done
-2026-10-25 02:27:12 relay-b search-index: done
-2026-10-25 02:27:21 relay-c exports: done
-2026-10-25 02:27:21 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:27:30 relay-b search-index: done
-2026-10-25 02:27:39 relay-c search-index: done
-2026-10-25 02:27:48 relay-b thumbs: done
-2026-10-25 02:27:57 relay-a invoices: done
-2026-10-25 02:28:06 relay-c invoices: done
-2026-10-25 02:28:15 relay-a webhooks: done
-2026-10-25 02:28:24 relay-a exports: done
-2026-10-25 02:28:33 relay-a search-index: done
-2026-10-25 02:28:42 relay-b thumbs: done
-2026-10-25 02:28:51 relay-a invoices: done
-2026-10-25 02:29:00 relay-a thumbs: done
-2026-10-25 02:29:09 relay-c thumbs: done
-2026-10-25 02:29:18 relay-c webhooks: done
-2026-10-25 02:29:27 relay-b mail: done
-2026-10-25 02:29:27 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:29:36 relay-a webhooks: done
-2026-10-25 02:29:45 relay-c thumbs: done
-2026-10-25 02:29:54 relay-a webhooks: done
-2026-10-25 02:30:03 relay-c search-index: done
-2026-10-25 02:30:12 relay-a exports: done
-2026-10-25 02:30:21 relay-b mail: done
-2026-10-25 02:30:30 relay-a mail: done
-2026-10-25 02:30:39 relay-a mail: done
-2026-10-25 02:30:48 relay-c exports: done
-2026-10-25 02:30:57 relay-b webhooks: done
-2026-10-25 02:31:06 relay-b search-index: done
-2026-10-25 02:31:15 relay-c invoices: done
-2026-10-25 02:31:24 relay-c search-index: done
-2026-10-25 02:31:33 relay-b search-index: done
-2026-10-25 02:31:42 relay-b mail: done
-2026-10-25 02:31:51 relay-c webhooks: done
-2026-10-25 02:32:00 relay-a invoices: done
-2026-10-25 02:32:09 relay-b webhooks: done
-2026-10-25 02:32:18 relay-a mail: done
-2026-10-25 02:32:27 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:32:27 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:32:36 relay-c thumbs: done
-2026-10-25 02:32:45 relay-c search-index: done
-2026-10-25 02:32:54 relay-c exports: done
-2026-10-25 02:33:03 relay-b thumbs: done
-2026-10-25 02:33:12 relay-c thumbs: done
-2026-10-25 02:33:21 relay-b exports: done
-2026-10-25 02:33:30 relay-a thumbs: done
-2026-10-25 02:33:39 relay-b mail: done
-2026-10-25 02:33:48 relay-c search-index: done
-2026-10-25 02:33:57 relay-c mail: done
-2026-10-25 02:34:06 relay-c mail: done
-2026-10-25 02:34:15 relay-a exports: done
-2026-10-25 02:34:24 relay-a mail: done
-2026-10-25 02:34:33 relay-c thumbs: done
-2026-10-25 02:34:33 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:34:42 relay-a invoices: done
-2026-10-25 02:34:51 relay-a invoices: done
-2026-10-25 02:35:00 relay-b invoices: done
-2026-10-25 02:35:09 relay-b webhooks: done
-2026-10-25 02:35:18 relay-c search-index: done
-2026-10-25 02:35:27 relay-b webhooks: done
-2026-10-25 02:35:36 relay-a search-index: done
-2026-10-25 02:35:45 relay-b exports: done
-2026-10-25 02:35:54 relay-b invoices: done
-2026-10-25 02:36:03 relay-a webhooks: done
-2026-10-25 02:36:12 relay-a exports: done
-2026-10-25 02:36:21 relay-a search-index: done
-2026-10-25 02:36:30 relay-a invoices: done
-2026-10-25 02:36:39 relay-b webhooks: done
-2026-10-25 02:36:48 relay-b thumbs: done
-2026-10-25 02:36:57 relay-b mail: done
-2026-10-25 02:37:06 relay-a thumbs: done
-2026-10-25 02:37:15 relay-c thumbs: done
-2026-10-25 02:37:24 relay-a exports: done
-2026-10-25 02:37:33 relay-c exports: done
-2026-10-25 02:37:42 relay-b exports: done
-2026-10-25 02:37:51 relay-a thumbs: done
-2026-10-25 02:38:00 relay-b search-index: done
-2026-10-25 02:38:09 relay-c exports: done
-2026-10-25 02:38:18 relay-b invoices: done
-2026-10-25 02:38:27 relay-a search-index: done
-2026-10-25 02:38:36 relay-a invoices: done
-2026-10-25 02:38:45 relay-b invoices: done
-2026-10-25 02:38:54 relay-c exports: done
-2026-10-25 02:39:03 relay-a search-index: done
-2026-10-25 02:39:12 relay-b mail: done
-2026-10-25 02:39:21 relay-a thumbs: done
-2026-10-25 02:39:30 relay-c exports: done
-2026-10-25 02:39:39 relay-c invoices: done
-2026-10-25 02:39:48 relay-a exports: done
-2026-10-25 02:39:57 relay-a invoices: done
-2026-10-25 02:40:06 relay-a exports: done
-2026-10-25 02:40:15 relay-c invoices: done
-2026-10-25 02:40:15 db: slow query (2.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:40:24 relay-a thumbs: done
-2026-10-25 02:40:33 relay-c search-index: done
-2026-10-25 02:40:42 relay-a exports: done
-2026-10-25 02:40:51 relay-a thumbs: done
-2026-10-25 02:41:00 relay-c invoices: done
-2026-10-25 02:41:00 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:41:09 relay-b webhooks: done
-2026-10-25 02:41:09 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:41:18 relay-a invoices: done
-2026-10-25 02:41:27 relay-b search-index: done
-2026-10-25 02:41:36 relay-c exports: done
-2026-10-25 02:41:45 relay-b webhooks: done
-2026-10-25 02:41:54 relay-a mail: done
-2026-10-25 02:42:03 relay-b webhooks: done
-2026-10-25 02:42:12 relay-c webhooks: done
-2026-10-25 02:42:21 relay-c mail: done
-2026-10-25 02:42:21 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:42:30 relay-c thumbs: done
-2026-10-25 02:42:39 relay-c mail: done
-2026-10-25 02:42:48 relay-a thumbs: done
-2026-10-25 02:42:57 relay-b thumbs: done
-2026-10-25 02:43:06 relay-c webhooks: done
-2026-10-25 02:43:15 relay-a thumbs: done
-2026-10-25 02:43:24 relay-c thumbs: done
-2026-10-25 02:43:33 relay-b thumbs: done
-2026-10-25 02:43:42 relay-c exports: done
-2026-10-25 02:43:51 relay-b webhooks: done
-2026-10-25 02:44:00 relay-c search-index: done
-2026-10-25 02:44:09 relay-c webhooks: done
-2026-10-25 02:44:18 relay-b thumbs: done
-2026-10-25 02:44:27 relay-c webhooks: done
-2026-10-25 02:44:36 relay-b webhooks: done
-2026-10-25 02:44:45 relay-b thumbs: done
-2026-10-25 02:44:54 relay-c search-index: done
-2026-10-25 02:45:03 relay-a invoices: done
-2026-10-25 02:45:12 relay-c webhooks: done
-2026-10-25 02:45:21 relay-a mail: done
-2026-10-25 02:45:30 relay-a mail: done
-2026-10-25 02:45:39 relay-b mail: done
-2026-10-25 02:45:48 relay-b webhooks: done
-2026-10-25 02:45:57 relay-c mail: done
-2026-10-25 02:46:06 relay-c webhooks: done
-2026-10-25 02:46:15 relay-b thumbs: done
-2026-10-25 02:46:24 relay-a search-index: done
-2026-10-25 02:46:33 relay-c exports: done
-2026-10-25 02:46:42 relay-c search-index: done
-2026-10-25 02:46:51 relay-c webhooks: done
-2026-10-25 02:47:00 relay-c invoices: done
-2026-10-25 02:47:09 relay-a mail: done
-2026-10-25 02:47:18 relay-b exports: done
-2026-10-25 02:47:27 relay-b search-index: done
-2026-10-25 02:47:36 relay-c thumbs: done
-2026-10-25 02:47:45 relay-b webhooks: done
-2026-10-25 02:47:54 relay-a invoices: done
-2026-10-25 02:48:03 relay-c webhooks: done
-2026-10-25 02:48:12 relay-b mail: done
-2026-10-25 02:48:21 relay-a search-index: done
-2026-10-25 02:48:30 relay-b exports: done
-2026-10-25 02:48:39 relay-a search-index: done
-2026-10-25 02:48:48 relay-b search-index: done
-2026-10-25 02:48:57 relay-a webhooks: done
-2026-10-25 02:49:06 relay-b mail: done
-2026-10-25 02:49:15 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:49:24 relay-b thumbs: done
-2026-10-25 02:49:33 relay-a mail: done
-2026-10-25 02:49:42 relay-c webhooks: done
-2026-10-25 02:49:51 relay-b mail: done
-2026-10-25 02:49:51 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:50:00 relay-a mail: done
-2026-10-25 02:50:00 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:50:09 relay-a invoices: done
-2026-10-25 02:50:18 relay-b webhooks: done
-2026-10-25 02:50:27 relay-b invoices: done
-2026-10-25 02:50:36 relay-c search-index: done
-2026-10-25 02:50:45 relay-b invoices: done
-2026-10-25 02:50:54 relay-c thumbs: done
-2026-10-25 02:51:03 relay-c webhooks: done
-2026-10-25 02:51:12 relay-b invoices: done
-2026-10-25 02:51:21 relay-b invoices: done
-2026-10-25 02:51:30 relay-a exports: done
-2026-10-25 02:51:39 relay-c thumbs: done
-2026-10-25 02:51:48 relay-c exports: done
-2026-10-25 02:51:57 relay-a thumbs: done
-2026-10-25 02:52:06 relay-a search-index: done
-2026-10-25 02:52:15 relay-a invoices: done
-2026-10-25 02:52:24 relay-a exports: done
-2026-10-25 02:52:33 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:52:42 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 02:52:51 relay-b webhooks: done
-2026-10-25 02:53:00 relay-b mail: done
-2026-10-25 02:53:09 relay-b invoices: done
-2026-10-25 02:53:18 relay-c invoices: done
-2026-10-25 02:53:27 relay-a webhooks: done
-2026-10-25 02:53:36 relay-a mail: done
-2026-10-25 02:53:45 relay-b invoices: done
-2026-10-25 02:53:54 relay-b thumbs: done
-2026-10-25 02:54:03 relay-b search-index: done
-2026-10-25 02:54:12 relay-a exports: done
-2026-10-25 02:54:21 relay-c exports: done
-2026-10-25 02:54:30 relay-a search-index: done
-2026-10-25 02:54:39 relay-b webhooks: done
-2026-10-25 02:54:48 relay-a webhooks: done
-2026-10-25 02:54:57 relay-b invoices: done
-2026-10-25 02:55:06 relay-a invoices: done
-2026-10-25 02:55:15 relay-c thumbs: done
-2026-10-25 02:55:24 relay-a search-index: done
-2026-10-25 02:55:33 relay-a webhooks: done
-2026-10-25 02:55:42 relay-a search-index: done
-2026-10-25 02:55:51 relay-b invoices: done
-2026-10-25 02:56:00 relay-c webhooks: done
-2026-10-25 02:56:09 relay-b invoices: done
-2026-10-25 02:56:18 relay-a exports: done
-2026-10-25 02:56:27 relay-c thumbs: done
-2026-10-25 02:56:36 relay-a webhooks: done
-2026-10-25 02:56:36 db: slow query (3.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:56:45 relay-a thumbs: done
-2026-10-25 02:56:54 relay-b exports: done
-2026-10-25 02:57:03 relay-b thumbs: done
-2026-10-25 02:57:12 relay-b search-index: done
-2026-10-25 02:57:21 relay-a search-index: done
-2026-10-25 02:57:30 relay-a exports: done
-2026-10-25 02:57:30 db: slow query (3.9s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:57:39 relay-c invoices: done
-2026-10-25 02:57:48 relay-a thumbs: done
-2026-10-25 02:57:57 relay-c invoices: done
-2026-10-25 02:58:06 relay-a webhooks: done
-2026-10-25 02:58:15 relay-c mail: done
-2026-10-25 02:58:24 relay-b invoices: done
-2026-10-25 02:58:33 relay-b thumbs: done
-2026-10-25 02:58:42 relay-b search-index: done
-2026-10-25 02:58:42 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:58:51 relay-c webhooks: done
-2026-10-25 02:59:00 relay-c exports: done
-2026-10-25 02:59:09 relay-c thumbs: done
-2026-10-25 02:59:18 relay-b invoices: done
-2026-10-25 02:59:27 relay-a search-index: done
-2026-10-25 02:59:36 relay-b thumbs: done
-2026-10-25 02:59:36 relay-c: out of memory, killed by kernel
-2026-10-25 02:59:45 relay-b webhooks: waiting for retry
-2026-10-25 02:59:54 relay-b exports: held by another worker
-2026-10-25 02:00:12 relay-b thumbs: held by another worker
-2026-10-25 02:00:21 relay-b exports: held by another worker
-2026-10-25 02:00:30 relay-b exports: held by another worker
-2026-10-25 02:00:48 relay-a invoices: done
-2026-10-25 02:01:06 relay-b invoices: done
-2026-10-25 02:01:15 relay-b search-index: done
-2026-10-25 02:01:24 relay-b exports: held by another worker
-2026-10-25 02:01:51 relay-b exports: held by another worker
-2026-10-25 02:02:27 relay-b search-index: done
-2026-10-25 02:02:45 relay-b search-index: done
-2026-10-25 02:03:03 relay-a search-index: done
-2026-10-25 02:03:21 relay-b mail: done
-2026-10-25 02:03:30 relay-a mail: done
-2026-10-25 02:03:39 relay-b exports: held by another worker
-2026-10-25 02:03:48 relay-b exports: held by another worker
-2026-10-25 02:04:06 relay-b mail: done
+2026-10-25 02:03:03 relay-c webhooks: done
+2026-10-25 02:03:12 relay-a exports: done
+2026-10-25 02:03:21 relay-a exports: done
+2026-10-25 02:03:30 relay-a webhooks: done
+2026-10-25 02:03:39 relay-c mail: done
+2026-10-25 02:03:48 relay-a thumbs: done
+2026-10-25 02:03:57 relay-a search-index: done
+2026-10-25 02:03:57 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:04:06 relay-c mail: done
+2026-10-25 02:04:15 relay-b mail: done
+2026-10-25 02:04:24 relay-b search-index: done
 2026-10-25 02:04:33 relay-a mail: done
-2026-10-25 02:04:42 relay-b invoices: done
-2026-10-25 02:05:00 relay-b invoices: done
-2026-10-25 02:05:27 relay-a mail: done
-2026-10-25 02:05:54 relay-a webhooks: waiting for retry
-2026-10-25 02:06:03 relay-a search-index: done
-2026-10-25 02:06:12 relay-a mail: done
-2026-10-25 02:06:21 relay-a thumbs: held by another worker
-2026-10-25 02:06:30 relay-a mail: done
-2026-10-25 02:06:39 relay-b mail: done
-2026-10-25 02:06:48 relay-b invoices: done
-2026-10-25 02:06:57 relay-a thumbs: held by another worker
-2026-10-25 02:07:06 relay-b exports: held by another worker
-2026-10-25 02:07:15 relay-b exports: held by another worker
-2026-10-25 02:07:33 relay-a exports: held by another worker
-2026-10-25 02:07:42 relay-b search-index: done
-2026-10-25 02:07:51 relay-a invoices: done
-2026-10-25 02:08:00 relay-a thumbs: held by another worker
-2026-10-25 02:08:09 relay-b thumbs: held by another worker
-2026-10-25 02:08:18 relay-b exports: held by another worker
-2026-10-25 02:08:27 relay-b search-index: done
+2026-10-25 02:04:42 relay-c webhooks: done
+2026-10-25 02:04:51 relay-b exports: done
+2026-10-25 02:05:00 relay-c thumbs: done
+2026-10-25 02:05:09 relay-b invoices: done
+2026-10-25 02:05:18 relay-b search-index: done
+2026-10-25 02:05:27 relay-b exports: done
+2026-10-25 02:05:36 relay-a search-index: done
+2026-10-25 02:05:36 db: slow query (2.2s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:05:45 relay-a exports: done
+2026-10-25 02:05:54 relay-b thumbs: done
+2026-10-25 02:06:03 relay-b webhooks: done
+2026-10-25 02:06:12 relay-c invoices: done
+2026-10-25 02:06:21 relay-c invoices: done
+2026-10-25 02:06:30 relay-b thumbs: done
+2026-10-25 02:06:39 relay-c webhooks: done
+2026-10-25 02:06:48 relay-c thumbs: done
+2026-10-25 02:06:57 relay-b search-index: done
+2026-10-25 02:07:06 relay-b invoices: done
+2026-10-25 02:07:15 relay-a thumbs: done
+2026-10-25 02:07:24 relay-b invoices: done
+2026-10-25 02:07:33 relay-b mail: done
+2026-10-25 02:07:33 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:07:42 relay-b invoices: done
+2026-10-25 02:07:51 relay-c search-index: done
+2026-10-25 02:08:00 relay-c thumbs: done
+2026-10-25 02:08:09 relay-c mail: done
+2026-10-25 02:08:18 relay-c exports: done
+2026-10-25 02:08:27 relay-b mail: done
+2026-10-25 02:08:36 relay-c thumbs: done
 2026-10-25 02:08:45 relay-a invoices: done
-2026-10-25 02:08:54 relay-b thumbs: held by another worker
-2026-10-25 02:09:03 relay-a mail: done
-2026-10-25 02:09:12 relay-a search-index: done
-2026-10-25 02:09:30 relay-b exports: held by another worker
-2026-10-25 02:09:39 relay-a invoices: done
-2026-10-25 02:09:57 relay-a invoices: done
-2026-10-25 02:10:24 relay-a exports: held by another worker
-2026-10-25 02:10:42 relay-a webhooks: waiting for retry
-2026-10-25 02:10:51 relay-a search-index: done
-2026-10-25 02:11:00 relay-b search-index: done
-2026-10-25 02:11:09 relay-b mail: done
-2026-10-25 02:11:36 relay-b invoices: done
-2026-10-25 02:11:54 relay-a thumbs: held by another worker
-2026-10-25 02:12:12 relay-a thumbs: held by another worker
-2026-10-25 02:12:21 relay-a mail: done
-2026-10-25 02:12:30 relay-b exports: held by another worker
-2026-10-25 02:12:39 relay-a exports: held by another worker
-2026-10-25 02:12:48 relay-a thumbs: held by another worker
-2026-10-25 02:12:57 relay-a thumbs: held by another worker
-2026-10-25 02:13:15 relay-b thumbs: held by another worker
-2026-10-25 02:13:24 relay-b exports: held by another worker
-2026-10-25 02:13:33 relay-a thumbs: held by another worker
-2026-10-25 02:13:51 relay-a invoices: done
-2026-10-25 02:14:00 relay-b invoices: done
-2026-10-25 02:14:09 relay-b search-index: done
-2026-10-25 02:14:18 relay-b thumbs: held by another worker
-2026-10-25 02:14:27 relay-a exports: held by another worker
-2026-10-25 02:14:36 relay-a webhooks: waiting for retry
-2026-10-25 02:14:54 relay-a invoices: done
-2026-10-25 02:15:12 relay-b webhooks: waiting for retry
-2026-10-25 02:15:30 relay-b search-index: done
-2026-10-25 02:15:39 relay-a thumbs: held by another worker
-2026-10-25 02:15:48 relay-a webhooks: waiting for retry
-2026-10-25 02:15:57 relay-b invoices: done
+2026-10-25 02:08:54 relay-a invoices: done
+2026-10-25 02:09:03 relay-b exports: done
+2026-10-25 02:09:12 relay-b search-index: done
+2026-10-25 02:09:21 relay-a invoices: done
+2026-10-25 02:09:30 relay-b webhooks: done
+2026-10-25 02:09:39 relay-b exports: done
+2026-10-25 02:09:48 relay-a thumbs: done
+2026-10-25 02:09:57 relay-a exports: done
+2026-10-25 02:10:06 relay-c thumbs: done
+2026-10-25 02:10:06 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:10:15 relay-b search-index: done
+2026-10-25 02:10:24 relay-a exports: done
+2026-10-25 02:10:33 relay-a search-index: done
+2026-10-25 02:10:42 relay-b search-index: done
+2026-10-25 02:10:51 relay-c thumbs: done
+2026-10-25 02:11:00 relay-a invoices: done
+2026-10-25 02:11:09 relay-c webhooks: done
+2026-10-25 02:11:18 relay-a mail: done
+2026-10-25 02:11:27 relay-c webhooks: done
+2026-10-25 02:11:36 relay-b mail: done
+2026-10-25 02:11:45 relay-c exports: done
+2026-10-25 02:11:54 relay-a search-index: done
+2026-10-25 02:12:03 relay-a invoices: done
+2026-10-25 02:12:12 relay-b exports: done
+2026-10-25 02:12:21 relay-b webhooks: done
+2026-10-25 02:12:30 relay-a mail: done
+2026-10-25 02:12:39 relay-a search-index: done
+2026-10-25 02:12:48 relay-c thumbs: done
+2026-10-25 02:12:57 relay-c invoices: done
+2026-10-25 02:13:06 relay-b exports: done
+2026-10-25 02:13:15 relay-a search-index: done
+2026-10-25 02:13:24 relay-b thumbs: done
+2026-10-25 02:13:33 relay-a invoices: done
+2026-10-25 02:13:42 relay-c invoices: done
+2026-10-25 02:13:51 relay-a exports: done
+2026-10-25 02:14:00 relay-c search-index: done
+2026-10-25 02:14:09 relay-c webhooks: done
+2026-10-25 02:14:18 relay-c invoices: done
+2026-10-25 02:14:27 relay-c exports: done
+2026-10-25 02:14:36 relay-a exports: done
+2026-10-25 02:14:45 relay-a exports: done
+2026-10-25 02:14:54 relay-c webhooks: done
+2026-10-25 02:15:03 relay-a webhooks: done
+2026-10-25 02:15:12 relay-b invoices: done
+2026-10-25 02:15:21 relay-b mail: done
+2026-10-25 02:15:30 relay-a exports: done
+2026-10-25 02:15:39 relay-a invoices: done
+2026-10-25 02:15:48 relay-a invoices: done
+2026-10-25 02:15:57 relay-a exports: done
 2026-10-25 02:16:06 relay-a search-index: done
-2026-10-25 02:16:33 relay-a webhooks: waiting for retry
-2026-10-25 02:16:42 relay-a webhooks: waiting for retry
-2026-10-25 02:16:51 relay-c invoices: done
-2026-10-25 02:17:00 relay-c webhooks: waiting for retry
-2026-10-25 02:17:09 relay-b exports: held by another worker
-2026-10-25 02:17:09 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:17:18 relay-a invoices: done
-2026-10-25 02:17:27 relay-c webhooks: waiting for retry
-2026-10-25 02:17:36 relay-c webhooks: waiting for retry
-2026-10-25 02:17:45 relay-a search-index: done
-2026-10-25 02:17:54 relay-b mail: done
-2026-10-25 02:18:03 relay-a invoices: done
-2026-10-25 02:18:12 relay-a thumbs: held by another worker
-2026-10-25 02:18:21 relay-b invoices: done
-2026-10-25 02:18:30 relay-a exports: held by another worker
-2026-10-25 02:18:39 relay-c webhooks: waiting for retry
-2026-10-25 02:18:48 relay-b exports: held by another worker
-2026-10-25 02:18:57 relay-c search-index: done
-2026-10-25 02:19:06 relay-a webhooks: waiting for retry
-2026-10-25 02:19:15 relay-a webhooks: waiting for retry
-2026-10-25 02:19:24 relay-a exports: held by another worker
-2026-10-25 02:19:33 relay-c mail: done
-2026-10-25 02:19:42 relay-c search-index: done
-2026-10-25 02:19:51 relay-a webhooks: waiting for retry
-2026-10-25 02:20:00 relay-a mail: done
-2026-10-25 02:20:09 relay-b exports: held by another worker
-2026-10-25 02:20:18 relay-b search-index: done
-2026-10-25 02:20:27 relay-a webhooks: waiting for retry
-2026-10-25 02:20:36 relay-c mail: done
-2026-10-25 02:20:45 relay-b webhooks: waiting for retry
-2026-10-25 02:20:54 relay-b exports: held by another worker
-2026-10-25 02:21:03 relay-c exports: held by another worker
-2026-10-25 02:21:12 relay-c invoices: done
-2026-10-25 02:21:21 relay-c exports: held by another worker
-2026-10-25 02:21:21 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:21:30 relay-a thumbs: held by another worker
+2026-10-25 02:16:15 relay-b mail: done
+2026-10-25 02:16:24 relay-a exports: done
+2026-10-25 02:16:33 relay-c invoices: done
+2026-10-25 02:16:42 relay-c exports: done
+2026-10-25 02:16:42 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:16:51 relay-c search-index: done
+2026-10-25 02:17:00 relay-a search-index: done
+2026-10-25 02:17:09 relay-b thumbs: done
+2026-10-25 02:17:18 relay-b search-index: done
+2026-10-25 02:17:27 relay-c search-index: done
+2026-10-25 02:17:36 relay-a webhooks: done
+2026-10-25 02:17:45 relay-b mail: done
+2026-10-25 02:17:54 relay-a exports: done
+2026-10-25 02:18:03 relay-a thumbs: done
+2026-10-25 02:18:12 relay-c invoices: done
+2026-10-25 02:18:21 relay-a thumbs: done
+2026-10-25 02:18:30 relay-a thumbs: done
+2026-10-25 02:18:39 relay-b webhooks: done
+2026-10-25 02:18:48 relay-b webhooks: done
+2026-10-25 02:18:57 relay-b webhooks: done
+2026-10-25 02:19:06 relay-c invoices: done
+2026-10-25 02:19:15 relay-b webhooks: done
+2026-10-25 02:19:24 relay-a invoices: done
+2026-10-25 02:19:33 relay-b search-index: done
+2026-10-25 02:19:33 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:19:42 relay-a exports: done
+2026-10-25 02:19:51 relay-b search-index: done
+2026-10-25 02:20:00 relay-c mail: done
+2026-10-25 02:20:09 relay-c mail: done
+2026-10-25 02:20:18 relay-a search-index: done
+2026-10-25 02:20:27 relay-c invoices: done
+2026-10-25 02:20:36 relay-a thumbs: done
+2026-10-25 02:20:45 relay-a search-index: done
+2026-10-25 02:20:54 relay-c exports: done
+2026-10-25 02:21:03 relay-c mail: done
+2026-10-25 02:21:12 relay-c mail: done
+2026-10-25 02:21:12 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:21:21 relay-c webhooks: done
+2026-10-25 02:21:30 relay-b exports: done
 2026-10-25 02:21:39 relay-a search-index: done
-2026-10-25 02:21:48 relay-a thumbs: held by another worker
-2026-10-25 02:21:57 relay-c webhooks: waiting for retry
-2026-10-25 02:22:06 relay-b thumbs: held by another worker
-2026-10-25 02:22:15 relay-c thumbs: held by another worker
-2026-10-25 02:22:15 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:22:24 relay-a thumbs: held by another worker
-2026-10-25 02:22:33 relay-c invoices: done
-2026-10-25 02:22:33 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:22:42 relay-b invoices: done
-2026-10-25 02:22:51 relay-a invoices: done
-2026-10-25 02:23:00 relay-b thumbs: held by another worker
-2026-10-25 02:23:00 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:23:09 relay-c invoices: done
-2026-10-25 02:23:18 relay-b mail: done
-2026-10-25 02:23:27 relay-c invoices: done
-2026-10-25 02:23:36 relay-a webhooks: waiting for retry
-2026-10-25 02:23:45 relay-b thumbs: held by another worker
-2026-10-25 02:23:54 relay-b invoices: done
-2026-10-25 02:24:03 relay-b exports: held by another worker
-2026-10-25 02:24:12 relay-b exports: held by another worker
-2026-10-25 02:24:21 relay-a exports: held by another worker
-2026-10-25 02:24:30 relay-a invoices: done
-2026-10-25 02:24:39 relay-b webhooks: waiting for retry
-2026-10-25 02:24:48 relay-a thumbs: held by another worker
-2026-10-25 02:24:57 relay-a exports: held by another worker
-2026-10-25 02:25:06 relay-b exports: held by another worker
-2026-10-25 02:25:15 relay-a exports: held by another worker
-2026-10-25 02:25:24 relay-c search-index: done
-2026-10-25 02:25:33 relay-b invoices: done
-2026-10-25 02:25:42 relay-b invoices: done
-2026-10-25 02:25:51 relay-a thumbs: held by another worker
-2026-10-25 02:26:00 relay-c exports: held by another worker
-2026-10-25 02:26:09 relay-b mail: done
-2026-10-25 02:26:18 relay-c invoices: done
-2026-10-25 02:26:27 relay-a mail: done
-2026-10-25 02:26:36 relay-b thumbs: held by another worker
-2026-10-25 02:26:36 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:26:45 relay-c search-index: done
-2026-10-25 02:26:54 relay-b search-index: done
-2026-10-25 02:27:03 relay-b mail: done
-2026-10-25 02:27:12 relay-b webhooks: waiting for retry
-2026-10-25 02:27:21 relay-a webhooks: waiting for retry
-2026-10-25 02:27:30 relay-b exports: held by another worker
-2026-10-25 02:27:39 relay-a exports: held by another worker
-2026-10-25 02:27:48 relay-c thumbs: held by another worker
-2026-10-25 02:27:57 relay-c invoices: done
-2026-10-25 02:28:06 relay-c webhooks: waiting for retry
-2026-10-25 02:28:15 relay-b thumbs: held by another worker
-2026-10-25 02:28:24 relay-b webhooks: waiting for retry
-2026-10-25 02:28:33 relay-b mail: done
-2026-10-25 02:28:42 relay-a exports: held by another worker
-2026-10-25 02:28:51 relay-a mail: done
-2026-10-25 02:29:00 relay-c exports: held by another worker
-2026-10-25 02:29:09 relay-b thumbs: held by another worker
-2026-10-25 02:29:18 relay-c thumbs: held by another worker
-2026-10-25 02:29:27 relay-c webhooks: waiting for retry
-2026-10-25 02:29:36 relay-c webhooks: waiting for retry
-2026-10-25 02:29:45 relay-c exports: held by another worker
-2026-10-25 02:29:54 relay-c exports: held by another worker
-2026-10-25 02:30:03 relay-b thumbs: held by another worker
-2026-10-25 02:30:12 relay-b exports: held by another worker
-2026-10-25 02:30:21 relay-b webhooks: waiting for retry
-2026-10-25 02:30:30 relay-c exports: held by another worker
-2026-10-25 02:30:39 relay-c invoices: done
-2026-10-25 02:30:39 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:30:48 relay-a search-index: done
-2026-10-25 02:30:57 relay-a thumbs: held by another worker
-2026-10-25 02:31:06 relay-b invoices: done
-2026-10-25 02:31:06 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:31:15 relay-a search-index: done
-2026-10-25 02:31:24 relay-c exports: held by another worker
-2026-10-25 02:31:33 relay-b exports: held by another worker
+2026-10-25 02:21:39 db: slow query (1.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:21:48 relay-b exports: done
+2026-10-25 02:21:57 relay-b exports: done
+2026-10-25 02:22:06 relay-c webhooks: done
+2026-10-25 02:22:15 relay-b invoices: done
+2026-10-25 02:22:24 relay-b exports: done
+2026-10-25 02:22:33 relay-b thumbs: done
+2026-10-25 02:22:42 relay-a mail: done
+2026-10-25 02:22:51 relay-a exports: done
+2026-10-25 02:23:00 relay-b invoices: done
+2026-10-25 02:23:00 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:23:09 relay-c thumbs: done
+2026-10-25 02:23:18 relay-a mail: done
+2026-10-25 02:23:27 relay-b webhooks: done
+2026-10-25 02:23:36 relay-c search-index: done
+2026-10-25 02:23:45 relay-a invoices: done
+2026-10-25 02:23:54 relay-c invoices: done
+2026-10-25 02:24:03 relay-a webhooks: done
+2026-10-25 02:24:12 relay-c mail: done
+2026-10-25 02:24:21 relay-a invoices: done
+2026-10-25 02:24:30 relay-c exports: done
+2026-10-25 02:24:39 relay-a webhooks: done
+2026-10-25 02:24:48 relay-b invoices: done
+2026-10-25 02:24:57 relay-a webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 02:25:06 relay-a exports: done
+2026-10-25 02:25:15 relay-b thumbs: done
+2026-10-25 02:25:24 relay-a webhooks: done
+2026-10-25 02:25:33 relay-c thumbs: done
+2026-10-25 02:25:33 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:25:42 relay-a webhooks: done
+2026-10-25 02:25:51 relay-c exports: done
+2026-10-25 02:26:00 relay-a search-index: done
+2026-10-25 02:26:09 relay-c webhooks: done
+2026-10-25 02:26:18 relay-b webhooks: done
+2026-10-25 02:26:27 relay-a webhooks: done
+2026-10-25 02:26:36 relay-b exports: done
+2026-10-25 02:26:45 relay-c exports: done
+2026-10-25 02:26:54 relay-a thumbs: done
+2026-10-25 02:27:03 relay-c mail: done
+2026-10-25 02:27:12 relay-b webhooks: done
+2026-10-25 02:27:21 relay-a webhooks: done
+2026-10-25 02:27:30 relay-b mail: done
+2026-10-25 02:27:39 relay-a search-index: done
+2026-10-25 02:27:48 relay-b search-index: done
+2026-10-25 02:27:57 relay-b thumbs: done
+2026-10-25 02:28:06 relay-c invoices: done
+2026-10-25 02:28:15 relay-b invoices: done
+2026-10-25 02:28:15 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:28:24 relay-c thumbs: done
+2026-10-25 02:28:33 relay-c webhooks: done
+2026-10-25 02:28:33 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:28:42 relay-c thumbs: done
+2026-10-25 02:28:42 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:28:51 relay-a webhooks: done
+2026-10-25 02:29:00 relay-a invoices: done
+2026-10-25 02:29:09 relay-a mail: done
+2026-10-25 02:29:18 relay-c invoices: done
+2026-10-25 02:29:27 relay-c mail: done
+2026-10-25 02:29:36 relay-a search-index: done
+2026-10-25 02:29:45 relay-c mail: done
+2026-10-25 02:29:54 relay-c invoices: done
+2026-10-25 02:30:03 relay-b mail: done
+2026-10-25 02:30:12 relay-b webhooks: done
+2026-10-25 02:30:21 relay-b thumbs: done
+2026-10-25 02:30:30 relay-b search-index: done
+2026-10-25 02:30:39 relay-b exports: done
+2026-10-25 02:30:48 relay-c invoices: done
+2026-10-25 02:30:57 relay-a invoices: done
+2026-10-25 02:31:06 relay-a webhooks: done
+2026-10-25 02:31:15 relay-a exports: done
+2026-10-25 02:31:24 relay-c search-index: done
+2026-10-25 02:31:33 relay-b thumbs: done
 2026-10-25 02:31:42 relay-b invoices: done
-2026-10-25 02:31:51 relay-b mail: done
-2026-10-25 02:32:00 relay-c exports: held by another worker
-2026-10-25 02:32:09 relay-c thumbs: held by another worker
-2026-10-25 02:32:18 relay-b webhooks: waiting for retry
+2026-10-25 02:31:51 relay-c search-index: done
+2026-10-25 02:32:00 relay-c invoices: done
+2026-10-25 02:32:09 relay-b thumbs: done
+2026-10-25 02:32:18 relay-a thumbs: done
+2026-10-25 02:32:27 relay-c webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 02:32:36 relay-c webhooks: waiting for retry
+2026-10-25 02:32:45 relay-b webhooks: waiting for retry
+2026-10-25 02:32:54 relay-c search-index: done
+2026-10-25 02:33:03 relay-a exports: done
+2026-10-25 02:33:12 relay-a invoices: done
+2026-10-25 02:33:12 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:33:21 relay-a search-index: done
+2026-10-25 02:33:21 db: slow query (2.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:33:30 relay-c webhooks: done
+2026-10-25 02:33:39 relay-c search-index: done
+2026-10-25 02:33:48 relay-b thumbs: done
+2026-10-25 02:33:57 relay-c webhooks: done
+2026-10-25 02:34:06 relay-a mail: done
+2026-10-25 02:34:15 relay-a search-index: done
+2026-10-25 02:34:24 relay-b invoices: done
+2026-10-25 02:34:33 relay-b search-index: done
+2026-10-25 02:34:42 relay-c webhooks: done
+2026-10-25 02:34:51 relay-c thumbs: done
+2026-10-25 02:35:00 relay-b invoices: done
+2026-10-25 02:35:09 relay-c mail: done
+2026-10-25 02:35:18 relay-a search-index: done
+2026-10-25 02:35:27 relay-a thumbs: done
+2026-10-25 02:35:27 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:35:36 relay-b invoices: done
+2026-10-25 02:35:45 relay-a thumbs: done
+2026-10-25 02:35:54 relay-c search-index: done
+2026-10-25 02:36:03 relay-c thumbs: done
+2026-10-25 02:36:12 relay-c exports: done
+2026-10-25 02:36:21 relay-b mail: done
+2026-10-25 02:36:30 relay-c exports: done
+2026-10-25 02:36:39 relay-b thumbs: done
+2026-10-25 02:36:48 relay-c invoices: done
+2026-10-25 02:36:57 relay-c webhooks: done
+2026-10-25 02:37:06 relay-b webhooks: done
+2026-10-25 02:37:15 relay-b mail: done
+2026-10-25 02:37:24 relay-b invoices: done
+2026-10-25 02:37:33 relay-c mail: done
+2026-10-25 02:37:42 relay-a mail: done
+2026-10-25 02:37:51 relay-b mail: done
+2026-10-25 02:38:00 relay-a webhooks: done
+2026-10-25 02:38:09 relay-a search-index: done
+2026-10-25 02:38:18 relay-c webhooks: done
+2026-10-25 02:38:27 relay-a webhooks: done
+2026-10-25 02:38:36 relay-b webhooks: done
+2026-10-25 02:38:36 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:38:45 relay-c exports: done
+2026-10-25 02:38:54 relay-b mail: done
+2026-10-25 02:39:03 relay-b search-index: done
+2026-10-25 02:39:12 relay-b search-index: done
+2026-10-25 02:39:21 relay-b mail: done
+2026-10-25 02:39:30 relay-a mail: done
+2026-10-25 02:39:39 relay-a exports: done
+2026-10-25 02:39:48 relay-a thumbs: done
+2026-10-25 02:39:57 relay-b exports: done
+2026-10-25 02:40:06 relay-b thumbs: done
+2026-10-25 02:40:15 relay-a search-index: done
+2026-10-25 02:40:24 relay-c webhooks: done
+2026-10-25 02:40:33 relay-b webhooks: done
+2026-10-25 02:40:42 relay-a thumbs: done
+2026-10-25 02:40:51 relay-a exports: done
+2026-10-25 02:41:00 relay-c exports: done
+2026-10-25 02:41:09 relay-a search-index: done
+2026-10-25 02:41:18 relay-c mail: done
+2026-10-25 02:41:27 relay-a search-index: done
+2026-10-25 02:41:36 relay-a thumbs: done
+2026-10-25 02:41:45 relay-b search-index: done
+2026-10-25 02:41:54 relay-b invoices: done
+2026-10-25 02:41:54 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:42:03 relay-b exports: done
+2026-10-25 02:42:12 relay-a invoices: done
+2026-10-25 02:42:21 relay-a exports: done
+2026-10-25 02:42:30 relay-c exports: done
+2026-10-25 02:42:39 relay-b search-index: done
+2026-10-25 02:42:48 relay-a webhooks: done
+2026-10-25 02:42:57 relay-c mail: done
+2026-10-25 02:42:57 db: slow query (3.5s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:43:06 relay-c invoices: done
+2026-10-25 02:43:15 relay-c webhooks: done
+2026-10-25 02:43:24 relay-a search-index: done
+2026-10-25 02:43:33 relay-b thumbs: done
+2026-10-25 02:43:42 relay-c invoices: done
+2026-10-25 02:43:51 relay-c mail: done
+2026-10-25 02:44:00 relay-b invoices: done
+2026-10-25 02:44:09 relay-c thumbs: done
+2026-10-25 02:44:18 relay-a webhooks: done
+2026-10-25 02:44:27 relay-a invoices: done
+2026-10-25 02:44:36 relay-b mail: done
+2026-10-25 02:44:36 db: slow query (2.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:44:45 relay-a webhooks: done
+2026-10-25 02:44:54 relay-a thumbs: done
+2026-10-25 02:45:03 relay-b exports: done
+2026-10-25 02:45:12 relay-c webhooks: done
+2026-10-25 02:45:21 relay-b search-index: done
+2026-10-25 02:45:30 relay-a mail: done
+2026-10-25 02:45:39 relay-b thumbs: done
+2026-10-25 02:45:48 relay-a mail: done
+2026-10-25 02:45:57 relay-c exports: done
+2026-10-25 02:46:06 relay-b invoices: done
+2026-10-25 02:46:15 relay-b mail: done
+2026-10-25 02:46:24 relay-a invoices: done
+2026-10-25 02:46:33 relay-b webhooks: done
+2026-10-25 02:46:42 relay-c invoices: done
+2026-10-25 02:46:51 relay-b invoices: done
+2026-10-25 02:47:00 relay-b mail: done
+2026-10-25 02:47:09 relay-a search-index: done
+2026-10-25 02:47:18 relay-a invoices: done
+2026-10-25 02:47:27 relay-a invoices: done
+2026-10-25 02:47:36 relay-c search-index: done
+2026-10-25 02:47:45 relay-b search-index: done
+2026-10-25 02:47:54 relay-a invoices: done
+2026-10-25 02:48:03 relay-a webhooks: done
+2026-10-25 02:48:12 relay-b exports: done
+2026-10-25 02:48:21 relay-a thumbs: done
+2026-10-25 02:48:30 relay-a invoices: done
+2026-10-25 02:48:39 relay-a invoices: done
+2026-10-25 02:48:48 relay-b search-index: done
+2026-10-25 02:48:57 relay-a exports: done
+2026-10-25 02:49:06 relay-a invoices: done
+2026-10-25 02:49:15 relay-c invoices: done
+2026-10-25 02:49:24 relay-b thumbs: done
+2026-10-25 02:49:33 relay-b mail: done
+2026-10-25 02:49:42 relay-a mail: done
+2026-10-25 02:49:42 db: slow query (1.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:49:51 relay-c invoices: done
+2026-10-25 02:50:00 relay-b invoices: done
+2026-10-25 02:50:09 relay-c invoices: done
+2026-10-25 02:50:18 relay-a thumbs: done
+2026-10-25 02:50:27 relay-a search-index: done
+2026-10-25 02:50:36 relay-c mail: done
+2026-10-25 02:50:45 relay-c invoices: done
+2026-10-25 02:50:54 relay-c thumbs: done
+2026-10-25 02:51:03 relay-c mail: done
+2026-10-25 02:51:12 relay-c mail: done
+2026-10-25 02:51:21 relay-c webhooks: done
+2026-10-25 02:51:30 relay-a thumbs: done
+2026-10-25 02:51:39 relay-c exports: done
+2026-10-25 02:51:48 relay-b mail: done
+2026-10-25 02:51:57 relay-b webhooks: done
+2026-10-25 02:52:06 relay-b invoices: done
+2026-10-25 02:52:15 relay-c invoices: done
+2026-10-25 02:52:24 relay-c webhooks: done
+2026-10-25 02:52:33 relay-a webhooks: done
+2026-10-25 02:52:42 relay-c thumbs: done
+2026-10-25 02:52:51 relay-b thumbs: done
+2026-10-25 02:53:00 relay-c webhooks: done
+2026-10-25 02:53:09 relay-b thumbs: done
+2026-10-25 02:53:18 relay-c webhooks: done
+2026-10-25 02:53:27 relay-b invoices: done
+2026-10-25 02:53:36 relay-a search-index: done
+2026-10-25 02:53:45 relay-c exports: done
+2026-10-25 02:53:54 relay-b thumbs: done
+2026-10-25 02:54:03 relay-a mail: done
+2026-10-25 02:54:12 relay-a webhooks: done
+2026-10-25 02:54:21 relay-a webhooks: done
+2026-10-25 02:54:21 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:54:30 relay-c exports: done
+2026-10-25 02:54:39 relay-b thumbs: done
+2026-10-25 02:54:48 relay-b invoices: done
+2026-10-25 02:54:48 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:54:57 relay-a webhooks: done
+2026-10-25 02:55:06 relay-c mail: done
+2026-10-25 02:55:15 relay-c webhooks: done
+2026-10-25 02:55:24 relay-c invoices: done
+2026-10-25 02:55:24 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:55:33 relay-c thumbs: done
+2026-10-25 02:55:42 relay-a search-index: done
+2026-10-25 02:55:51 relay-a mail: done
+2026-10-25 02:56:00 relay-c invoices: done
+2026-10-25 02:56:09 relay-b exports: done
+2026-10-25 02:56:18 relay-a webhooks: done
+2026-10-25 02:56:27 relay-a exports: done
+2026-10-25 02:56:36 relay-c invoices: done
+2026-10-25 02:56:45 relay-b search-index: done
+2026-10-25 02:56:54 relay-c thumbs: done
+2026-10-25 02:57:03 relay-a thumbs: done
+2026-10-25 02:57:12 relay-a webhooks: done
+2026-10-25 02:57:21 relay-a exports: done
+2026-10-25 02:57:30 relay-c exports: done
+2026-10-25 02:57:39 relay-c mail: done
+2026-10-25 02:57:48 relay-a thumbs: done
+2026-10-25 02:57:57 relay-b invoices: done
+2026-10-25 02:58:06 relay-b search-index: done
+2026-10-25 02:58:15 relay-a exports: done
+2026-10-25 02:58:24 relay-c exports: done
+2026-10-25 02:58:33 relay-a mail: done
+2026-10-25 02:58:42 relay-c webhooks: done
+2026-10-25 02:58:51 relay-a mail: done
+2026-10-25 02:59:00 relay-c webhooks: done
+2026-10-25 02:59:09 relay-c thumbs: done
+2026-10-25 02:59:18 relay-c thumbs: done
+2026-10-25 02:59:27 relay-a exports: done
+2026-10-25 02:59:36 relay-c: out of memory, killed by kernel
+2026-10-25 02:59:45 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 02:59:54 relay-b thumbs: held by another worker
+2026-10-25 02:59:54 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:00:03 relay-a webhooks: waiting for retry
+2026-10-25 02:00:12 relay-b invoices: done
+2026-10-25 02:00:21 relay-a exports: held by another worker
+2026-10-25 02:00:30 relay-b exports: held by another worker
+2026-10-25 02:00:39 relay-a invoices: done
+2026-10-25 02:00:48 relay-b exports: held by another worker
+2026-10-25 02:00:57 relay-b search-index: done
+2026-10-25 02:01:06 relay-b thumbs: held by another worker
+2026-10-25 02:01:15 relay-a search-index: done
+2026-10-25 02:01:24 relay-a exports: held by another worker
+2026-10-25 02:01:33 relay-b exports: held by another worker
+2026-10-25 02:01:42 relay-a exports: held by another worker
+2026-10-25 02:01:51 relay-a webhooks: waiting for retry
+2026-10-25 02:02:00 relay-b exports: held by another worker
+2026-10-25 02:02:09 relay-b search-index: done
+2026-10-25 02:02:18 relay-a invoices: done
+2026-10-25 02:02:27 relay-a mail: done
+2026-10-25 02:02:36 relay-a webhooks: waiting for retry
+2026-10-25 02:02:45 relay-a invoices: done
+2026-10-25 02:02:54 relay-a exports: held by another worker
+2026-10-25 02:03:03 relay-a thumbs: held by another worker
+2026-10-25 02:03:12 relay-a exports: held by another worker
+2026-10-25 02:03:21 relay-b mail: done
+2026-10-25 02:03:30 relay-a webhooks: waiting for retry
+2026-10-25 02:03:39 relay-a exports: held by another worker
+2026-10-25 02:03:48 relay-b search-index: done
+2026-10-25 02:03:57 relay-a search-index: done
+2026-10-25 02:04:06 relay-b webhooks: waiting for retry
+2026-10-25 02:04:06 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:04:15 relay-a thumbs: held by another worker
+2026-10-25 02:04:24 relay-b search-index: done
+2026-10-25 02:04:33 relay-b webhooks: waiting for retry
+2026-10-25 02:04:42 relay-a search-index: done
+2026-10-25 02:04:51 relay-b invoices: done
+2026-10-25 02:05:00 relay-b webhooks: waiting for retry
+2026-10-25 02:05:09 relay-a mail: done
+2026-10-25 02:05:18 relay-b mail: done
+2026-10-25 02:05:27 relay-b thumbs: held by another worker
+2026-10-25 02:05:36 relay-a thumbs: held by another worker
+2026-10-25 02:05:45 relay-a exports: held by another worker
+2026-10-25 02:05:54 relay-a invoices: done
+2026-10-25 02:06:03 relay-a search-index: done
+2026-10-25 02:06:12 relay-b webhooks: waiting for retry
+2026-10-25 02:06:21 relay-b invoices: done
+2026-10-25 02:06:30 relay-b search-index: done
+2026-10-25 02:06:39 relay-b exports: held by another worker
+2026-10-25 02:06:48 relay-a search-index: done
+2026-10-25 02:06:57 relay-b webhooks: waiting for retry
+2026-10-25 02:07:06 relay-a mail: done
+2026-10-25 02:07:15 relay-b invoices: done
+2026-10-25 02:07:24 relay-b search-index: done
+2026-10-25 02:07:33 relay-a search-index: done
+2026-10-25 02:07:42 relay-b webhooks: waiting for retry
+2026-10-25 02:07:51 relay-a exports: held by another worker
+2026-10-25 02:07:51 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:08:00 relay-b invoices: done
+2026-10-25 02:08:09 relay-a thumbs: held by another worker
+2026-10-25 02:08:18 relay-b exports: held by another worker
+2026-10-25 02:08:27 relay-a thumbs: held by another worker
+2026-10-25 02:08:36 relay-a search-index: done
+2026-10-25 02:08:36 db: slow query (3.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:08:45 relay-b exports: held by another worker
+2026-10-25 02:08:54 relay-b thumbs: held by another worker
+2026-10-25 02:09:03 relay-a invoices: done
+2026-10-25 02:09:12 relay-b exports: held by another worker
+2026-10-25 02:09:21 relay-b webhooks: waiting for retry
+2026-10-25 02:09:30 relay-b exports: held by another worker
+2026-10-25 02:09:39 relay-a search-index: done
+2026-10-25 02:09:48 relay-b thumbs: held by another worker
+2026-10-25 02:09:57 relay-a invoices: done
+2026-10-25 02:10:06 relay-a search-index: done
+2026-10-25 02:10:15 relay-a webhooks: waiting for retry
+2026-10-25 02:10:15 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:10:24 relay-b search-index: done
+2026-10-25 02:10:33 relay-b webhooks: waiting for retry
+2026-10-25 02:10:42 relay-b thumbs: held by another worker
+2026-10-25 02:10:51 relay-a invoices: done
+2026-10-25 02:11:00 relay-b webhooks: waiting for retry
+2026-10-25 02:11:09 relay-a search-index: done
+2026-10-25 02:11:18 relay-b thumbs: held by another worker
+2026-10-25 02:11:27 relay-a exports: held by another worker
+2026-10-25 02:11:36 relay-b mail: done
+2026-10-25 02:11:45 relay-a search-index: done
+2026-10-25 02:11:54 relay-b webhooks: waiting for retry
+2026-10-25 02:12:03 relay-b exports: held by another worker
+2026-10-25 02:12:12 relay-b exports: held by another worker
+2026-10-25 02:12:21 relay-a mail: done
+2026-10-25 02:12:30 relay-a invoices: done
+2026-10-25 02:12:39 relay-a exports: held by another worker
+2026-10-25 02:12:48 relay-b search-index: done
+2026-10-25 02:12:57 relay-b search-index: done
+2026-10-25 02:13:06 relay-b search-index: done
+2026-10-25 02:13:15 relay-a thumbs: held by another worker
+2026-10-25 02:13:24 relay-b webhooks: waiting for retry
+2026-10-25 02:13:33 relay-a thumbs: held by another worker
+2026-10-25 02:13:42 relay-b mail: done
+2026-10-25 02:13:51 relay-b search-index: done
+2026-10-25 02:14:00 relay-b search-index: done
+2026-10-25 02:14:09 relay-b exports: held by another worker
+2026-10-25 02:14:18 relay-b webhooks: waiting for retry
+2026-10-25 02:14:27 relay-b invoices: done
+2026-10-25 02:14:36 relay-a invoices: done
+2026-10-25 02:14:45 relay-b exports: held by another worker
+2026-10-25 02:14:54 relay-b thumbs: held by another worker
+2026-10-25 02:15:03 relay-a thumbs: held by another worker
+2026-10-25 02:15:12 relay-a thumbs: held by another worker
+2026-10-25 02:15:21 relay-a webhooks: waiting for retry
+2026-10-25 02:15:30 relay-a search-index: done
+2026-10-25 02:15:39 relay-b thumbs: held by another worker
+2026-10-25 02:15:48 relay-a search-index: done
+2026-10-25 02:15:57 relay-b exports: held by another worker
+2026-10-25 02:16:06 relay-b exports: held by another worker
+2026-10-25 02:16:06 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:16:15 relay-b invoices: done
+2026-10-25 02:16:24 relay-a exports: held by another worker
+2026-10-25 02:16:33 relay-a exports: held by another worker
+2026-10-25 02:16:42 relay-a invoices: done
+2026-10-25 02:16:51 relay-a search-index: done
+2026-10-25 02:17:00 relay-b search-index: done
+2026-10-25 02:17:09 relay-b search-index: done
+2026-10-25 02:17:18 relay-a exports: held by another worker
+2026-10-25 02:17:27 relay-b exports: held by another worker
+2026-10-25 02:17:36 relay-b search-index: done
+2026-10-25 02:17:45 relay-a search-index: done
+2026-10-25 02:17:54 relay-b thumbs: held by another worker
+2026-10-25 02:18:03 relay-b invoices: done
+2026-10-25 02:18:12 relay-a exports: held by another worker
+2026-10-25 02:18:21 relay-a search-index: done
+2026-10-25 02:18:30 relay-a webhooks: waiting for retry
+2026-10-25 02:18:39 relay-b mail: done
+2026-10-25 02:18:48 relay-a invoices: done
+2026-10-25 02:18:57 relay-a invoices: done
+2026-10-25 02:19:06 relay-b webhooks: waiting for retry
+2026-10-25 02:19:15 relay-b thumbs: held by another worker
+2026-10-25 02:19:24 relay-b exports: held by another worker
+2026-10-25 02:19:33 relay-a search-index: done
+2026-10-25 02:19:42 relay-a exports: held by another worker
+2026-10-25 02:19:51 relay-b thumbs: held by another worker
+2026-10-25 02:20:00 relay-b mail: done
+2026-10-25 02:20:09 relay-a search-index: done
+2026-10-25 02:20:18 relay-b mail: done
+2026-10-25 02:20:27 relay-b search-index: done
+2026-10-25 02:20:36 relay-b thumbs: held by another worker
+2026-10-25 02:20:45 relay-a thumbs: held by another worker
+2026-10-25 02:20:54 relay-b webhooks: waiting for retry
+2026-10-25 02:21:03 relay-b webhooks: waiting for retry
+2026-10-25 02:21:12 relay-b mail: done
+2026-10-25 02:21:21 relay-b webhooks: waiting for retry
+2026-10-25 02:21:30 relay-b search-index: done
+2026-10-25 02:21:39 relay-a thumbs: held by another worker
+2026-10-25 02:21:48 relay-a mail: done
+2026-10-25 02:21:48 db: slow query (3.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:21:57 relay-a mail: done
+2026-10-25 02:22:06 relay-a mail: done
+2026-10-25 02:22:15 relay-a exports: held by another worker
+2026-10-25 02:22:24 relay-b webhooks: waiting for retry
+2026-10-25 02:22:33 relay-a exports: held by another worker
+2026-10-25 02:22:42 relay-b webhooks: waiting for retry
+2026-10-25 02:22:51 relay-b webhooks: waiting for retry
+2026-10-25 02:23:00 relay-b exports: held by another worker
+2026-10-25 02:23:09 relay-b invoices: done
+2026-10-25 02:23:18 relay-a search-index: done
+2026-10-25 02:23:18 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:23:27 relay-b search-index: done
+2026-10-25 02:23:36 relay-b search-index: done
+2026-10-25 02:23:45 relay-b mail: done
+2026-10-25 02:23:54 relay-a webhooks: waiting for retry
+2026-10-25 02:24:03 relay-b invoices: done
+2026-10-25 02:24:12 relay-a invoices: done
+2026-10-25 02:24:12 db: slow query (1.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:24:21 relay-a invoices: done
+2026-10-25 02:24:30 relay-a webhooks: waiting for retry
+2026-10-25 02:24:39 relay-b exports: held by another worker
+2026-10-25 02:24:48 relay-a invoices: done
+2026-10-25 02:24:57 relay-a search-index: done
+2026-10-25 02:25:06 relay-a thumbs: held by another worker
+2026-10-25 02:25:15 relay-b exports: held by another worker
+2026-10-25 02:25:24 relay-a search-index: done
+2026-10-25 02:25:33 relay-b invoices: done
+2026-10-25 02:25:42 relay-a thumbs: held by another worker
+2026-10-25 02:25:51 relay-a webhooks: waiting for retry
+2026-10-25 02:26:00 relay-b search-index: done
+2026-10-25 02:26:09 relay-b exports: held by another worker
+2026-10-25 02:26:18 relay-a exports: held by another worker
+2026-10-25 02:26:27 relay-b mail: done
+2026-10-25 02:26:36 relay-b webhooks: waiting for retry
+2026-10-25 02:26:45 relay-a mail: done
+2026-10-25 02:26:54 relay-b webhooks: waiting for retry
+2026-10-25 02:27:03 relay-a mail: done
+2026-10-25 02:27:12 relay-a webhooks: waiting for retry
+2026-10-25 02:27:21 relay-a invoices: done
+2026-10-25 02:27:30 relay-b thumbs: held by another worker
+2026-10-25 02:27:39 relay-b mail: done
+2026-10-25 02:27:39 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:27:48 relay-b exports: held by another worker
+2026-10-25 02:27:57 relay-b exports: held by another worker
+2026-10-25 02:28:06 relay-a invoices: done
+2026-10-25 02:28:15 relay-b thumbs: held by another worker
+2026-10-25 02:28:24 relay-a mail: done
+2026-10-25 02:28:33 relay-b search-index: done
+2026-10-25 02:28:42 relay-a thumbs: held by another worker
+2026-10-25 02:28:51 relay-a invoices: done
+2026-10-25 02:29:00 relay-a thumbs: held by another worker
+2026-10-25 02:29:09 relay-b webhooks: waiting for retry
+2026-10-25 02:29:18 relay-a mail: done
+2026-10-25 02:29:27 relay-b search-index: done
+2026-10-25 02:29:36 relay-b webhooks: waiting for retry
+2026-10-25 02:29:45 relay-a thumbs: held by another worker
+2026-10-25 02:29:54 relay-b search-index: done
+2026-10-25 02:30:03 relay-b exports: held by another worker
+2026-10-25 02:30:12 relay-a invoices: done
+2026-10-25 02:30:21 relay-a exports: held by another worker
+2026-10-25 02:30:30 relay-b webhooks: waiting for retry
+2026-10-25 02:30:39 relay-b thumbs: held by another worker
+2026-10-25 02:30:48 relay-a exports: held by another worker
+2026-10-25 02:30:57 relay-a thumbs: held by another worker
+2026-10-25 02:31:06 relay-b search-index: done
+2026-10-25 02:31:15 relay-b webhooks: waiting for retry
+2026-10-25 02:31:24 relay-b exports: held by another worker
+2026-10-25 02:31:33 relay-b invoices: done
+2026-10-25 02:31:42 relay-b mail: done
+2026-10-25 02:31:51 relay-a exports: held by another worker
+2026-10-25 02:32:00 relay-a mail: done
+2026-10-25 02:32:09 relay-a exports: held by another worker
+2026-10-25 02:32:18 relay-b exports: held by another worker
 2026-10-25 02:32:27 relay-a webhooks: waiting for retry
-2026-10-25 02:32:36 relay-b thumbs: held by another worker
-2026-10-25 02:32:45 relay-a search-index: done
-2026-10-25 02:32:54 relay-b search-index: done
-2026-10-25 02:33:03 relay-a exports: held by another worker
-2026-10-25 02:33:12 relay-b thumbs: held by another worker
+2026-10-25 02:32:36 relay-a search-index: done
+2026-10-25 02:32:45 relay-b exports: held by another worker
+2026-10-25 02:32:54 relay-a mail: done
+2026-10-25 02:33:03 relay-b search-index: done
+2026-10-25 02:33:12 relay-a webhooks: waiting for retry
 2026-10-25 02:33:21 relay-b invoices: done
-2026-10-25 02:33:30 relay-b search-index: done
-2026-10-25 02:33:39 relay-a search-index: done
-2026-10-25 02:33:48 relay-a mail: done
-2026-10-25 02:33:57 relay-a invoices: done
-2026-10-25 02:34:06 relay-c invoices: done
-2026-10-25 02:34:15 relay-a invoices: done
-2026-10-25 02:34:24 relay-a thumbs: held by another worker
-2026-10-25 02:34:33 relay-c exports: held by another worker
-2026-10-25 02:34:42 relay-c invoices: done
-2026-10-25 02:34:51 relay-a exports: held by another worker
+2026-10-25 02:33:30 relay-a search-index: done
+2026-10-25 02:33:39 relay-b invoices: done
+2026-10-25 02:33:48 relay-a webhooks: waiting for retry
+2026-10-25 02:33:57 relay-b invoices: done
+2026-10-25 02:34:06 relay-a search-index: done
+2026-10-25 02:34:15 relay-a search-index: done
+2026-10-25 02:34:24 relay-a exports: held by another worker
+2026-10-25 02:34:33 relay-a exports: held by another worker
+2026-10-25 02:34:42 relay-b exports: held by another worker
+2026-10-25 02:34:51 relay-b search-index: done
 2026-10-25 02:35:00 relay-a webhooks: waiting for retry
 2026-10-25 02:35:09 relay-a webhooks: waiting for retry
-2026-10-25 02:35:09 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:35:18 relay-b thumbs: held by another worker
-2026-10-25 02:35:27 relay-b exports: held by another worker
-2026-10-25 02:35:36 relay-c invoices: done
-2026-10-25 02:35:45 relay-c invoices: done
-2026-10-25 02:35:54 relay-b exports: held by another worker
-2026-10-25 02:36:03 relay-c webhooks: waiting for retry
-2026-10-25 02:36:12 relay-a search-index: done
-2026-10-25 02:36:21 relay-c webhooks: waiting for retry
-2026-10-25 02:36:30 relay-a mail: done
-2026-10-25 02:36:39 relay-b invoices: done
-2026-10-25 02:36:48 relay-a invoices: done
-2026-10-25 02:36:57 relay-a thumbs: held by another worker
-2026-10-25 02:37:06 relay-c invoices: done
-2026-10-25 02:37:15 relay-b invoices: done
-2026-10-25 02:37:24 relay-a thumbs: held by another worker
-2026-10-25 02:37:33 relay-c search-index: done
-2026-10-25 02:37:42 relay-b search-index: done
-2026-10-25 02:37:51 relay-c mail: done
-2026-10-25 02:38:00 relay-a webhooks: waiting for retry
-2026-10-25 02:38:09 relay-b thumbs: held by another worker
-2026-10-25 02:38:18 relay-b search-index: done
-2026-10-25 02:38:27 relay-c search-index: done
-2026-10-25 02:38:27 db: slow query (3.1s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:38:36 relay-b webhooks: waiting for retry
-2026-10-25 02:38:45 relay-a search-index: done
-2026-10-25 02:38:54 relay-b mail: done
-2026-10-25 02:39:03 relay-b webhooks: waiting for retry
-2026-10-25 02:39:12 relay-a exports: held by another worker
-2026-10-25 02:39:21 relay-a search-index: done
-2026-10-25 02:39:30 relay-a mail: done
-2026-10-25 02:39:39 relay-a search-index: done
-2026-10-25 02:39:48 relay-b invoices: done
-2026-10-25 02:39:57 relay-c mail: done
-2026-10-25 02:40:06 relay-a thumbs: held by another worker
-2026-10-25 02:40:15 relay-b exports: held by another worker
-2026-10-25 02:40:24 relay-b exports: held by another worker
-2026-10-25 02:40:33 relay-b mail: done
-2026-10-25 02:40:42 relay-a search-index: done
+2026-10-25 02:35:18 relay-a thumbs: held by another worker
+2026-10-25 02:35:27 relay-a search-index: done
+2026-10-25 02:35:36 relay-b invoices: done
+2026-10-25 02:35:45 relay-b mail: done
+2026-10-25 02:35:54 relay-a invoices: done
+2026-10-25 02:36:03 relay-a webhooks: waiting for retry
+2026-10-25 02:36:12 relay-b search-index: done
+2026-10-25 02:36:21 relay-a webhooks: waiting for retry
+2026-10-25 02:36:21 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:36:30 relay-b search-index: done
+2026-10-25 02:36:39 relay-b thumbs: held by another worker
+2026-10-25 02:36:48 relay-a thumbs: held by another worker
+2026-10-25 02:36:57 relay-a exports: held by another worker
+2026-10-25 02:37:06 relay-b exports: held by another worker
+2026-10-25 02:37:15 relay-b mail: done
+2026-10-25 02:37:24 relay-a search-index: done
+2026-10-25 02:37:33 relay-b thumbs: held by another worker
+2026-10-25 02:37:42 relay-b invoices: done
+2026-10-25 02:37:51 relay-a exports: held by another worker
+2026-10-25 02:38:00 relay-a mail: done
+2026-10-25 02:38:09 relay-a webhooks: waiting for retry
+2026-10-25 02:38:18 relay-a mail: done
+2026-10-25 02:38:27 relay-b search-index: done
+2026-10-25 02:38:36 relay-b exports: held by another worker
+2026-10-25 02:38:45 relay-b webhooks: waiting for retry
+2026-10-25 02:38:54 relay-b invoices: done
+2026-10-25 02:38:54 db: slow query (2.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:39:03 relay-a webhooks: waiting for retry
+2026-10-25 02:39:12 relay-a invoices: done
+2026-10-25 02:39:21 relay-a thumbs: held by another worker
+2026-10-25 02:39:30 relay-a search-index: done
+2026-10-25 02:39:39 relay-b search-index: done
+2026-10-25 02:39:48 relay-b mail: done
+2026-10-25 02:39:57 relay-b thumbs: held by another worker
+2026-10-25 02:40:06 relay-b webhooks: waiting for retry
+2026-10-25 02:40:15 relay-b webhooks: waiting for retry
+2026-10-25 02:40:24 relay-a exports: held by another worker
+2026-10-25 02:40:33 relay-a search-index: done
+2026-10-25 02:40:42 relay-b search-index: done
 2026-10-25 02:40:51 relay-a search-index: done
-2026-10-25 02:41:00 relay-b exports: held by another worker
-2026-10-25 02:41:09 relay-c thumbs: held by another worker
-2026-10-25 02:41:18 relay-c exports: held by another worker
-2026-10-25 02:41:27 relay-c invoices: done
-2026-10-25 02:41:36 relay-c search-index: done
-2026-10-25 02:41:45 relay-c invoices: done
-2026-10-25 02:41:54 relay-c mail: done
-2026-10-25 02:42:03 relay-b mail: done
-2026-10-25 02:42:12 relay-a webhooks: waiting for retry
-2026-10-25 02:42:21 relay-b exports: held by another worker
-2026-10-25 02:42:30 relay-b invoices: done
-2026-10-25 02:42:39 relay-a invoices: done
-2026-10-25 02:42:48 relay-a mail: done
-2026-10-25 02:42:57 relay-c thumbs: held by another worker
-2026-10-25 02:43:06 relay-c exports: held by another worker
+2026-10-25 02:41:00 relay-a thumbs: held by another worker
+2026-10-25 02:41:09 relay-a thumbs: held by another worker
+2026-10-25 02:41:18 relay-a exports: held by another worker
+2026-10-25 02:41:27 relay-b exports: held by another worker
+2026-10-25 02:41:27 db: slow query (3.1s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:41:36 relay-b search-index: done
+2026-10-25 02:41:45 relay-a webhooks: waiting for retry
+2026-10-25 02:41:54 relay-a webhooks: waiting for retry
+2026-10-25 02:42:03 relay-b search-index: done
+2026-10-25 02:42:12 relay-a invoices: done
+2026-10-25 02:42:21 relay-b invoices: done
+2026-10-25 02:42:30 relay-a mail: done
+2026-10-25 02:42:30 db: slow query (2.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:42:39 relay-b webhooks: waiting for retry
+2026-10-25 02:42:39 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:42:48 relay-a search-index: done
+2026-10-25 02:42:57 relay-b invoices: done
+2026-10-25 02:43:06 relay-a invoices: done
 2026-10-25 02:43:15 relay-a invoices: done
-2026-10-25 02:43:24 relay-c mail: done
-2026-10-25 02:43:33 relay-c invoices: done
-2026-10-25 02:43:42 relay-c thumbs: held by another worker
-2026-10-25 02:43:51 relay-a webhooks: waiting for retry
-2026-10-25 02:44:00 relay-c exports: held by another worker
-2026-10-25 02:44:09 relay-b thumbs: held by another worker
-2026-10-25 02:44:18 relay-c mail: done
-2026-10-25 02:44:27 relay-a invoices: done
-2026-10-25 02:44:36 relay-a thumbs: held by another worker
-2026-10-25 02:44:45 relay-b search-index: done
-2026-10-25 02:44:54 relay-a search-index: done
-2026-10-25 02:45:03 relay-c invoices: done
-2026-10-25 02:45:12 relay-c thumbs: held by another worker
-2026-10-25 02:45:21 relay-c search-index: done
-2026-10-25 02:45:30 relay-b invoices: done
-2026-10-25 02:45:39 relay-a exports: held by another worker
-2026-10-25 02:45:48 relay-c search-index: done
+2026-10-25 02:43:24 relay-a invoices: done
+2026-10-25 02:43:33 relay-a search-index: done
+2026-10-25 02:43:42 relay-b thumbs: held by another worker
+2026-10-25 02:43:51 relay-b invoices: done
+2026-10-25 02:44:00 relay-a search-index: done
+2026-10-25 02:44:09 relay-a webhooks: waiting for retry
+2026-10-25 02:44:18 relay-a thumbs: held by another worker
+2026-10-25 02:44:27 relay-b search-index: done
+2026-10-25 02:44:36 relay-b search-index: done
+2026-10-25 02:44:45 relay-b mail: done
+2026-10-25 02:44:54 relay-b webhooks: waiting for retry
+2026-10-25 02:45:03 relay-b webhooks: waiting for retry
+2026-10-25 02:45:12 relay-a mail: done
+2026-10-25 02:45:21 relay-a mail: done
+2026-10-25 02:45:30 relay-b thumbs: held by another worker
+2026-10-25 02:45:39 relay-a webhooks: waiting for retry
+2026-10-25 02:45:48 relay-b thumbs: held by another worker
 2026-10-25 02:45:57 relay-a mail: done
-2026-10-25 02:46:06 relay-a webhooks: waiting for retry
+2026-10-25 02:46:06 relay-a search-index: done
 2026-10-25 02:46:15 relay-a search-index: done
-2026-10-25 02:46:24 relay-c invoices: done
-2026-10-25 02:46:33 relay-a invoices: done
-2026-10-25 02:46:42 relay-c exports: held by another worker
-2026-10-25 02:46:51 relay-c search-index: done
-2026-10-25 02:47:00 relay-b search-index: done
-2026-10-25 02:47:09 relay-c search-index: done
-2026-10-25 02:47:18 relay-c exports: held by another worker
-2026-10-25 02:47:27 relay-b exports: held by another worker
-2026-10-25 02:47:36 relay-c invoices: done
-2026-10-25 02:47:45 relay-c thumbs: held by another worker
-2026-10-25 02:47:54 relay-a mail: done
-2026-10-25 02:48:03 relay-b exports: held by another worker
-2026-10-25 02:48:12 relay-b mail: done
-2026-10-25 02:48:21 relay-a exports: held by another worker
-2026-10-25 02:48:30 relay-c exports: held by another worker
-2026-10-25 02:48:30 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:48:39 relay-a search-index: done
-2026-10-25 02:48:48 relay-c search-index: done
-2026-10-25 02:48:57 relay-c search-index: done
-2026-10-25 02:49:06 relay-c thumbs: held by another worker
-2026-10-25 02:49:15 relay-a invoices: done
-2026-10-25 02:49:24 relay-c mail: done
+2026-10-25 02:46:24 relay-b thumbs: held by another worker
+2026-10-25 02:46:33 relay-a webhooks: waiting for retry
+2026-10-25 02:46:42 relay-b invoices: done
+2026-10-25 02:46:51 relay-a search-index: done
+2026-10-25 02:47:00 relay-a search-index: done
+2026-10-25 02:47:09 relay-b search-index: done
+2026-10-25 02:47:18 relay-b thumbs: held by another worker
+2026-10-25 02:47:27 relay-a webhooks: waiting for retry
+2026-10-25 02:47:36 relay-b mail: done
+2026-10-25 02:47:45 relay-b invoices: done
+2026-10-25 02:47:54 relay-b invoices: done
+2026-10-25 02:48:03 relay-a exports: held by another worker
+2026-10-25 02:48:12 relay-a exports: held by another worker
+2026-10-25 02:48:21 relay-b thumbs: held by another worker
+2026-10-25 02:48:30 relay-b invoices: done
+2026-10-25 02:48:30 db: slow query (2.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:48:39 relay-a thumbs: held by another worker
+2026-10-25 02:48:48 relay-a thumbs: held by another worker
+2026-10-25 02:48:57 relay-a exports: held by another worker
+2026-10-25 02:49:06 relay-a thumbs: held by another worker
+2026-10-25 02:49:15 relay-b exports: held by another worker
+2026-10-25 02:49:24 relay-b invoices: done
 2026-10-25 02:49:33 relay-a thumbs: held by another worker
-2026-10-25 02:49:42 relay-a exports: held by another worker
-2026-10-25 02:49:51 relay-c webhooks: waiting for retry
-2026-10-25 02:50:00 relay-a exports: held by another worker
-2026-10-25 02:50:09 relay-a thumbs: held by another worker
-2026-10-25 02:50:18 relay-a webhooks: waiting for retry
-2026-10-25 02:50:27 relay-a invoices: done
-2026-10-25 02:50:36 relay-b exports: held by another worker
-2026-10-25 02:50:45 relay-c thumbs: held by another worker
-2026-10-25 02:50:54 relay-a thumbs: held by another worker
-2026-10-25 02:51:03 relay-b mail: done
-2026-10-25 02:51:03 db: slow query (3.8s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:51:12 relay-b webhooks: waiting for retry
-2026-10-25 02:51:21 relay-c webhooks: waiting for retry
-2026-10-25 02:51:30 relay-a exports: held by another worker
-2026-10-25 02:51:39 relay-a invoices: done
-2026-10-25 02:51:48 relay-a thumbs: held by another worker
-2026-10-25 02:51:57 relay-c mail: done
-2026-10-25 02:52:06 relay-c invoices: done
-2026-10-25 02:52:15 relay-c mail: done
-2026-10-25 02:52:15 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:49:42 relay-a thumbs: held by another worker
+2026-10-25 02:49:51 relay-a invoices: done
+2026-10-25 02:50:00 relay-b invoices: done
+2026-10-25 02:50:09 relay-b mail: done
+2026-10-25 02:50:18 relay-b search-index: done
+2026-10-25 02:50:18 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:50:27 relay-b mail: done
+2026-10-25 02:50:36 relay-b search-index: done
+2026-10-25 02:50:45 relay-b webhooks: waiting for retry
+2026-10-25 02:50:54 relay-b mail: done
+2026-10-25 02:51:03 relay-a search-index: done
+2026-10-25 02:51:12 relay-a thumbs: held by another worker
+2026-10-25 02:51:21 relay-a thumbs: held by another worker
+2026-10-25 02:51:30 relay-b webhooks: waiting for retry
+2026-10-25 02:51:39 relay-b webhooks: waiting for retry
+2026-10-25 02:51:48 relay-b webhooks: waiting for retry
+2026-10-25 02:51:57 relay-a thumbs: held by another worker
+2026-10-25 02:52:06 relay-a search-index: done
+2026-10-25 02:52:15 relay-a search-index: done
 2026-10-25 02:52:24 relay-b webhooks: waiting for retry
-2026-10-25 02:52:33 relay-b exports: held by another worker
-2026-10-25 02:52:42 relay-a mail: done
-2026-10-25 02:52:51 relay-a search-index: done
-2026-10-25 02:53:00 relay-c invoices: done
-2026-10-25 02:53:09 relay-b webhooks: waiting for retry
-2026-10-25 02:53:18 relay-b exports: held by another worker
-2026-10-25 02:53:27 relay-a search-index: done
-2026-10-25 02:53:36 relay-c webhooks: waiting for retry
-2026-10-25 02:53:45 relay-a mail: done
-2026-10-25 02:53:54 relay-a thumbs: held by another worker
-2026-10-25 02:54:03 relay-b webhooks: waiting for retry
-2026-10-25 02:54:12 relay-a search-index: done
-2026-10-25 02:54:21 relay-c search-index: done
-2026-10-25 02:54:30 relay-b thumbs: held by another worker
-2026-10-25 02:54:39 relay-c thumbs: held by another worker
-2026-10-25 02:54:48 relay-b exports: held by another worker
-2026-10-25 02:54:57 relay-b invoices: done
-2026-10-25 02:55:06 relay-c webhooks: waiting for retry
-2026-10-25 02:55:15 relay-a invoices: done
-2026-10-25 02:55:15 db: slow query (1.5s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:55:24 relay-b exports: held by another worker
-2026-10-25 02:55:24 db: slow query (1.9s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:55:33 relay-a search-index: done
-2026-10-25 02:55:42 relay-a invoices: done
-2026-10-25 02:55:51 relay-a webhooks: waiting for retry
-2026-10-25 02:56:00 relay-c mail: done
-2026-10-25 02:56:09 relay-c mail: done
-2026-10-25 02:56:18 relay-a search-index: done
-2026-10-25 02:56:27 relay-b exports: held by another worker
-2026-10-25 02:56:36 relay-b mail: done
-2026-10-25 02:56:45 relay-b mail: done
-2026-10-25 02:56:54 relay-a thumbs: held by another worker
-2026-10-25 02:57:03 relay-b mail: done
-2026-10-25 02:57:12 relay-c exports: held by another worker
-2026-10-25 02:57:21 relay-b mail: done
-2026-10-25 02:57:30 relay-c webhooks: waiting for retry
-2026-10-25 02:57:39 relay-a mail: done
-2026-10-25 02:57:48 relay-b exports: held by another worker
-2026-10-25 02:57:57 relay-c search-index: done
+2026-10-25 02:52:33 relay-a webhooks: waiting for retry
+2026-10-25 02:52:42 relay-b mail: done
+2026-10-25 02:52:51 relay-a mail: done
+2026-10-25 02:53:00 relay-a invoices: done
+2026-10-25 02:53:09 relay-b thumbs: held by another worker
+2026-10-25 02:53:18 relay-b thumbs: held by another worker
+2026-10-25 02:53:27 relay-b search-index: done
+2026-10-25 02:53:36 relay-b exports: held by another worker
+2026-10-25 02:53:45 relay-a thumbs: held by another worker
+2026-10-25 02:53:54 relay-a invoices: done
+2026-10-25 02:53:54 db: slow query (1.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:54:03 relay-a thumbs: held by another worker
+2026-10-25 02:54:12 relay-b webhooks: waiting for retry
+2026-10-25 02:54:21 relay-a exports: held by another worker
+2026-10-25 02:54:30 relay-a exports: held by another worker
+2026-10-25 02:54:39 relay-a search-index: done
+2026-10-25 02:54:48 relay-a mail: done
+2026-10-25 02:54:57 relay-b mail: done
+2026-10-25 02:55:06 relay-a invoices: done
+2026-10-25 02:55:15 relay-b exports: held by another worker
+2026-10-25 02:55:24 relay-b thumbs: held by another worker
+2026-10-25 02:55:33 relay-a webhooks: waiting for retry
+2026-10-25 02:55:42 relay-b webhooks: waiting for retry
+2026-10-25 02:55:51 relay-a search-index: done
+2026-10-25 02:56:00 relay-b exports: held by another worker
+2026-10-25 02:56:09 relay-b thumbs: held by another worker
+2026-10-25 02:56:18 relay-b invoices: done
+2026-10-25 02:56:27 relay-a webhooks: waiting for retry
+2026-10-25 02:56:36 relay-b exports: held by another worker
+2026-10-25 02:56:45 relay-a invoices: done
+2026-10-25 02:56:54 relay-b invoices: done
+2026-10-25 02:57:03 relay-b webhooks: waiting for retry
+2026-10-25 02:57:12 relay-a invoices: done
+2026-10-25 02:57:21 relay-a exports: held by another worker
+2026-10-25 02:57:30 relay-b webhooks: waiting for retry
+2026-10-25 02:57:39 relay-a webhooks: waiting for retry
+2026-10-25 02:57:39 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:57:48 relay-b thumbs: held by another worker
+2026-10-25 02:57:57 relay-a exports: held by another worker
 2026-10-25 02:58:06 relay-a invoices: done
-2026-10-25 02:58:15 relay-c thumbs: held by another worker
-2026-10-25 02:58:24 relay-a exports: held by another worker
-2026-10-25 02:58:33 relay-c exports: held by another worker
-2026-10-25 02:58:42 relay-c mail: done
-2026-10-25 02:58:51 relay-b exports: held by another worker
-2026-10-25 02:59:00 relay-c exports: held by another worker
-2026-10-25 02:59:00 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 02:59:09 relay-c search-index: done
-2026-10-25 02:59:18 relay-a search-index: done
-2026-10-25 02:59:27 relay-b exports: held by another worker
-2026-10-25 02:59:36 relay-c search-index: done
-2026-10-25 02:59:45 relay-c mail: done
-2026-10-25 02:59:54 relay-b thumbs: held by another worker
-2026-10-25 03:00:03 relay-a webhooks: waiting for retry
-2026-10-25 03:00:12 relay-b search-index: done
-2026-10-25 03:00:21 relay-a invoices: done
-2026-10-25 03:00:30 relay-c mail: done
-2026-10-25 03:00:39 relay-b webhooks: waiting for retry
-2026-10-25 03:00:48 relay-b invoices: done
-2026-10-25 03:00:57 relay-b webhooks: done
-2026-10-25 03:01:06 relay-c search-index: done
-2026-10-25 03:01:15 relay-a invoices: done
-2026-10-25 03:01:24 relay-c invoices: done
-2026-10-25 03:01:33 relay-c webhooks: done
+2026-10-25 02:58:15 relay-b search-index: done
+2026-10-25 02:58:24 relay-a search-index: done
+2026-10-25 02:58:33 relay-b search-index: done
+2026-10-25 02:58:42 relay-b webhooks: waiting for retry
+2026-10-25 02:58:51 relay-b webhooks: waiting for retry
+2026-10-25 02:59:00 relay-b mail: done
+2026-10-25 02:59:09 relay-b thumbs: held by another worker
+2026-10-25 02:59:09 db: slow query (2.5s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 02:59:18 relay-b webhooks: waiting for retry
+2026-10-25 02:59:27 relay-a exports: held by another worker
+2026-10-25 02:59:36 relay-a webhooks: waiting for retry
+2026-10-25 02:59:45 relay-b search-index: done
+2026-10-25 02:59:54 relay-b invoices: done
+2026-10-25 03:00:03 relay-a thumbs: held by another worker
+2026-10-25 03:00:12 relay-a invoices: done
+2026-10-25 03:00:21 relay-a exports: done
+2026-10-25 03:00:30 relay-a exports: done
+2026-10-25 03:00:39 relay-b invoices: done
+2026-10-25 03:00:48 relay-a thumbs: done
+2026-10-25 03:00:57 relay-b invoices: done
+2026-10-25 03:00:57 db: slow query (2.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:01:06 relay-a search-index: done
+2026-10-25 03:01:15 relay-a exports: done
+2026-10-25 03:01:24 relay-a exports: done
+2026-10-25 03:01:33 relay-b webhooks: done
 2026-10-25 03:01:42 relay-b search-index: done
-2026-10-25 03:01:51 relay-a exports: done
-2026-10-25 03:02:00 relay-b webhooks: done
-2026-10-25 03:02:09 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:02:18 relay-c invoices: done
-2026-10-25 03:02:27 relay-a mail: done
-2026-10-25 03:02:36 relay-a mail: done
-2026-10-25 03:02:45 relay-c mail: done
-2026-10-25 03:02:45 db: slow query (2.7s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:02:54 relay-b thumbs: done
-2026-10-25 03:03:03 relay-a thumbs: done
-2026-10-25 03:03:12 relay-c exports: done
-2026-10-25 03:03:21 relay-b mail: done
-2026-10-25 03:03:30 relay-c webhooks: done
-2026-10-25 03:03:39 relay-b invoices: done
-2026-10-25 03:03:48 relay-a invoices: done
+2026-10-25 03:01:51 relay-b search-index: done
+2026-10-25 03:02:00 relay-a invoices: done
+2026-10-25 03:02:09 relay-a invoices: done
+2026-10-25 03:02:18 relay-a exports: done
+2026-10-25 03:02:27 relay-a webhooks: done
+2026-10-25 03:02:36 relay-a search-index: done
+2026-10-25 03:02:45 relay-a exports: done
+2026-10-25 03:02:54 relay-b webhooks: done
+2026-10-25 03:03:03 relay-a search-index: done
+2026-10-25 03:03:12 relay-a exports: done
+2026-10-25 03:03:12 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:03:21 relay-b webhooks: done
+2026-10-25 03:03:30 relay-b search-index: done
+2026-10-25 03:03:39 relay-b thumbs: done
+2026-10-25 03:03:48 relay-b exports: done
 2026-10-25 03:03:57 relay-b mail: done
-2026-10-25 03:04:06 relay-b search-index: done
-2026-10-25 03:04:15 relay-c search-index: done
+2026-10-25 03:04:06 relay-a thumbs: done
+2026-10-25 03:04:15 relay-a invoices: done
 2026-10-25 03:04:24 relay-b mail: done
-2026-10-25 03:04:33 relay-b search-index: done
-2026-10-25 03:04:42 relay-a mail: done
-2026-10-25 03:04:51 relay-b invoices: done
-2026-10-25 03:05:00 relay-a invoices: done
-2026-10-25 03:05:09 relay-b thumbs: done
-2026-10-25 03:05:18 relay-a webhooks: done
-2026-10-25 03:05:27 relay-c search-index: done
-2026-10-25 03:05:36 relay-b thumbs: done
-2026-10-25 03:05:45 relay-a exports: done
-2026-10-25 03:05:54 relay-b invoices: done
-2026-10-25 03:06:03 relay-c thumbs: done
+2026-10-25 03:04:33 relay-a invoices: done
+2026-10-25 03:04:42 relay-a thumbs: done
+2026-10-25 03:04:51 relay-b search-index: done
+2026-10-25 03:05:00 relay-b exports: done
+2026-10-25 03:05:09 relay-b exports: done
+2026-10-25 03:05:18 relay-a thumbs: done
+2026-10-25 03:05:27 relay-b exports: done
+2026-10-25 03:05:36 relay-a exports: done
+2026-10-25 03:05:45 relay-a invoices: done
+2026-10-25 03:05:54 relay-b mail: done
+2026-10-25 03:05:54 db: slow query (2.3s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:06:03 relay-a mail: done
 2026-10-25 03:06:12 relay-a search-index: done
-2026-10-25 03:06:21 relay-c invoices: done
-2026-10-25 03:06:30 relay-a mail: done
-2026-10-25 03:06:39 relay-c webhooks: done
-2026-10-25 03:06:48 relay-a mail: done
-2026-10-25 03:06:57 relay-c thumbs: done
-2026-10-25 03:07:06 relay-b thumbs: done
-2026-10-25 03:07:15 relay-b thumbs: done
-2026-10-25 03:07:24 relay-a exports: done
-2026-10-25 03:07:33 relay-c invoices: done
-2026-10-25 03:07:42 relay-a search-index: done
-2026-10-25 03:07:51 relay-a invoices: done
-2026-10-25 03:08:00 relay-a mail: done
-2026-10-25 03:08:09 relay-c thumbs: done
-2026-10-25 03:08:09 db: slow query (4.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:08:18 relay-b exports: done
-2026-10-25 03:08:27 relay-b mail: done
+2026-10-25 03:06:21 relay-a webhooks: done
+2026-10-25 03:06:30 relay-a search-index: done
+2026-10-25 03:06:39 relay-a search-index: done
+2026-10-25 03:06:48 relay-a thumbs: done
+2026-10-25 03:06:57 relay-a thumbs: done
+2026-10-25 03:07:06 relay-b invoices: done
+2026-10-25 03:07:15 relay-a search-index: done
+2026-10-25 03:07:24 relay-a mail: done
+2026-10-25 03:07:33 relay-b invoices: done
+2026-10-25 03:07:42 relay-a invoices: done
+2026-10-25 03:07:51 relay-a exports: done
+2026-10-25 03:08:00 relay-b mail: done
+2026-10-25 03:08:09 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 03:08:18 relay-a exports: done
+2026-10-25 03:08:27 relay-b invoices: done
 2026-10-25 03:08:36 relay-a invoices: done
-2026-10-25 03:08:45 relay-b thumbs: done
-2026-10-25 03:08:54 relay-a thumbs: done
-2026-10-25 03:08:54 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:09:03 relay-c exports: done
-2026-10-25 03:09:12 relay-b invoices: done
-2026-10-25 03:09:21 relay-b mail: done
-2026-10-25 03:09:30 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:09:39 relay-c search-index: done
-2026-10-25 03:09:48 relay-a thumbs: done
-2026-10-25 03:09:57 relay-a search-index: done
-2026-10-25 03:10:06 relay-a invoices: done
-2026-10-25 03:10:15 relay-a exports: done
-2026-10-25 03:10:24 relay-c thumbs: done
-2026-10-25 03:10:33 relay-b invoices: done
-2026-10-25 03:10:33 db: slow query (2.1s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:10:42 relay-c thumbs: done
+2026-10-25 03:08:45 relay-b exports: done
+2026-10-25 03:08:54 relay-b invoices: done
+2026-10-25 03:09:03 relay-a webhooks: done
+2026-10-25 03:09:12 relay-a thumbs: done
+2026-10-25 03:09:21 relay-b exports: done
+2026-10-25 03:09:30 relay-a search-index: done
+2026-10-25 03:09:39 relay-a exports: done
+2026-10-25 03:09:48 relay-b thumbs: done
+2026-10-25 03:09:57 relay-b thumbs: done
+2026-10-25 03:09:57 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:10:06 relay-c: started
+2026-10-25 03:10:15 relay-a thumbs: done
+2026-10-25 03:10:24 relay-a thumbs: done
+2026-10-25 03:10:33 relay-c mail: done
+2026-10-25 03:10:42 relay-a mail: done
 2026-10-25 03:10:51 relay-a mail: done
-2026-10-25 03:11:00 relay-b thumbs: done
-2026-10-25 03:11:00 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:11:09 relay-c mail: done
-2026-10-25 03:11:18 relay-c mail: done
-2026-10-25 03:11:27 relay-a exports: done
-2026-10-25 03:11:36 relay-b invoices: done
-2026-10-25 03:11:45 relay-c invoices: done
-2026-10-25 03:11:54 relay-a search-index: done
-2026-10-25 03:12:03 relay-b exports: done
-2026-10-25 03:12:12 relay-c search-index: done
+2026-10-25 03:11:00 relay-b exports: done
+2026-10-25 03:11:09 relay-a search-index: done
+2026-10-25 03:11:18 relay-c invoices: done
+2026-10-25 03:11:27 relay-c invoices: done
+2026-10-25 03:11:36 relay-b mail: done
+2026-10-25 03:11:45 relay-a mail: done
+2026-10-25 03:11:54 relay-a mail: done
+2026-10-25 03:12:03 relay-a exports: done
+2026-10-25 03:12:12 relay-b search-index: done
 2026-10-25 03:12:21 relay-a invoices: done
-2026-10-25 03:12:30 relay-b thumbs: done
-2026-10-25 03:12:39 relay-a invoices: done
-2026-10-25 03:12:48 relay-c exports: done
-2026-10-25 03:12:57 relay-a webhooks: done
-2026-10-25 03:13:06 relay-c exports: done
-2026-10-25 03:13:15 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:13:15 db: slow query (1.9s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:13:24 relay-a exports: done
-2026-10-25 03:13:33 relay-c exports: done
-2026-10-25 03:13:42 relay-b invoices: done
-2026-10-25 03:13:51 relay-b webhooks: done
-2026-10-25 03:14:00 relay-b search-index: done
-2026-10-25 03:14:09 relay-c invoices: done
-2026-10-25 03:14:18 relay-c webhooks: done
-2026-10-25 03:14:27 relay-c search-index: done
-2026-10-25 03:14:36 relay-a webhooks: done
-2026-10-25 03:14:36 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:14:45 relay-a thumbs: done
-2026-10-25 03:14:54 relay-b invoices: done
-2026-10-25 03:15:03 relay-c thumbs: done
-2026-10-25 03:15:12 relay-c mail: done
-2026-10-25 03:15:21 relay-b search-index: done
-2026-10-25 03:15:30 relay-c search-index: done
-2026-10-25 03:15:39 relay-c invoices: done
-2026-10-25 03:15:48 relay-b search-index: done
-2026-10-25 03:15:57 relay-a thumbs: done
-2026-10-25 03:16:06 relay-a webhooks: done
-2026-10-25 03:16:15 relay-a invoices: done
+2026-10-25 03:12:30 relay-c invoices: done
+2026-10-25 03:12:39 relay-b mail: done
+2026-10-25 03:12:48 relay-b invoices: done
+2026-10-25 03:12:57 relay-c search-index: done
+2026-10-25 03:13:06 relay-a exports: done
+2026-10-25 03:13:15 relay-b exports: done
+2026-10-25 03:13:24 relay-b mail: done
+2026-10-25 03:13:33 relay-c search-index: done
+2026-10-25 03:13:42 relay-c webhooks: done
+2026-10-25 03:13:51 relay-a webhooks: done
+2026-10-25 03:14:00 relay-c mail: done
+2026-10-25 03:14:09 relay-c mail: done
+2026-10-25 03:14:18 relay-c mail: done
+2026-10-25 03:14:27 relay-a exports: done
+2026-10-25 03:14:36 relay-c search-index: done
+2026-10-25 03:14:45 relay-b search-index: done
+2026-10-25 03:14:54 relay-a search-index: done
+2026-10-25 03:15:03 relay-a webhooks: done
+2026-10-25 03:15:12 relay-b mail: done
+2026-10-25 03:15:21 relay-a thumbs: done
+2026-10-25 03:15:30 relay-a invoices: done
+2026-10-25 03:15:39 relay-a mail: done
+2026-10-25 03:15:48 relay-c mail: done
+2026-10-25 03:15:57 relay-a invoices: done
+2026-10-25 03:16:06 relay-a invoices: done
+2026-10-25 03:16:15 relay-b search-index: done
+2026-10-25 03:16:15 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
 2026-10-25 03:16:24 relay-a exports: done
-2026-10-25 03:16:33 relay-b exports: done
-2026-10-25 03:16:42 relay-c invoices: done
-2026-10-25 03:16:51 relay-b webhooks: done
-2026-10-25 03:17:00 relay-b mail: done
-2026-10-25 03:17:09 relay-b mail: done
-2026-10-25 03:17:09 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:17:18 relay-c webhooks: done
-2026-10-25 03:17:27 relay-b exports: done
-2026-10-25 03:17:36 relay-c mail: done
-2026-10-25 03:17:45 relay-b webhooks: done
-2026-10-25 03:17:54 relay-b mail: done
-2026-10-25 03:18:03 relay-a mail: done
-2026-10-25 03:18:12 relay-b invoices: done
-2026-10-25 03:18:12 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:18:21 relay-c invoices: done
-2026-10-25 03:18:30 relay-c exports: done
-2026-10-25 03:18:39 relay-c exports: done
-2026-10-25 03:18:48 relay-b invoices: done
-2026-10-25 03:18:57 relay-b webhooks: done
-2026-10-25 03:19:06 relay-a webhooks: done
-2026-10-25 03:19:15 relay-a mail: done
-2026-10-25 03:19:24 relay-c search-index: done
-2026-10-25 03:19:33 relay-c thumbs: done
-2026-10-25 03:19:33 db: slow query (1.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:19:42 relay-b search-index: done
-2026-10-25 03:19:51 relay-c thumbs: done
-2026-10-25 03:20:00 relay-b search-index: done
-2026-10-25 03:20:09 relay-a mail: done
-2026-10-25 03:20:18 relay-b search-index: done
-2026-10-25 03:20:27 relay-c webhooks: done
-2026-10-25 03:20:36 relay-a search-index: done
-2026-10-25 03:20:45 relay-c exports: done
-2026-10-25 03:20:45 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:20:54 relay-b exports: done
-2026-10-25 03:21:03 relay-b webhooks: done
-2026-10-25 03:21:12 relay-b webhooks: done
-2026-10-25 03:21:21 relay-b exports: done
-2026-10-25 03:21:30 relay-c webhooks: done
-2026-10-25 03:21:39 relay-c webhooks: done
-2026-10-25 03:21:39 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:21:48 relay-a thumbs: done
-2026-10-25 03:21:57 relay-c exports: done
+2026-10-25 03:16:33 relay-b webhooks: done
+2026-10-25 03:16:42 relay-c search-index: done
+2026-10-25 03:16:51 relay-a webhooks: done
+2026-10-25 03:17:00 relay-c invoices: done
+2026-10-25 03:17:09 relay-a search-index: done
+2026-10-25 03:17:18 relay-a webhooks: done
+2026-10-25 03:17:27 relay-b thumbs: done
+2026-10-25 03:17:36 relay-c webhooks: done
+2026-10-25 03:17:45 relay-a invoices: done
+2026-10-25 03:17:54 relay-b webhooks: done
+2026-10-25 03:18:03 relay-a exports: done
+2026-10-25 03:18:03 db: slow query (2.5s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:18:12 relay-a exports: done
+2026-10-25 03:18:21 relay-c thumbs: done
+2026-10-25 03:18:30 relay-b search-index: done
+2026-10-25 03:18:39 relay-c mail: done
+2026-10-25 03:18:48 relay-a webhooks: done
+2026-10-25 03:18:57 relay-c mail: done
+2026-10-25 03:19:06 relay-b mail: done
+2026-10-25 03:19:15 relay-b search-index: done
+2026-10-25 03:19:24 relay-b exports: done
+2026-10-25 03:19:33 relay-c webhooks: done
+2026-10-25 03:19:42 relay-c thumbs: done
+2026-10-25 03:19:51 relay-c invoices: done
+2026-10-25 03:20:00 relay-a exports: done
+2026-10-25 03:20:09 relay-b invoices: done
+2026-10-25 03:20:18 relay-a exports: done
+2026-10-25 03:20:27 relay-b search-index: done
+2026-10-25 03:20:36 relay-b exports: done
+2026-10-25 03:20:45 relay-a thumbs: done
+2026-10-25 03:20:54 relay-c mail: done
+2026-10-25 03:21:03 relay-b exports: done
+2026-10-25 03:21:12 relay-a exports: done
+2026-10-25 03:21:21 relay-a thumbs: done
+2026-10-25 03:21:30 relay-b search-index: done
+2026-10-25 03:21:39 relay-b invoices: done
+2026-10-25 03:21:48 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 03:21:57 relay-a webhooks: waiting for retry
 2026-10-25 03:22:06 relay-a search-index: done
-2026-10-25 03:22:15 relay-c exports: done
-2026-10-25 03:22:24 relay-a exports: done
-2026-10-25 03:22:33 relay-b mail: done
-2026-10-25 03:22:42 relay-c webhooks: done
-2026-10-25 03:22:51 relay-a mail: done
-2026-10-25 03:23:00 relay-b webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:23:09 relay-c mail: done
-2026-10-25 03:23:18 relay-b webhooks: done
-2026-10-25 03:23:27 relay-b thumbs: done
-2026-10-25 03:23:36 relay-b exports: done
-2026-10-25 03:23:45 relay-a search-index: done
-2026-10-25 03:23:54 relay-b mail: done
-2026-10-25 03:24:03 relay-a thumbs: done
-2026-10-25 03:24:12 relay-a thumbs: done
-2026-10-25 03:24:21 relay-b search-index: done
-2026-10-25 03:24:30 relay-b search-index: done
-2026-10-25 03:24:39 relay-b search-index: done
-2026-10-25 03:24:48 relay-a invoices: done
-2026-10-25 03:24:57 relay-a exports: done
-2026-10-25 03:25:06 relay-b invoices: done
-2026-10-25 03:25:15 relay-c mail: done
-2026-10-25 03:25:24 relay-b mail: done
-2026-10-25 03:25:33 relay-b invoices: done
+2026-10-25 03:22:15 relay-c thumbs: done
+2026-10-25 03:22:24 relay-b mail: done
+2026-10-25 03:22:33 relay-b thumbs: done
+2026-10-25 03:22:42 relay-b exports: done
+2026-10-25 03:22:51 relay-c thumbs: done
+2026-10-25 03:23:00 relay-a invoices: done
+2026-10-25 03:23:09 relay-c thumbs: done
+2026-10-25 03:23:18 relay-a invoices: done
+2026-10-25 03:23:18 db: slow query (1.9s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:23:27 relay-c search-index: done
+2026-10-25 03:23:36 relay-b invoices: done
+2026-10-25 03:23:45 relay-c invoices: done
+2026-10-25 03:23:54 relay-b thumbs: done
+2026-10-25 03:24:03 relay-a webhooks: done
+2026-10-25 03:24:12 relay-a webhooks: done
+2026-10-25 03:24:21 relay-c mail: done
+2026-10-25 03:24:30 relay-c exports: done
+2026-10-25 03:24:30 db: slow query (2.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:24:39 relay-b exports: done
+2026-10-25 03:24:39 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:24:48 relay-c invoices: done
+2026-10-25 03:24:57 relay-b exports: done
+2026-10-25 03:25:06 relay-c mail: done
+2026-10-25 03:25:15 relay-b invoices: done
+2026-10-25 03:25:24 relay-c invoices: done
+2026-10-25 03:25:33 relay-b mail: done
 2026-10-25 03:25:42 relay-c exports: done
-2026-10-25 03:25:51 relay-c webhooks: done
-2026-10-25 03:26:00 relay-c exports: done
-2026-10-25 03:26:09 relay-a mail: done
-2026-10-25 03:26:18 relay-c thumbs: done
-2026-10-25 03:26:27 relay-c webhooks: done
-2026-10-25 03:26:36 relay-b webhooks: done
-2026-10-25 03:26:45 relay-c mail: done
-2026-10-25 03:26:54 relay-b mail: done
-2026-10-25 03:27:03 relay-a search-index: done
-2026-10-25 03:27:03 db: slow query (3.3s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:27:12 relay-c invoices: done
-2026-10-25 03:27:21 relay-c exports: done
-2026-10-25 03:27:21 db: slow query (1.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:25:51 relay-a invoices: done
+2026-10-25 03:26:00 relay-b webhooks: done
+2026-10-25 03:26:09 relay-b thumbs: done
+2026-10-25 03:26:18 relay-a search-index: done
+2026-10-25 03:26:27 relay-c search-index: done
+2026-10-25 03:26:36 relay-c mail: done
+2026-10-25 03:26:45 relay-a search-index: done
+2026-10-25 03:26:54 relay-a mail: done
+2026-10-25 03:27:03 relay-b mail: done
+2026-10-25 03:27:12 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 03:27:21 relay-c mail: done
 2026-10-25 03:27:30 relay-c thumbs: done
-2026-10-25 03:27:39 relay-c thumbs: done
-2026-10-25 03:27:48 relay-c mail: done
-2026-10-25 03:27:57 relay-b mail: done
-2026-10-25 03:28:06 relay-c mail: done
-2026-10-25 03:28:15 relay-a invoices: done
-2026-10-25 03:28:24 relay-a mail: done
-2026-10-25 03:28:33 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:28:42 relay-b search-index: done
-2026-10-25 03:28:51 relay-b thumbs: done
-2026-10-25 03:29:00 relay-a search-index: done
-2026-10-25 03:29:09 relay-a webhooks: done
-2026-10-25 03:29:18 relay-a thumbs: done
-2026-10-25 03:29:27 relay-c mail: done
-2026-10-25 03:29:27 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:29:36 relay-c invoices: done
-2026-10-25 03:29:45 relay-b thumbs: done
-2026-10-25 03:29:54 relay-b search-index: done
-2026-10-25 03:30:03 relay-b thumbs: done
-2026-10-25 03:30:12 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:30:21 relay-c thumbs: done
-2026-10-25 03:30:30 relay-b mail: done
-2026-10-25 03:30:39 relay-b thumbs: done
-2026-10-25 03:30:48 relay-b webhooks: done
-2026-10-25 03:30:57 relay-c mail: done
-2026-10-25 03:31:06 relay-b search-index: done
-2026-10-25 03:31:15 relay-a mail: done
-2026-10-25 03:31:24 relay-a search-index: done
-2026-10-25 03:31:33 relay-a exports: done
-2026-10-25 03:31:42 relay-c exports: done
-2026-10-25 03:31:51 relay-b webhooks: done
-2026-10-25 03:32:00 relay-b exports: done
-2026-10-25 03:32:09 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:32:18 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:32:27 relay-c invoices: done
-2026-10-25 03:32:36 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:32:45 relay-a thumbs: done
-2026-10-25 03:32:54 relay-a webhooks: done
-2026-10-25 03:33:03 relay-a invoices: done
-2026-10-25 03:33:12 relay-c invoices: done
-2026-10-25 03:33:21 relay-c exports: done
-2026-10-25 03:33:30 relay-a thumbs: done
-2026-10-25 03:33:39 relay-a webhooks: done
-2026-10-25 03:33:48 relay-a invoices: done
-2026-10-25 03:33:57 relay-a search-index: done
-2026-10-25 03:33:57 db: slow query (1.6s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:34:06 relay-b webhooks: done
-2026-10-25 03:34:15 relay-a thumbs: done
-2026-10-25 03:34:24 relay-c thumbs: done
-2026-10-25 03:34:33 relay-c mail: done
-2026-10-25 03:34:33 db: slow query (3.2s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:34:42 relay-a webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:34:51 relay-b webhooks: done
-2026-10-25 03:35:00 relay-b exports: done
-2026-10-25 03:35:09 relay-b invoices: done
-2026-10-25 03:35:18 relay-a thumbs: done
-2026-10-25 03:35:27 relay-c search-index: done
-2026-10-25 03:35:36 relay-c exports: done
-2026-10-25 03:35:45 relay-c webhooks: failed (502 from upstream), retry in 20s
-2026-10-25 03:35:54 relay-c webhooks: done
+2026-10-25 03:27:39 relay-a search-index: done
+2026-10-25 03:27:48 relay-a mail: done
+2026-10-25 03:27:57 relay-c webhooks: failed (502 from upstream), retry in 40s
+2026-10-25 03:28:06 relay-c webhooks: waiting for retry
+2026-10-25 03:28:15 relay-a thumbs: done
+2026-10-25 03:28:24 relay-b invoices: done
+2026-10-25 03:28:33 relay-c search-index: done
+2026-10-25 03:28:42 relay-b mail: done
+2026-10-25 03:28:51 relay-a search-index: done
+2026-10-25 03:29:00 relay-a thumbs: done
+2026-10-25 03:29:09 relay-b thumbs: done
+2026-10-25 03:29:18 relay-c thumbs: done
+2026-10-25 03:29:27 relay-c exports: done
+2026-10-25 03:29:36 relay-c search-index: done
+2026-10-25 03:29:45 relay-a thumbs: done
+2026-10-25 03:29:54 relay-c webhooks: done
+2026-10-25 03:30:03 relay-a exports: done
+2026-10-25 03:30:12 relay-a exports: done
+2026-10-25 03:30:21 relay-c mail: done
+2026-10-25 03:30:30 relay-c search-index: done
+2026-10-25 03:30:39 relay-b mail: done
+2026-10-25 03:30:39 db: slow query (2.1s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:30:48 relay-a exports: done
+2026-10-25 03:30:57 relay-b exports: done
+2026-10-25 03:31:06 relay-a exports: done
+2026-10-25 03:31:15 relay-b exports: done
+2026-10-25 03:31:24 relay-a invoices: done
+2026-10-25 03:31:33 relay-c exports: done
+2026-10-25 03:31:42 relay-c search-index: done
+2026-10-25 03:31:51 relay-a webhooks: done
+2026-10-25 03:32:00 relay-c exports: done
+2026-10-25 03:32:09 relay-a exports: done
+2026-10-25 03:32:18 relay-b invoices: done
+2026-10-25 03:32:27 relay-b exports: done
+2026-10-25 03:32:36 relay-a mail: done
+2026-10-25 03:32:45 relay-c invoices: done
+2026-10-25 03:32:54 relay-a exports: done
+2026-10-25 03:33:03 relay-c search-index: done
+2026-10-25 03:33:03 db: slow query (1.7s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:33:12 relay-b thumbs: done
+2026-10-25 03:33:12 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:33:21 relay-a invoices: done
+2026-10-25 03:33:30 relay-b webhooks: failed (502 from upstream), retry in 20s
+2026-10-25 03:33:39 relay-a webhooks: waiting for retry
+2026-10-25 03:33:48 relay-b search-index: done
+2026-10-25 03:33:57 relay-b mail: done
+2026-10-25 03:34:06 relay-a search-index: done
+2026-10-25 03:34:15 relay-b exports: done
+2026-10-25 03:34:24 relay-b thumbs: done
+2026-10-25 03:34:33 relay-c exports: done
+2026-10-25 03:34:42 relay-b invoices: done
+2026-10-25 03:34:51 relay-a thumbs: done
+2026-10-25 03:35:00 relay-c thumbs: done
+2026-10-25 03:35:09 relay-b webhooks: done
+2026-10-25 03:35:18 relay-c search-index: done
+2026-10-25 03:35:27 relay-c webhooks: done
+2026-10-25 03:35:36 relay-b mail: done
+2026-10-25 03:35:45 relay-a invoices: done
+2026-10-25 03:35:54 relay-a exports: done
 2026-10-25 03:36:03 relay-a exports: done
-2026-10-25 03:36:12 relay-a mail: done
-2026-10-25 03:36:21 relay-b mail: done
-2026-10-25 03:36:21 db: slow query (3.4s) SELECT * FROM deliveries WHERE state = 'queued'
-2026-10-25 03:36:30 relay-c thumbs: done
-2026-10-25 03:36:39 relay-a webhooks: done
-2026-10-25 03:36:48 relay-c thumbs: done
-2026-10-25 03:36:57 relay-a thumbs: done
-2026-10-25 03:37:06 relay-c exports: done
-2026-10-25 03:37:15 relay-c exports: done
-2026-10-25 03:37:24 relay-b exports: done
-2026-10-25 03:37:33 relay-a webhooks: done
-2026-10-25 03:37:42 relay-b thumbs: done
-2026-10-25 03:37:51 relay-a invoices: done
-2026-10-25 03:38:00 relay-b exports: done
-2026-10-25 03:38:09 relay-a exports: done
-2026-10-25 03:38:18 relay-a webhooks: done
-2026-10-25 03:38:27 relay-c webhooks: done
-2026-10-25 03:38:36 relay-c search-index: done
-2026-10-25 03:38:45 relay-a webhooks: done
-2026-10-25 03:38:54 relay-b mail: done
-2026-10-25 03:39:03 relay-c thumbs: done
-2026-10-25 03:39:12 relay-c thumbs: done
-2026-10-25 03:39:21 relay-a exports: done
-2026-10-25 03:39:30 relay-c thumbs: done
-2026-10-25 03:39:39 relay-b mail: done
-2026-10-25 03:39:48 relay-c webhooks: done
-2026-10-25 03:39:57 relay-a invoices: done
+2026-10-25 03:36:12 relay-c webhooks: done
+2026-10-25 03:36:21 relay-b exports: done
+2026-10-25 03:36:30 relay-b webhooks: done
+2026-10-25 03:36:39 relay-b exports: done
+2026-10-25 03:36:48 relay-a invoices: done
+2026-10-25 03:36:57 relay-c mail: done
+2026-10-25 03:37:06 relay-b invoices: done
+2026-10-25 03:37:15 relay-c thumbs: done
+2026-10-25 03:37:24 relay-c exports: done
+2026-10-25 03:37:33 relay-b invoices: done
+2026-10-25 03:37:42 relay-c search-index: done
+2026-10-25 03:37:51 relay-b mail: done
+2026-10-25 03:38:00 relay-a search-index: done
+2026-10-25 03:38:09 relay-b mail: done
+2026-10-25 03:38:09 db: slow query (2.8s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:38:18 relay-c mail: done
+2026-10-25 03:38:27 relay-c mail: done
+2026-10-25 03:38:27 db: slow query (2.6s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:38:36 relay-a invoices: done
+2026-10-25 03:38:45 relay-b exports: done
+2026-10-25 03:38:54 relay-c thumbs: done
+2026-10-25 03:39:03 relay-b exports: done
+2026-10-25 03:39:03 db: slow query (2.0s) SELECT * FROM deliveries WHERE state = 'queued'
+2026-10-25 03:39:12 relay-b exports: done
+2026-10-25 03:39:21 relay-c exports: done
+2026-10-25 03:39:30 relay-c exports: done
+2026-10-25 03:39:39 relay-c webhooks: done
+2026-10-25 03:39:48 relay-c invoices: done
+2026-10-25 03:39:57 relay-b webhooks: done

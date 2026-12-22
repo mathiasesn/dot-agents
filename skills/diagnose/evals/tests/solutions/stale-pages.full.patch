@@ -1,12 +1,31 @@
 diff --git a/kiln/build.py b/kiln/build.py
-index 6fa1f7c..f38321e 100644
+index 6fa1f7c..a6aea25 100644
 --- a/kiln/build.py
 +++ b/kiln/build.py
-@@ -21,5 +21,8 @@ def build(root):
+@@ -10,16 +10,22 @@ def build(root):
+     root = Path(root)
+     renderer = Renderer(root, json.loads((root / "site.json").read_text(encoding="utf-8")))
+     index = Index(root)
++    pages = {path.relative_to(root / "pages").as_posix(): path for path in sorted((root / "pages").rglob("*.html"))}
++    stale = [page for page in pages if not ((root / "out" / page).exists() and index.fresh(page))]
++    # Forget them first, so that a build that dies halfway renders them again next time.
++    for page in stale:
++        index.pages.pop(page, None)
++    index.save()
+     rendered = []
+-    for path in sorted((root / "pages").rglob("*.html")):
+-        page = path.relative_to(root / "pages").as_posix()
+-        target = root / "out" / page
+-        if target.exists() and index.fresh(page):
+-            continue
++    for page in stale:
++        path, target = pages[page], root / "out" / page
+         text, used = renderer.page(path)
+         target.parent.mkdir(parents=True, exist_ok=True)
          target.write_text(text, encoding="utf-8")
          index.record(page, used)
          rendered.append(page)
-+    for page in set(index.pages) - {p.relative_to(root / "pages").as_posix() for p in (root / "pages").rglob("*.html")}:
++    for page in set(index.pages) - set(pages):
 +        (root / "out" / page).unlink(missing_ok=True)
 +        del index.pages[page]
      index.save()

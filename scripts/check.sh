@@ -28,6 +28,9 @@ run_py skills/prs/scripts/test_prs.py
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
 
+echo "==> diagnose eval cases"
+run_py skills/diagnose/evals/tests/check_cases.py
+
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
   se_out=$(mktemp -d)
