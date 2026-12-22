@@ -1,5 +1,5 @@
 ---
-description: Build a change and review-fix it until no blocking findings remain, then draft the PR. Use when a task, an approved plan-task spec or a Jira key is ready to implement end to end. Replaces orchestrate → full-review → triage loops.
+description: Build a change and review-fix it until no blocking findings remain, then draft the PR. Use when a task, an approved plan-task spec or a Jira key is ready to implement end to end.
 argument-hint: "[task | spec path | Jira key]"
 disable-model-invocation: true
 ---

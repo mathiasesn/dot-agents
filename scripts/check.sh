@@ -24,6 +24,7 @@ shellcheck -x -P .githooks .githooks/pre-commit .githooks/commit-msg .githooks/p
 echo "==> unit tests"
 run_py scripts/test_sync.py
 run_py skills/prs/scripts/test_prs.py
+run_py skills/learn-from-prs/scripts/test_dump.py
 
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js

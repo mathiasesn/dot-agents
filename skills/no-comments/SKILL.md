@@ -15,6 +15,7 @@ Terms:
 ## Prerequisites
 
 - Agent `~/.claude/agents/comment-sicko.md`; skills `why`, `architect`, `principle-fix-root-causes`, `principle-redesign-from-first-principles`.
+- The Skill tool can't launch those four skills. Where a step names one, read `~/.claude/skills/<name>/SKILL.md` and follow it.
 - A git repo with a diff, or files named by the caller.
 
 ## Scope
