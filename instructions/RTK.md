@@ -14,6 +14,6 @@ rtk proxy <cmd>       # Execute raw command without filtering (for debugging)
 ## Hook-Based Usage
 
 All other commands are automatically rewritten by the Claude Code hook.
-Example: `git status` → `rtk git status` (transparent, 0 tokens overhead)
+Example: `git status` → `rtk git status` (0 tokens overhead)
 
-When exact output matters (`--help`, `--porcelain`, `ps`), run `rtk proxy <cmd>`. The rewritten output can be compacted or truncated.
+When exact output matters (`--help`, `--porcelain`, `ps`), run `rtk proxy <cmd>`. The rewritten output can be compacted or truncated. Do the same for `find` with compound expressions (`-not`, `-exec`), which `rtk find` rejects.

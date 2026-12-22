@@ -398,13 +398,15 @@ class HookTest(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
-        self.git("init", "-q")
         blocklist = self.repo / ".blocklist"
+        # In a pre-commit hook, git sets GIT_DIR and GIT_INDEX_FILE: with them, these tests change the real repo.
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                    "DOT_AGENTS_BLOCKLIST": str(blocklist)}
+        self.git("init", "-q")
         blocklist.write_text("internal-host-[0-9]+\n")
-        self.env = {**os.environ, "DOT_AGENTS_BLOCKLIST": str(blocklist)}
 
     def git(self, *args):
-        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), *args], env=self.env, check=True, capture_output=True)
 
     def hook_result(self, name, *args, env=None):
         e = {**self.env, **(env or {})}

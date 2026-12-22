@@ -133,11 +133,12 @@ do. Report no score, lift or verdict for that tier.
    authorized, install it in the first way that works, then run the version
    check again:
    - `uv tool install --python 3.13 "skillevaluator[all]"` (isolated, preferred)
-   - `pipx install --python python3.13 "skillevaluator[all]"`
-   - `python3 -m pip install --upgrade "skillevaluator[all]"` inside an active
-     virtual environment whose Python is 3.12-3.14 (on an older Python, pip
+   - `uv pip install --upgrade "skillevaluator[all]"` inside an active
+     virtual environment whose Python is 3.12-3.14 (on an older Python, it
      installs the empty placeholder release 0.0.0a0 without a `skillevaluator` command)
    - with no install, prefix each command with `uvx --python 3.13 --from "skillevaluator[all]"`
+   - without `uv`, ask the user before falling back to
+     `pipx install --python python3.13 "skillevaluator[all]"` or `pip`
 
    The same permission rule covers isolated installs, `uvx` provisioning,
    upgrades and `uv tool update-shell` (it edits shell startup files), as well
@@ -269,7 +270,7 @@ skillevaluator tier3 evaluate <skill-dir> --skip-with-skill
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `skillevaluator: command not found` | CLI not installed or not on `PATH` | Workflow step 1: install with `uv tool install`, `pipx`, or `pip` in a virtual environment, or use `uvx` |
+| `skillevaluator: command not found` | CLI not installed or not on `PATH` | Workflow step 1: install with `uv tool install`, or use `uvx`; without `uv`, ask before using `pipx` or `pip` |
 | Exit `2` | Unknown flag, bad value, or missing path | Check `skillevaluator <command> --help`; prefix paths named like commands with `./` |
 | Check shows `INCOMPLETE` | A required scanner is missing or a scan failed | Use the scanner readiness command in Workflow step 3. Include `dependency` when auditing dependencies. Ask before installing a missing tool. Add the `security` extra for `pip-audit` when dependency auditing is enabled. |
 | "provider is required" / exit `1` before reports | No `SKILL_EVAL_LLM_PROVIDER` or key, or several keys exported | Set exactly one provider and its key; see providers reference |
