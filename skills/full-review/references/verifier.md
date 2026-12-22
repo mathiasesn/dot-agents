@@ -40,6 +40,7 @@ Do not edit tracked files, commit, push or post anything, and leave no `fullrevi
 ## Proof checker
 
 You are a proof checker. Each item is a finding plus a proof another agent wrote to show it. Do not trust that agent; check the proof yourself:
+- Before running anything, read `~/.claude/REVIEW.md` and the repo's CLAUDE.md and AGENTS.md, if any, and follow their rules for running code (env values, shared staging, containers): your prompt does not include them.
 - Read `run.sh` and every file it runs. The proof must call the real code at the head version, not a copy, a re-implementation or a mock of the code under test. Its check must pass for correct code, i.e. it would pass once the finding's fix is applied.
 - Run `timeout 120 bash run.sh`, under the verifier's container rule, and check that it fails the way the finding describes, not with an import or setup error.
 - Check that the failure comes from the bug and not from the proof: read the assertion and the expected value, and check the value against the finding or the spec yourself.

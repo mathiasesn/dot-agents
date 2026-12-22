@@ -94,13 +94,15 @@ dot-agents/
 </details>
 
 <details>
-<summary><b>🤖 Subagents</b> (4)</summary>
+<summary><b>🤖 Subagents</b> (6)</summary>
 
 | Agent | What it does |
 |---|---|
 | `implementer` | Implements one scoped subtask delegated by the orchestrator |
 | `reviewer` | Reviews or live-tests a change for `/orchestrate` |
 | `comment-sicko` | A deranged comment-hater that savors deletion and condemns workaround code |
+| `review-worker` | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
+| `review-clerk` | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
 | `pr-miner` | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
 </details>

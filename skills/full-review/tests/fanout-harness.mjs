@@ -6,24 +6,30 @@ const src = readFileSync(process.argv[2] || `${homedir()}/.claude/workflows/full
 const F = (severity, path, behavioral, raisedBy = ['ocr']) => ({ severity, path, lines: '1-2', category: 'bug', title: path, problem: 'p', impact: 'i', fix: 'f', raisedBy, live: 'not tested', behavioral })
 const res = (...r) => ({ results: r.map(([n, verdict, detail, proof, behavioral, regression]) => ({ n, verdict, detail, ...(proof ? { proof } : {}), ...(behavioral === undefined ? {} : { behavioral }), ...(regression ? { regression } : {}) })) })
 const merged = findings => ({ findings, reviewers: [], liveHeader: [], leftovers: [], semgrepSuppressed: [], semgrepFailed: '' })
-const baseArgs = { repoDir: '/r', diffCmd: 'git diff a..b', contextFile: '/c.md', scratchpad: '/s', skillDir: '/skill', reviewers: ['ocr', 'live', 'context'].map(key => ({ key, prompt: key })) }
+const baseArgs = { repoDir: '/r', diffCmd: 'git diff a..b', contextFile: '/c.md', scratchpad: '/s', skillDir: '/skill', reviewers: ['ocr', 'live', 'context', 'codex'].map(key => ({ key, prompt: key })) }
 const parallel = ts => Promise.all(ts.map(t => t().catch(() => null)))
 const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => { let v = it; try { for (const s of stages) v = await s(v, it, i); return v } catch { return null } }))
 
 // Runs the workflow; handler(label, prompt, opts, tries) answers each agent call (throw = agent error).
-async function runWf(handler, args = baseArgs) {
-  const calls = [], tries = {}, prompts = {}
+// installed = false: the review-* agent types do not exist on this machine.
+async function runWf(handler, args = baseArgs, installed = true) {
+  const types = [], calls = [], tries = {}, prompts = {}
   const agent = async (prompt, o) => {
-    assert.equal(o.agentType, 'general-purpose')
+    if (!installed && o.agentType !== 'general-purpose') throw new Error(`agent({agentType}): agent type '${o.agentType}' not found. Available agents: general-purpose`)
     calls.push(o.label)
     tries[o.label] = (tries[o.label] || 0) + 1
+    const slim = /^(merge|proof-check)/.test(o.label) ? 'review-clerk' : /^(verify|second-look|review:(context|codex)$)/.test(o.label) ? 'review-worker' : 'general-purpose'
+    types.push([o.label, o.agentType, installed && tries[o.label] === 1 ? slim : 'general-purpose'])
     prompts[o.label] = prompt
+    if (tries[o.label] === 1 && /^(review:context|proof-check:1)$/.test(o.label)) throw new Error('first try fails')
     if (o.label.startsWith('review:') && o.label !== 'review:live') return 'NO FINDINGS'
     if (o.label === 'review:live') throw new Error('boom')
     return handler(o.label, prompt, o, tries[o.label])
   }
   const body = new Function('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', `return (async () => {${src}})()`)
   const out = await body(agent, parallel, pipeline, () => {}, () => {}, args)
+  // Checked here, not in agent(): the workflow catches and retries anything agent() throws
+  for (const [label, got, want] of types) assert.equal(got, want, `${label}: slim type first, general-purpose on retry`)
   return { out, calls, tries, prompts, by: Object.fromEntries(out.findings.map(f => [f.n, f])) }
 }
 const unexpected = l => { throw new Error('unexpected ' + l) }
@@ -121,6 +127,19 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
     unexpected(l)
   })
   assert.deepEqual([out.verifyFailed, by[1].bucket, by[1].verified], [true, 'unverified', 'no (verifier failed)'])
+}
+
+// Missing review-* types fall back at once, so a one-off error still gets its retry
+{
+  const { by, tries } = await runWf((l, p, o, t) => {
+    if (t === 1 && (l === 'merge' || l === 'verify:1')) throw new Error('529 overloaded')
+    if (l === 'merge') return merged([F('medium', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, baseArgs, false)
+  assert.deepEqual(['review:context', 'merge', 'verify:1', 'proof-check:1'].map(l => tries[l]), [2, 2, 2, 2])
+  assert.equal(by[1].bucket, 'main')
 }
 
 // E: merge failing twice, and missing args, are rejected

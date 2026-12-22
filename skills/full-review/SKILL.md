@@ -43,15 +43,17 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 
 ## Models
 
-Every Agent call in this skill sets `model` and `effort` explicitly, following this table. Sonnet always runs at `effort: "high"` (or `"max"`), never lower.
+Every Agent call in this skill sets `subagent_type`, `model` and `effort` explicitly, following this table. Sonnet always runs at `effort: "high"` (or `"max"`), never lower. If a `review-*` type is not installed, use `general-purpose`; a retry after a failure always uses it too.
 
-| Agent | `model` | `effort` |
-|---|---|---|
-| context reviewer | `"opus"` | omit (inherits this thread's) |
-| code-review, ocr, security, live tester, codex (it only runs the `codex` CLI) | `"sonnet"` | `"high"` |
-| verifier | `"sonnet"` | `"high"` |
-| verifier second look (below) | `"opus"` | omit |
-| proof checker | `"sonnet"` | `"high"` |
+| Agent | `subagent_type` | `model` | `effort` |
+|---|---|---|---|
+| context reviewer | `review-worker` | `"opus"` | omit (inherits this thread's) |
+| code-review, ocr, security, live tester (they need the Skill tool) | `general-purpose` | `"sonnet"` | `"high"` |
+| codex (it only runs the `codex` CLI) | `review-worker` | `"sonnet"` | `"high"` |
+| merge (workflow only) | `review-clerk` | `"opus"` | omit |
+| verifier | `review-worker` | `"sonnet"` | `"high"` |
+| verifier second look (below) | `review-worker` | `"opus"` | omit |
+| proof checker | `review-clerk` | `"sonnet"` | `"high"` |
 
 **Second look.** A critical or high finding that a Sonnet verifier answered REFUTED, UNVERIFIED or NOT REPRODUCED gets one more Opus verifier; its verdict replaces the Sonnet one (`references/merge-and-verify.md`).
 
@@ -129,7 +131,7 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 
 **Launch them with the workflow.** Call the Workflow tool once with `name: "full-review-fanout"` and `args` as a JSON object (not a string): `{repoDir, sessionDir, target, diffCmd, contextFile, scratchpad, skillDir: "<absolute path of this skill's dir>", pr: {number, baseBranch} (PR targets only), reviewers: [{key, prompt}]}`, with `key` one of `ocr`, `code-review`, `security`, `context`, `live`, `codex`. The workflow applies **Models**, merges, verifies, runs the second look and the proof checker, retries failed agents once and sorts by verdict. It returns JSON: `reviewers` (status per reviewer), `verifyFailed`, `proofCheckFailed`, `secondLookFailed`, `liveHeader`, `leftovers`, `semgrepSuppressed`, `semgrepFailed`, and `findings`, each with `bucket` (`main`, `preexisting`, `unverified` or `dropped`), `regression`, its final `severity` and its `verified` line. The tool returns at once and the workflow runs in the background, so end your turn now with one status line: do not wait, poll or keep reasoning inside the turn. Its completion notification starts your next turn; continue at Step 3.2 then.
 
-**Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type: general-purpose`, with `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
+**Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type`, `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
 
 ## Step 3: Merge, verify and write the report
 

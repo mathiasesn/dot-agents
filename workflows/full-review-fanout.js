@@ -19,6 +19,10 @@ const SKILL = A.skillDir
 const SONNET = { model: 'sonnet', effort: 'high' }
 const OPUS = { model: 'opus' }
 const REVIEWER_MODEL = { context: OPUS, 'code-review': SONNET }
+// Agents that need no Skill tool run on slim types: general-purpose starts with the whole skill and tool listing
+const WORKER = { agentType: 'review-worker' }
+const CLERK = { agentType: 'review-clerk' }
+const REVIEWER_TYPE = { context: WORKER, codex: WORKER }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'nit']
 const lower = s => SEVERITIES[Math.min(SEVERITIES.indexOf(s) + 1, SEVERITIES.length - 1)]
@@ -26,12 +30,18 @@ const lower = s => SEVERITIES[Math.min(SEVERITIES.indexOf(s) + 1, SEVERITIES.len
 const errors = {}
 const run = async (prompt, opts) => {
   try { return await agent(prompt, { agentType: 'general-purpose', ...opts }) } catch (e) {
+    // Not installed on this machine (agents/review-*.md): switch type at once, without using up the retry
+    if (/agent type .* not found/i.test(String(e?.message || e)) && (opts.agentType || 'general-purpose') !== 'general-purpose') {
+      log(`${opts.label}: ${opts.agentType} is not installed, using general-purpose`)
+      return run(prompt, { ...opts, agentType: 'general-purpose' })
+    }
     errors[opts.label] = String(e?.message || e)
     log(`${opts.label} failed: ${errors[opts.label]}`)
     return null
   }
 }
-const retryOnce = async f => (await f()) ?? (await f())
+// The retry drops the slim type, in case its smaller tool set is what made the agent fail
+const retryOnce = async f => (await f({})) ?? (await f({ agentType: 'general-purpose' }))
 
 const scope = [
   `- Repo dir: ${A.repoDir}   (cd here first)`,
@@ -44,7 +54,7 @@ const scope = [
 // ---- Step 2
 phase('Review')
 const raw = await parallel(A.reviewers.map(r => () =>
-  retryOnce(() => run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET) }))
+  retryOnce(o => run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET), ...REVIEWER_TYPE[r.key], ...o }))
     .then(out => ({ key: r.key, out: out ?? `REVIEWER FAILED: ${errors[`review:${r.key}`] || 'agent returned nothing'}` }))))
 
 // ---- merge-and-verify.md items 1-2 (barrier: dedup needs every reviewer's output)
@@ -74,10 +84,10 @@ const MERGED = {
     semgrepFailed: { ...str, description: 'reason, or empty string' },
   },
 }
-const merged = (await retryOnce(() => run(
+const merged = (await retryOnce(o => run(
   `Read ${SKILL}/references/merge-and-verify.md and do items 1 and 2 (parse, merge duplicates, give every finding its **Live:** line) on the reviewer replies below. Do not verify anything and do not read the code; that comes later. Return the result in the structured output; \`live\` is the text after "**Live:**".\n\n${scope}\n\n` +
   raw.map(r => `===== reviewer: ${r.key}\n${r.out}`).join('\n\n'),
-  { label: 'merge', phase: 'Merge', schema: MERGED, ...OPUS })))
+  { label: 'merge', phase: 'Merge', schema: MERGED, ...OPUS, ...CLERK, ...o })))
 if (!merged) throw new Error('full-review-fanout: merge agent failed twice; reviewer replies are in the run journal')
 
 const findings = merged.findings.slice()
@@ -129,7 +139,7 @@ let verifyFailed = false, checkFailed = false, secondLookFailed = false
 // ---- merge-and-verify.md item 3: pipeline, no barrier between batches
 const verified = findings.length === 0 ? [] : (await pipeline(batches,
   async (batch, _, i) => {
-    const res = await retryOnce(() => run(verifyPrompt(batch), { label: `verify:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...SONNET }))
+    const res = await retryOnce(o => run(verifyPrompt(batch), { label: `verify:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...SONNET, ...WORKER, ...o }))
     if (!res) verifyFailed = true
     const m = byN(res)
     return batch.map(f => res
@@ -141,7 +151,7 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
     const redo = rows.filter(f => !f.failed && ['critical', 'high'].includes(f.severity) && ['REFUTED', 'UNVERIFIED', 'NOT REPRODUCED'].includes(f.verdict))
       .map(f => ({ ...f, earlier: `${f.verdict}: ${f.detail}` }))
     if (!redo.length) return rows
-    const res = await retryOnce(() => run(verifyPrompt(redo, 'Earlier verdict (may be wrong):'), { label: `second-look:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...OPUS }))
+    const res = await retryOnce(o => run(verifyPrompt(redo, 'Earlier verdict (may be wrong):'), { label: `second-look:${i + 1}`, phase: 'Verify', schema: VERDICTS, ...OPUS, ...WORKER, ...o }))
     if (!res) secondLookFailed = true
     const m = byN(res)
     const redone = new Set(redo.map(f => f.n))
@@ -154,7 +164,7 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
       ? { ...f, verdict: 'UNVERIFIED', detail: 'proven without a proof path' } : f)
     const proven = rows.filter(f => f.verdict === 'PROVEN')
     if (!proven.length) return rows
-    const res = await retryOnce(() => run(checkPrompt(proven), { label: `proof-check:${i + 1}`, phase: 'Verify', schema: CHECKS, ...SONNET }))
+    const res = await retryOnce(o => run(checkPrompt(proven), { label: `proof-check:${i + 1}`, phase: 'Verify', schema: CHECKS, ...SONNET, ...CLERK, ...o }))
     if (!res) checkFailed = true
     const m = byN(res)
     return rows.map(f => f.verdict !== 'PROVEN' ? f
