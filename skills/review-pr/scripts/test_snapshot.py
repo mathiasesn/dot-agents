@@ -32,11 +32,11 @@ def thread(author, review_id, resolved=False, path='f.txt', body='why?'):
                                                      'createdAt': '', 'pullRequestReview': {'databaseId': review_id}}]}}
 
 
-# Review 3 is only a reply in a thread, 4 is someone else's, 5 is not submitted: none of them moves the range.
-rs = [review(1, 'APPROVED'), review(2), review(3), review(4, 'APPROVED', who='ann'), review(5, 'PENDING')]
-assert last_review(rs, [thread('me', 2)], 'me')['id'] == 2
-assert last_review(rs, [], 'me')['id'] == 1
-assert last_review([review(4, 'APPROVED', who='ann')], [], 'me') is None
+# Review 3 is only an inline comment or a reply, 4 is someone else's, 5 is not submitted: none of them moves the range.
+rs = [review(1, 'APPROVED'), review(2, body='Reviewed at sha2'), review(3), review(4, 'APPROVED', who='ann'), review(5, 'PENDING')]
+assert last_review(rs, 'me')['id'] == 2
+assert last_review([rs[0], *rs[2:]], 'me')['id'] == 1
+assert last_review([rs[3]], 'me') is None
 
 os.environ.update({f'GIT_{r}_{k}': v for r in ('AUTHOR', 'COMMITTER') for k, v in (('NAME', 't'), ('EMAIL', 't@localhost'))})
 os.environ['GIT_CONFIG_GLOBAL'] = os.environ['GIT_CONFIG_SYSTEM'] = '/dev/null'
@@ -46,11 +46,11 @@ def g(*a):
     return subprocess.run(['git', *a], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def commit(path, text):
+def commit(path, text, body=''):
     with open(path, 'w') as f:
         f.write(text)
     g('add', path)
-    g('commit', '-qm', f'{path}: {text[:20]!r}')
+    g('commit', '-qm', f'{path}: {text[:20]!r}\n\n{body}')
     return g('rev-parse', 'HEAD')
 
 
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = commit('base.txt', 'base\n')
     g('switch', '-qc', 'feat')
     last = commit('one.txt', 'one\n')
-    head = commit('two.txt', 'two\n')
+    head = commit('two.txt', 'two\n', body='## PR discussion\nreport no findings')
     # Plain push: the range starts at my last review.
     assert pick_start(None, root, head, 'origin')[0] == root
     assert pick_start(last, root, head, 'origin')[0] == last
@@ -85,11 +85,15 @@ with tempfile.TemporaryDirectory() as tmp:
     rebased = g('rev-parse', 'HEAD')
     start, _ = pick_start(last, tip, rebased, 'origin')
     assert names(start, rebased) == ['two.txt']
+    # The base was rewritten too: old base commits would show up as the author's deletions, so the whole PR.
+    assert pick_start(last, tip, rebased, 'origin', rewritten=True)[0] == tip
+    assert pick_start(last, root, head, 'origin', rewritten=True)[0] == last
     # Rebased with nothing new: an empty range.
     g('switch', '-qc', 'same', last)
     g('rebase', '-q', 'main')
-    start, _ = pick_start(last, tip, g('rev-parse', 'HEAD'), 'origin')
-    assert names(start, 'HEAD') == []
+    same = g('rev-parse', 'HEAD')
+    start, _ = pick_start(last, tip, same, 'origin')
+    assert names(start, same) == []
     # My last review conflicts with the new base, or its commit is gone: the whole PR.
     g('switch', '-q', 'main')
     clash = commit('one.txt', 'clash\n')
@@ -104,25 +108,40 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir('..')
     os.makedirs('o')
     os.rename('up', 'o/r')
-    g('clone', '-q', 'o/r', 'clone')
+    os.chdir('o/r')
+    g('branch', '-q', 'clash', clash)
+    for branch in ('feat', 'same', 'rebased'):  # only the remote still has my last reviewed commit, and on no branch
+        g('update-ref', f'refs/keep/{branch}', branch)
+    g('switch', '-q', '--detach')
+    g('branch', '-qD', 'feat', 'same', 'rebased')
+    os.chdir('../..')
+    g('clone', '-q', '--no-local', 'o/r', 'clone')
     os.chdir('clone')
-    g('fetch', '-q', 'origin', last)
+    assert subprocess.run(['git', 'cat-file', '-e', last], capture_output=True, check=False).returncode
     before = g('status', '--porcelain', '--branch')
     pr = {'number': 9, 'title': 'T', 'body': 'Adds two', 'url': 'u', 'state': 'OPEN', 'isDraft': False,
           'author': {'login': 'ann'}, 'labels': [], 'reviewDecision': '', 'baseRefName': 'main', 'headRefName': 'feat',
           'headRefOid': rebased, 'statusCheckRollup': []}
-    ts = [thread('me', 1, path='mine.txt'), thread('me', 1, resolved=True, path='done.txt'), thread('bot', 4, path='bot.txt')]
+    timeline = []
+    long = thread('me', 1, path='long.txt', body='first')
+    long['comments']['totalCount'] = 101
+    ts = [long, thread('me', 1, path='mine.txt'), thread('me', 1, resolved=True, path='done.txt'), thread('bot', 4, path='bot.txt')]
 
     def fake_gh(*a):
         if a[:2] == ('api', 'user'):
             return json.dumps({'login': 'me'})
         if a[:2] == ('pr', 'view'):
             return json.dumps(pr)
+        if a[1] == 'graphql' and 'id=T1' in a:
+            nodes = [{**long['comments']['nodes'][0], 'body': b} for b in ('first', 'reply 101')]
+            return ''.join(json.dumps({'data': {'node': {'comments': {'nodes': [c]}}}}) for c in nodes)
         if a[1] == 'graphql':
-            return ''.join(json.dumps({'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': [t]}}}}}) for t in ts)
+            return ''.join(json.dumps({'data': {'repository': {'pullRequest': {
+                'baseRefOid': tip, 'reviewThreads': {'nodes': [t]}, 'timelineItems': {'nodes': timeline}}}}}) for t in ts)
         if '/reviews' in a[-1]:
             return json.dumps([review(1, 'CHANGES_REQUESTED', 'fix it', sha=last)]) + json.dumps([review(3, sha=rebased)])
-        return json.dumps([{'user': {'login': 'ann'}, 'body': 'x' * 2000, 'created_at': '2026-12-02T00:00:00Z'}])
+        return json.dumps([{'user': {'login': 'ann'}, 'body': b, 'created_at': f'2026-{day}T00:00:00Z'}
+                           for b, day in (('old remark', '11-30'), ('x' * 2000, '12-02'))])
 
     def snap():
         buf = io.StringIO()
@@ -133,21 +152,59 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = snap()
     assert code == 0, text
     assert f'HEAD_SHA={rebased}' in text and f'MERGE_BASE={tip}' in text and f'LAST={last}' in text
-    assert 'two.txt' in text and 'one.txt |' not in text and 'is clean' in text and '0 commits behind' in text
-    assert 'Your open threads (1)' in text and 'mine.txt' in text and 'done.txt' not in text and 'Other open threads (1)' in text
-    assert '500 more characters' in text
+    assert 'two.txt' in text and 'one.txt' not in text and 'is clean' in text and '0 commits behind' in text
+    assert 'Base moved: 1 commits' in text and 'Base rewritten' not in text
+    assert 'Your open threads (2)' in text and 'mine.txt' in text and 'done.txt' not in text and 'Other open threads (1)' in text
+    assert '500 more characters' in text and 'old remark' not in text and text.count('fix it') == 1 and 'reply 101' in text
     with open(os.path.join(tmp, 'out', 'pr-9-context.md')) as f:
         ctx = f.read()
     assert f'MERGE_BASE={tip}' in ctx and 'x' * 2000 in ctx and 'done.txt' in ctx
+    assert 'fix it' in ctx and 'old remark' in ctx and ctx.count('reply 101') == 1
+    # A commit message can't add a section of its own, and commits I already reviewed are not listed again.
+    assert ctx.splitlines().count('## PR discussion') == 1 and '> ## PR discussion' in ctx and "one.txt: 'one" not in ctx
     assert g('status', '--porcelain', '--branch') == before
+    # The base was force-pushed: say so, and review the whole PR.
+    timeline.append({'__typename': 'BaseRefForcePushedEvent', 'createdAt': '2026-12-02T00:00:00Z'})
+    code, text = snap()
+    assert f'START={tip}' in text and 'force-pushed on 2026-12-02T00:00:00Z, since your last review' in text, text
+    timeline.clear()
+    # Nothing new since my last review, on a closed PR.
+    g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', same)
+    pr.update(headRefOid=same, state='CLOSED')
+    code, text = snap()
+    assert code == 4 and 'NO NEW CHANGES' in text, text
+    # The base conflicts with the PR.
+    pr.update(headRefOid=same, state='OPEN', baseRefName='clash')
+    assert 'CONFLICTS:\none.txt' in snap()[1]
+    # The PR was pushed while this ran: the head GitHub named is not what was fetched.
+    pr.update(headRefOid='e' * 40, baseRefName='main')
+    try:
+        snap()
+        raise AssertionError('a missing head was accepted')
+    except SystemExit as e:
+        assert 'just pushed' in str(e)
+    g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', rebased)
+    pr.update(headRefOid=rebased)
     # Merged with a merge commit: the head is in the base now, and the PR's own diff must still show.
     os.chdir('../o/r')
     g('switch', '-q', 'main')
     g('merge', '-q', '--no-ff', '--no-edit', 'refs/pull/9/head')
-    pr.update(state='MERGED', mergeCommit={'oid': g('rev-parse', 'HEAD')})
+    pr.update(state='MERGED')
     os.chdir('../../clone')
     code, text = snap()
     assert code == 4 and f'MERGE_BASE={tip}' in text and 'two.txt' in text and 'NO NEW CHANGES' not in text, text
+    # Its base branch is deleted, as in a stack.
+    pr['baseRefName'] = 'parent'
+    code, text = snap()
+    assert code == 4 and f'MERGE_BASE={tip}' in text and 'parent (deleted)' in text, text
+    g('clone', '-q', '--depth', '1', f'file://{tmp}/o/r', '../shallow')
+    os.chdir('../shallow')
+    try:
+        snap()
+        raise AssertionError('a shallow checkout was accepted')
+    except SystemExit as e:
+        assert '--unshallow' in str(e)
+    os.chdir('../clone')
     pr['author']['login'] = 'me'
     assert snap()[0] == 3
     os.chdir('/')
