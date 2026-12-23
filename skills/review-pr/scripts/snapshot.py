@@ -24,7 +24,7 @@ id isResolved isOutdated path line originalLine comments(first:100){totalCount n
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} body createdAt pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{databaseId author{login} body createdAt diffHunk pullRequestReview{databaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
 fragment C on PullRequestReviewComment{databaseId author{login} body createdAt pullRequestReview{databaseId}}"""
@@ -144,6 +144,24 @@ def thread_text(t, limit=None):
     return '\n'.join(lines)
 
 
+def fetch_threads(repo, n):
+    """(first page's pull request, every review thread with all its comments)."""
+    owner, name = repo.split('/')
+    pages = [d['data']['repository']['pullRequest'] for d in
+             docs(gh('api', 'graphql', '--paginate', '-f', f'query={THREADS}', '-f', f'owner={owner}',
+                     '-f', f'repo={name}', '-F', f'n={n}'))]
+    threads = [t for p in pages for t in p['reviewThreads']['nodes']]
+    for t in threads:
+        if t['comments']['totalCount'] > len(t['comments']['nodes']):
+            more = docs(gh('api', 'graphql', '--paginate', '-f', f'query={REPLIES}', '-f', f"id={t['id']}"))
+            t['comments']['nodes'] = [c for d in more for c in d['data']['node']['comments']['nodes']]
+    return pages[0], threads
+
+
+def fetch_list(path):
+    return [x for d in docs(gh('api', '--paginate', f'{path}?per_page=100')) for x in d]
+
+
 def failing(rollup):
     return sorted({c.get('name') or c.get('context') for c in rollup or []
                    if (c.get('conclusion') or c.get('state')) in BAD_CHECKS})
@@ -164,21 +182,13 @@ def main(argv):
     if pr['author']['login'] == me:
         print(f'PR #{n} is yours: use /address-review')
         return 3
-    owner, name = repo.split('/')
-    pages = [d['data']['repository']['pullRequest'] for d in
-             docs(gh('api', 'graphql', '--paginate', '-f', f'query={THREADS}', '-f', f'owner={owner}',
-                     '-f', f'repo={name}', '-F', f'n={n}'))]
-    threads = [t for p in pages for t in p['reviewThreads']['nodes']]
-    for t in threads:
-        if t['comments']['totalCount'] > len(t['comments']['nodes']):
-            more = docs(gh('api', 'graphql', '--paginate', '-f', f'query={REPLIES}', '-f', f"id={t['id']}"))
-            t['comments']['nodes'] = [c for d in more for c in d['data']['node']['comments']['nodes']]
+    page, threads = fetch_threads(repo, n)
     # Every page repeats the same base commit and timeline. gh 2.46 has no baseRefOid field, so it comes from here
-    base_oid = pages[0]['baseRefOid']
+    base_oid = page['baseRefOid']
     rewrites = [('force-pushed' if e['__typename'] == 'BaseRefForcePushedEvent' else 'changed to another branch', e['createdAt'])
-                for e in pages[0]['timelineItems']['nodes']]
-    reviews = [r for d in docs(gh('api', '--paginate', f'repos/{repo}/pulls/{n}/reviews?per_page=100')) for r in d]
-    comments = [c for d in docs(gh('api', '--paginate', f'repos/{repo}/issues/{n}/comments?per_page=100')) for c in d]
+                for e in page['timelineItems']['nodes']]
+    reviews = fetch_list(f'repos/{repo}/pulls/{n}/reviews')
+    comments = fetch_list(f'repos/{repo}/issues/{n}/comments')
 
     head, base = pr['headRefOid'], pr['baseRefName']
     closed = pr['state'] != 'OPEN'
