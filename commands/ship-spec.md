@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Ship spec
 
-Run the whole "create a PR" flow from this thread. Ask the user only for decisions that are theirs; fix everything else automatically. Never push or open the PR without a yes. Make scratch dirs with `mktemp -d` and leave them; never `rm -rf`, not even in `/tmp`. Put this rule in every sub-agent brief.
+Run the whole "create a PR" flow from this thread. Ask the user only for decisions that are theirs; fix everything else automatically. Step 3.3 says when to push without asking; never merge or mark a PR ready. Make scratch dirs with `mktemp -d` and leave them; never `rm -rf`, not even in `/tmp`. Put this rule in every sub-agent brief.
 
 `/orchestrate` and `/full-review` cannot be launched with the Skill tool (model invocation is disabled). Read `~/.claude/commands/orchestrate.md` and `~/.claude/skills/full-review/SKILL.md` and follow them in this thread.
 
@@ -37,7 +37,13 @@ Each round, with `FROM` = `BASE` in round 1, else the SHA before the previous ro
 
 1. Show the deferred low/nit findings as one list and ask which to fix (default: none). Fix the chosen ones and commit them. Then read `~/.claude/skills/no-comments/SKILL.md` and follow it on `BASE..HEAD` (the Skill tool can't launch it), and commit its accepted deletions and fixes. Don't run `/simplify` again: step 1 ran it before the review, so its edits were reviewed too.
 2. Run `orchestrate.md` step 7 (CI commands, mutation checks, docs, live check, cleanup, PR description), but skip its `/full-review` run: the loop in step 2 already reviewed the change. Commit every fix step 7 makes. Just before its `git merge-tree` check (a merged base would widen the range), if anything since the start of step 3 changed code or tests (not only comments or docs), run `code-review` once with `high <SHA at the start of step 3>..HEAD`, as in `orchestrate.md` step 5, but report what it finds without fixing it. In the description add a **Not done / follow-ups** list with the deferred findings, what the late `code-review` runs (this one and round 3's) found, and any deploy order (other PRs or deploys this needs first).
-3. If **Merge danger** says one-way door, list what can't be undone above the question. List what the late `code-review` runs found there too. Run `python3 ~/.claude/hooks/pr_post_guard.py --lint <description file> --sha-check` and fix each hit. Show the description and ask: push and open a draft PR? On no, stop with the commits local and the description file path in the report. On yes: `git push -u origin HEAD`, then `gh pr create --draft --assignee @me --title "<literal>" --body-file <file>`, never through shell variables set in an earlier call. Add labels when the PR has none: pick from `gh label list` and post them with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<name>'`, leaving `claude-review` and `human-review` alone. When the PR already exists, update its body with `gh pr edit --body-file` and leave its draft/ready state alone: never `gh pr ready --undo`. Open a stack only when every layer builds and passes CI at its own head (run it there first); otherwise it is one PR with per-commit notes. After the push, check `gh pr checks`; when they fail because the base moved, merge the base as in `orchestrate.md` step 7 before anyone is asked to review. A moved or superseded PR follows `~/.claude/skills/address-review/SKILL.md` Step 4.
+3. If **Merge danger** says one-way door, list what can't be undone at the top of the final report. List what the late `code-review` runs found there too. Run `python3 ~/.claude/hooks/pr_post_guard.py --lint <description file> --sha-check` and fix each hit. Then push without asking when all of these hold; my running this command is the yes for it:
+   - the branch is this task's own feature branch: not the default branch, not one that deploys on push, and every commit in `origin/<base>..HEAD` is this task's;
+   - the push is a plain one, never forced;
+   - the CI commands from step 3.2 pass, and no critical, high or medium finding is still open;
+   - I didn't say to hold back ("don't push", "stop before the PR").
+
+   Otherwise show the description, say which one fails, and ask: push and open a draft PR? On no, stop with the commits local and the description file path in the report. To push: `git push -u origin HEAD`, then `gh pr create --draft --assignee @me --title "<literal>" --body-file <file>`, never through shell variables set in an earlier call. Add labels when the PR has none: pick from `gh label list` and post them with `gh api -X POST 'repos/{owner}/{repo}/issues/<n>/labels' -f 'labels[]=<name>'`, leaving `claude-review` and `human-review` alone. When the PR already exists, update its body with `gh pr edit --body-file` (if it is ready for review, show me the new body and ask first, because reviewers read it) and leave its draft/ready state alone: never `gh pr ready --undo`. Open a stack only when every layer builds and passes CI at its own head (run it there first); otherwise it is one PR with per-commit notes. After the push, check `gh pr checks`; when they fail because the base moved, merge the base as in `orchestrate.md` step 7 before anyone is asked to review. A moved or superseded PR follows `~/.claude/skills/address-review/SKILL.md` Step 4.
 4. For a bug, re-run the red loop (the reproducer `orchestrate.md` step 2 has the first subtask build) on the original, un-minimised scenario and include its output in **Evidence**.
 5. Append every auto-fixed, asked and deferred finding, and what the late `code-review` runs found (as `deferred`), to `~/.claude/review-log.jsonl` as `triage-findings` describes, with `"mode": "ship"` (kept from the old `/ship` name so earlier entries count together).
 
@@ -45,14 +51,14 @@ End with orchestrate's output format, plus the rounds run and findings fixed per
 
 ## Examples
 
-- `/ship-spec ~/code/my-app/specs/review-evidence.md`: builds the approved spec, runs review rounds, then shows the PR description and asks before pushing.
+- `/ship-spec ~/code/my-app/specs/review-evidence.md`: builds the approved spec, runs review rounds, then pushes and opens a draft PR, or asks first if something still blocks.
 - `/ship-spec PROJ-123`: reads the Jira issue as the task; if it needs more than a few small edits and has no spec, runs `plan-task` first and waits for approval.
 - `/ship-spec fix the CSV export dropping the last row`: a bug, so the first subtask builds a red loop; step 3.4 re-runs it on the original input for **Evidence**.
 
 ## Limitations
 
 - At most 3 review rounds; whatever still blocks after round 3 is reported, not fixed.
-- Never merges, and never pushes or opens the PR without a yes.
+- Never merges or marks a PR ready. Pushes without asking only when step 3.3's conditions hold.
 - Unverified findings are never auto-fixed until they have a red run.
 
 ## Troubleshooting

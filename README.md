@@ -51,7 +51,7 @@ learn from the review.
 Three ideas run through all of it:
 
 - **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
-- **You hold the button.** `/ship-spec` never pushes or opens a PR without a yes, and never merges.
+- **You hold the button.** `/ship-spec` opens draft PRs only, and nothing gets posted to a reviewer, marked ready or merged without you.
 - **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
@@ -120,7 +120,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 |---|---|
 | [`correct`](skills/correct/SKILL.md) | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
 | [`learn-from-prs`](skills/learn-from-prs/SKILL.md) | Mines your recent PRs for review lessons and folds them into the PR skills |
-| [`retro`](skills/retro/SKILL.md) | Runs a retrospective on a coding session |
+| [`retro`](skills/retro/SKILL.md) | Runs a retrospective on one session, or finds what you keep typing across many |
 | [`skillevaluator`](skills/skillevaluator/SKILL.md) | Runs and interprets SkillEvaluator benchmarks for skills |
 | [`handoff`](skills/handoff/SKILL.md) | Compacts the conversation into a handoff doc for the next agent |
 
