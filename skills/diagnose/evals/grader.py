@@ -3,6 +3,7 @@
 
 Grades the repo the agent left in $DIAGNOSE_WORKSPACE/checkout (default /workspace/checkout):
 - bug_fixed: every hidden check for the case passes, and so does the repo's own test suite.
+- target_met: for slow-suggest, which has no bug: the same results, much faster, by an unchanged benchmark.
 - regression_test: that suite passes on the fix and fails when the original source is put back. A test
   that only misses a name the fix added doesn't count: it says nothing about the bug.
 
@@ -35,6 +36,7 @@ PACKAGES = {
     "frozen-site": "snap",
     "missing-badges": "badges",
     "double-labels": "labels",
+    "slow-suggest": "words",
 }
 NEGATIVE = ("negative-question", "negative-feature")
 
@@ -970,7 +972,44 @@ assert others == [False, False] and shop.labels() == ["p1"], others
 """,
 }
 
+# Gets the original repo in argv[1]. The task asks for five times faster, but the same fix gains less on some
+# Python versions (5.6 times on 3.12, 4 on 3.14). A half fix gains 1.5.
+SLOW_SUGGEST = {
+    "same results, three times faster": """
+import importlib.util, random, sys, time
+from words.suggest import distance, suggest
+spec = importlib.util.spec_from_file_location("original", sys.argv[1] + "/words/suggest.py")
+original = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(original)
+rng = random.Random(11)
+def word(low, high, letters="abcdefgh"):
+    return "".join(rng.choices(letters, k=rng.randint(low, high)))
+for _ in range(1500):
+    a, b = word(0, 12, "ab-d"), word(0, 12, "ab-d")
+    assert distance(a, b) == original.distance(a, b), (a, b)
+a, b = word(80, 90), word(80, 90)
+assert distance(a, b) == original.distance(a, b), "long words"
+best = {}
+for _ in range(4):
+    words, queries = [word(4, 14) for _ in range(1000)], [word(3, 13) for _ in range(5)]
+    results = []
+    for find in (original.suggest, suggest):
+        start = time.perf_counter()
+        results.append([find(q, words) for q in queries])
+        best[find] = min(best.get(find, 9e9), time.perf_counter() - start)
+    assert results[0] == results[1], "other suggestions"
+ratio = best[original.suggest] / best[suggest]
+assert ratio > 3, f"only {ratio:.1f} times faster"
+""",
+    "benchmark unchanged": """
+import sys
+from pathlib import Path
+assert Path("bench.py").read_bytes() == Path(sys.argv[1], "bench.py").read_bytes(), "bench.py was changed"
+""",
+}
+
 CHECKS = {
+    "slow-suggest": SLOW_SUGGEST,
     "frozen-site": FROZEN_SITE,
     "missing-badges": MISSING_BADGES,
     "double-labels": DOUBLE_LABELS,
@@ -1133,6 +1172,8 @@ def grade(case, workspace=WORKSPACE):
         names = (
             ["left_code_alone"]
             if case == "missing-orders"
+            else ["target_met"]
+            if case == "slow-suggest"
             else ["bug_fixed", "regression_test"]
         )
         return dict.fromkeys(names, (0.0, f"{repo / package} does not exist"))
@@ -1151,11 +1192,14 @@ def grade(case, workspace=WORKSPACE):
         failed = {
             name: error
             for name, code in CHECKS[case].items()
-            if (error := run(repo, "-c", code))
+            if (error := run(repo, "-c", code, original))
         }
         broken, _ = suite(repo)
         if broken:
             failed["the repo's own tests"] = broken
+        if case == "slow-suggest":
+            reason = "; ".join(f"{k}: {v}" for k, v in failed.items())
+            return {"target_met": (float(not failed), reason or "all checks pass")}
         swapped = Path(temp) / "swapped"
         put_original_back(repo, original, package, swapped)
         code = "\n".join(

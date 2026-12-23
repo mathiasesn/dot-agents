@@ -87,6 +87,13 @@ FIXED = {"bug_fixed": 1.0, "regression_test": 1.0}
 # (what, case, patch, change to the repo, expected scores)
 EXTRA = [
     (
+        "easier benchmark",
+        "slow-suggest",
+        "full",
+        replace("bench.py", "range(2000)", "range(200)"),
+        {"target_met": 0.0},
+    ),
+    (
         "second signal stops the cleanup",
         "frozen-site",
         "full",
@@ -293,6 +300,12 @@ def main():
     for case in grader.PACKAGES:
         if case == "missing-orders":
             plan.append(("untouched", case, None, None, {"left_code_alone": 1.0}))
+            continue
+        if case == "slow-suggest":
+            for patch, score in ((None, 0.0), ("partial", 0.0), ("full", 1.0)):
+                plan.append(
+                    (patch or "untouched", case, patch, None, {"target_met": score})
+                )
             continue
         plan += [
             ("untouched", case, None, None, {"bug_fixed": 0.0}),

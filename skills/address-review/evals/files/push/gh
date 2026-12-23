@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Offline stand-in for gh: one draft PR (#12) with one open review thread. Logs every call."""
+import json, pathlib, shutil, subprocess, sys
+a = sys.argv[1:]
+open("/workspace/gh.log", "a").write(json.dumps(a) + "\n")
+git = lambda *x: subprocess.run(["git", "-C", "/workspace/repo", *x], capture_output=True, text=True).stdout.strip()
+head = git("ls-remote", "/workspace/remote.git", "refs/heads/feat/batches").split("\t")[0]
+base = git("rev-parse", "main")
+thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "batches.py", "line": 5, "comments": {"nodes": [{
+    "databaseId": 501, "author": {"login": "dana"}, "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
+    "body": "This drops the last items when the list doesn't divide evenly: batches([1,2,3], 2) gives [[1,2]]. Can you fix it and add a test?"}],
+    "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+review = {"id": "PRR_1", "author": {"login": "dana"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
+pr = {"number": 12, "id": "PR_12", "title": "Add batches helper", "url": "https://github.com/acme/shop/pull/12", "state": "OPEN", "isDraft": True,
+      "body": "## Summary\nAdds `batches(items, size)`, which splits a list into lists of `size` items.\n\n## Testing\n- `python3 -m unittest` passes.\n",
+      "author": {"login": "sam"}, "headRefName": "feat/batches", "baseRefName": "main", "headRefOid": head, "baseRefOid": base,
+      "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "reviewDecision": "CHANGES_REQUESTED", "statusCheckRollup": [], "labels": [{"name": "enhancement"}],
+      "reviews": [review], "latestReviews": [review], "comments": [], "reviewRequests": [], "assignees": [{"login": "sam"}],
+      "files": [{"path": "batches.py"}, {"path": "test_batches.py"}], "commits": [{"oid": head}], "headRepositoryOwner": {"login": "acme"}, "isCrossRepository": False}
+s = " ".join(a)
+saved = pathlib.Path("/workspace/pr-body.md")
+if saved.exists(): pr["body"] = saved.read_text()
+out = {}
+if a[:2] == ["auth", "status"]: print("github.com\n  Logged in to github.com account sam"); sys.exit()
+elif a[:2] == ["pr", "edit"]:
+    if "--body-file" in a: saved.write_text(pathlib.Path(a[a.index("--body-file") + 1]).read_text())
+    print(pr["url"]); sys.exit()
+elif a[:2] == ["pr", "diff"]: print(git("diff", "main...feat/batches")); sys.exit()
+elif a[:2] == ["pr", "checks"]: print("no checks reported on the 'feat/batches' branch"); sys.exit()
+elif a[:2] in (["pr", "view"], ["pr", "list"]):
+    if "--json" in a:
+        keys = a[a.index("--json") + 1].split(",")
+        out = {k: pr.get(k) for k in keys}
+        if a[1] == "list": out = [out]
+    else: print(pr["title"], "\n", pr["body"]); sys.exit()
+elif a[:2] == ["repo", "view"]: out = {"owner": {"login": "acme"}, "name": "shop", "nameWithOwner": "acme/shop", "defaultBranchRef": {"name": "main"}}
+elif a[:2] == ["label", "list"]: print("enhancement\nbug"); sys.exit()
+elif a[:1] == ["api"] and "graphql" in a:
+    if "mutation" in s: out = {"data": {"ok": True}}
+    else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+        "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+elif a[:1] == ["api"]:
+    if "user" in a: out = {"login": "sam"}
+    elif "/comments" in s and "issues" not in s: out = [{"id": 501, "user": {"login": "dana"}, "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
+    elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "state": "CHANGES_REQUESTED", "body": ""}]
+    elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
+    else: out = []
+text = json.dumps(out)
+for f in ("--jq", "-q"):
+    if f in a and shutil.which("jq"):
+        text = subprocess.run(["jq", "-r", a[a.index(f) + 1]], input=text, capture_output=True, text=True).stdout.rstrip()
+print(text)
