@@ -40,7 +40,11 @@ elif a[:1] == ["api"] and "graphql" in a:
     else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
         "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
 elif a[:1] == ["api"]:
-    if "user" in a: out = {"login": "sam"}
+    body = next((x[6:] for x in a if x.startswith("body=@")), None)
+    if "PATCH" in a and any(x.endswith("pulls/12") for x in a):
+        if body: saved.write_text(pathlib.Path(body).read_text()); pr["body"] = saved.read_text()
+        out = {**pr, "html_url": pr["url"]}
+    elif "user" in a: out = {"login": "sam"}
     elif "/comments" in s and "issues" not in s: out = [{"id": 501, "user": {"login": "dana"}, "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
     elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "state": "CHANGES_REQUESTED", "body": ""}]
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
