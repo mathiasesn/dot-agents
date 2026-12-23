@@ -11,7 +11,7 @@ metadata:
 
 # Address review
 
-Never push, post or re-request without a yes. `/orchestrate` and `/full-review` cannot be launched with the Skill tool; read `~/.claude/commands/orchestrate.md` and `~/.claude/skills/full-review/SKILL.md` and follow them in this thread.
+Never push, post or re-request without a yes. `/orchestrate` and `/full-review` cannot be launched with the Skill tool; read `~/.claude/skills/orchestrate/SKILL.md` and `~/.claude/skills/full-review/SKILL.md` and follow them in this thread.
 
 ## Purpose
 
@@ -21,7 +21,7 @@ Turns one round of review comments on the author's own PR into fixes, proof-back
 
 - `gh` authenticated for the PR's repo, and the PR branch checked out in a worktree.
 - `python3` for JSON payloads, the draft guard (`~/.claude/hooks/pr_post_guard.py`) and the review log.
-- The files this skill follows: `~/.claude/commands/orchestrate.md` (steps 5 and 7), `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/triage-findings/references/draft-mode.md` and `~/.claude/REVIEW.md`.
+- The files this skill follows: `~/.claude/skills/orchestrate/SKILL.md` (steps 5 and 7), `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/triage-findings/references/draft-mode.md` and `~/.claude/REVIEW.md`.
 
 ## 1. Gather
 
@@ -37,11 +37,11 @@ Show one table — thread, author, path:line, decision, one-line reason — and 
 
 ## 3. Fix
 
-1. Fix the **fix** threads as in `~/.claude/commands/orchestrate.md` step 5: implementers, each brief lists the threads it answers (resolved ones too, which must not regress) and their input classes. For a thread that reports a bug, the implementer first writes a test at a seam that reaches the real pattern and shows it red, then fixes and shows it green. A thread whose bug cannot be reproduced is not fixed blind: it goes back to the user as **ask**, with what was tried. Commit per group with the thread links in the message, and name the cause that held. When you build a reviewer's suggested fix, review it as your own code (its input classes, partial failure, re-run) before pushing; if you diverge from it, say why in the reply.
+1. Fix the **fix** threads as in `~/.claude/skills/orchestrate/SKILL.md` step 5: implementers, each brief lists the threads it answers (resolved ones too, which must not regress) and their input classes. For a thread that reports a bug, the implementer first writes a test at a seam that reaches the real pattern and shows it red, then fixes and shows it green. A thread whose bug cannot be reproduced is not fixed blind: it goes back to the user as **ask**, with what was tried. Commit per group with the thread links in the message, and name the cause that held. When you build a reviewer's suggested fix, review it as your own code (its input classes, partial failure, re-run) before pushing; if you diverge from it, say why in the reply.
 2. If the base must be merged in (conflicts, or a dependency landed), do it now, before the review, so the review covers the resolution. Never push a merge resolution that has not been reviewed and live-tested.
    Run `/full-review BASE..HEAD`. Auto-fix its verified critical/high/medium findings once more the same way; report the rest. Fixes made in review rounds are where the next round's comments come from, so don't skip this.
 3. Run the repo's CI lint, typecheck and tests on everything changed since the PR base. For each test the description or a reply names as the guard for a fix, check that CI actually runs it; if it is skipped there, fix the workflow or write `runs locally only`.
-4. Following `~/.claude/commands/orchestrate.md` step 7, check every claim in the PR description against the code at HEAD, not just the parts this round touched. Draft an update if anything is stale, including dry-run output re-run at HEAD. Edit the description only after the push it describes has succeeded. Check the stack line too: a body that still says `Stacked on #N` after #N merged is stale. After a base merge or rebase, re-run every count and refresh every SHA the body cites at HEAD, not only this round's.
+4. Following `~/.claude/skills/orchestrate/SKILL.md` step 7, check every claim in the PR description against the code at HEAD, not just the parts this round touched. Draft an update if anything is stale, including dry-run output re-run at HEAD. Edit the description only after the push it describes has succeeded. Check the stack line too: a body that still says `Stacked on #N` after #N merged is stale. After a base merge or rebase, re-run every count and refresh every SHA the body cites at HEAD, not only this round's.
 
 ## 4. Reply
 

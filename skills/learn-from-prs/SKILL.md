@@ -43,7 +43,7 @@ Always these eight; `only:` narrows the list. Read each before mining, so the ag
 | Skill | Path |
 | --- | --- |
 | /plan-task | `~/.claude/skills/plan-task/SKILL.md` |
-| /orchestrate | `~/.claude/commands/orchestrate.md` |
+| /orchestrate | `~/.claude/skills/orchestrate/SKILL.md` |
 | /full-review | `~/.claude/skills/full-review/SKILL.md` + `references/*.md` |
 | /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` |
 | /show-me | `~/.claude/skills/show-me/SKILL.md` |

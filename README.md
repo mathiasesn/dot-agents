@@ -95,10 +95,11 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 
-**Fix and verify**
+**Build, fix and verify**
 
 | Skill | What it does |
 |---|---|
+| [`orchestrate`](skills/orchestrate/SKILL.md) | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof |
@@ -132,7 +133,6 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | Command | What it does |
 |---|---|
 | [`/ship-spec`](commands/ship-spec.md) | Builds a change and review-fixes it until no blocking findings remain, then drafts the PR |
-| [`/orchestrate`](commands/orchestrate.md) | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
 | [`/review-loop`](commands/review-loop.md) | Reviews every open PR that requests your review and carries the `human-review` label |
 | [`/address-loop`](commands/address-loop.md) | Works through your PRs that need attention, oldest first, each in its own background session |
 | [`/pr-steward`](commands/pr-steward.md) | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
