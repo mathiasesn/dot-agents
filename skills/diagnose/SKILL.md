@@ -12,11 +12,14 @@ See it fail, find every cause of the symptom, fix each at its root. If the user 
 
 **Get a red signal first:** one fast command that fails on the user's exact symptom. Don't fix a bug you haven't seen fail.
 
+- **Reported from another version or setup (a ticket, a chat, production)?** Try it on the latest base branch first. If it fails only on the reported version, it is already fixed: name the commit and don't edit. If it fails on neither, don't call it fixed: ask for the reporter's version, config or data. Input the code should have handled is still a bug.
 - **Flaky:** measure the failure rate over many parallel runs. After the fix, a rate of p needs at least 3/p clean runs. The same error can have a second, rarer cause.
 - **It used to work:** `git bisect run` with the signal, in a temporary `git worktree` so the user's uncommitted work is safe.
 - **Slow:** profile before theorising. Test call counts or growth with input size, not wall-clock time.
 - **Only a person can trigger it:** copy `scripts/hitl-loop.template.sh` from this skill's directory to the scratchpad, edit its steps, and ask the user to run `bash <copy> | tee <scratchpad>/hitl.out` in their own terminal. You have no TTY.
 - **No signal:** stop. Say what you tried and ask for the one thing that would unblock you: access, a captured artifact, or permission to add temporary logging.
+
+**Several bugs at once?** Get a signal for each, then look for one fault that explains more than one of them before fixing any. After each fix, rerun every signal.
 
 **Cause not obvious?** Write down 2–4 candidates with what would refute each, then run the probe that separates the most of them. Change behaviour one thing at a time. Tag temporary logs, e.g. `[DEBUG-a4f2]`. After three refuted rounds, check what you took for granted (version, process, config, data, the report itself). If that gives nothing new, report what is ruled out and ask.
 
