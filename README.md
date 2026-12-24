@@ -123,6 +123,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`retro`](skills/retro/SKILL.md) | Runs a retrospective on a coding session |
 | [`skillevaluator`](skills/skillevaluator/SKILL.md) | Runs and interprets SkillEvaluator benchmarks for skills |
 | [`handoff`](skills/handoff/SKILL.md) | Compacts the conversation into a handoff doc for the next agent |
+| [`recall`](skills/recall/SKILL.md) | Rebuilds your recent context on a topic from session logs, live PR state and the shared record (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 </details>
 
