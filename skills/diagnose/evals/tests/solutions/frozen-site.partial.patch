@@ -1,0 +1,13 @@
+diff --git a/snap/take.py b/snap/take.py
+index 6046c92..894540c 100644
+--- a/snap/take.py
++++ b/snap/take.py
+@@ -9,7 +9,7 @@ def take(site, workers=4):
+             jobs = [pool.submit(site.copy, name, table) for table in site.tables()]
+             for job in jobs:
+                 job.result()
+-    except Exception:
++    except BaseException:
+         site.abort(name)
+         raise
+     site.finish(name)

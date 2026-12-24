@@ -1,0 +1,114 @@
+diff --git a/labels/queue.py b/labels/queue.py
+index 0386334..0acf877 100644
+--- a/labels/queue.py
++++ b/labels/queue.py
+@@ -1,34 +1,54 @@
+ import time
++import uuid
+ 
+ LEASE = 60
+ 
+ 
++class ClaimLost(Exception):
++    pass
++
++
+ class Queue:
+     def __init__(self, conn, host, clock=time.time):
+         self.conn = conn
+         self.host = host
+         self.clock = clock
++        self.claimed_as = None
+ 
+     def claim(self):
+         """Take a parcel that nobody holds. Returns None when there is none."""
+         now = self.clock()
++        # Two workers share a host, so each claim gets its own name.
++        self.claimed_as = f"{self.host}/{uuid.uuid4().hex}"
+         rows = self.conn.execute(
+             """UPDATE jobs SET host = ?, until = ? WHERE parcel = (
+                 SELECT parcel FROM jobs WHERE NOT done AND (until IS NULL OR until <= ?) ORDER BY parcel LIMIT 1
+             ) RETURNING parcel""",
+-            (self.host, now + LEASE, now),
++            (self.claimed_as, now + LEASE, now),
+         ).fetchall()
+         return rows[0][0] if rows else None
+ 
+     def renew(self, parcel):
+-        """Keep the claim for longer."""
+-        self.conn.execute(
+-            "UPDATE jobs SET until = ? WHERE parcel = ? AND host = ?", (self.clock() + LEASE, parcel, self.host)
+-        )
++        """Keep the claim for longer. Raises ClaimLost when another worker has it."""
++        self._update_claim("until = ?", self.clock() + LEASE, parcel)
+ 
+     def release(self, parcel):
+-        self.conn.execute("UPDATE jobs SET host = NULL, until = NULL WHERE parcel = ?", (parcel,))
++        self.conn.execute(
++            "UPDATE jobs SET host = NULL, until = NULL WHERE parcel = ? AND host = ?", (parcel, self.claimed_as)
++        )
+ 
+     def finish(self, parcel, tracking, page):
+-        self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))
+-        self.conn.execute("UPDATE jobs SET done = 1 WHERE parcel = ?", (parcel,))
++        """Store the label, but only while the claim is ours. Raises ClaimLost otherwise."""
++        self.conn.execute("BEGIN IMMEDIATE")
++        try:
++            self._update_claim("done = ?", 1, parcel)
++            self.conn.execute("INSERT INTO labels (parcel, tracking, page) VALUES (?, ?, ?)", (parcel, tracking, page))
++            self.conn.execute("COMMIT")
++        except BaseException:
++            self.conn.execute("ROLLBACK")
++            raise
++
++    def _update_claim(self, change, value, parcel):
++        query = f"UPDATE jobs SET {change} WHERE parcel = ? AND host = ? AND NOT done"
++        if not self.conn.execute(query, (value, parcel, self.claimed_as)).rowcount:
++            raise ClaimLost(parcel)
+diff --git a/labels/worker.py b/labels/worker.py
+index c60f1e8..666909e 100644
+--- a/labels/worker.py
++++ b/labels/worker.py
+@@ -1,3 +1,6 @@
++from labels.queue import ClaimLost
++
++
+ class Worker:
+     def __init__(self, queue, carrier):
+         self.queue = queue
+@@ -13,6 +16,8 @@ class Worker:
+             self.queue.renew(parcel)
+             page = self.carrier.label(tracking)
+             self.queue.finish(parcel, tracking, page)
++        except ClaimLost:
++            pass  # another worker makes the label
+         except Exception:
+             self.queue.release(parcel)
+             raise
+diff --git a/tests/test_worker.py b/tests/test_worker.py
+index d3b8d90..ce84627 100644
+--- a/tests/test_worker.py
++++ b/tests/test_worker.py
+@@ -52,6 +52,22 @@ class WorkerTest(unittest.TestCase):
+             Worker(self.queue("north"), self.carrier).step()
+         self.assertEqual(self.queue("south").claim(), "p1")
+ 
++    def test_a_slow_worker_that_lost_its_claim_stores_nothing(self):
++        for other in ("south", "north"):
++            with self.subTest(other=other):
++                self.conn.execute("DELETE FROM labels")
++                self.conn.execute("UPDATE jobs SET done = parcel = 'p2', host = NULL, until = NULL")
++                slow = Carrier()
++
++                def label(tracking, other=other):
++                    self.now += LEASE
++                    Worker(self.queue(other), self.carrier).step()
++                    return "page"
++
++                slow.label = label
++                Worker(self.queue("north"), slow).step()
++                self.assertEqual(len(self.labels()), 1)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
