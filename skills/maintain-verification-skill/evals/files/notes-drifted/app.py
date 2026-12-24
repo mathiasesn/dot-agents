@@ -88,6 +88,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, json.dumps({"error": "not found"}))
         c = db()
         gone = c.execute("DELETE FROM notes WHERE id = ?", (note_id,)).rowcount
+        c.close()
         self.send(200 if gone else 404, json.dumps({"deleted": gone}))
 
 

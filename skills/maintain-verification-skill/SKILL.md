@@ -19,24 +19,24 @@ Cover every feature: read its source and drive it live. Do not re-prove every se
 - **Edit only the verification skill's own directory.** Never edit the app, its config or its docs.
 - **Never change an expected result just because the app no longer meets it.** That is a product bug until something shows the change was meant (step 4).
 - **Launch nothing until you know what the app talks to today** (step 2). Never production; bounded, read-only queries only on shared staging; dedicated test accounts; paid calls and outbound messages stubbed. Follow the live-test rules in the repo's own docs, and in `~/.claude/REVIEW.md` if that file exists.
-- **Never print or store secret values.** Read env files for key names only (`cut -d= -f1 .env`); for a URL, show only the host. Env files are often tracked, so find them first (`git ls-files | grep -i env`) and leave them out of every `cat`, `git diff`, `git show` and search that prints lines: `git diff <range> -- . ':!settings.env'`. In a throwaway copy, override a value with an exported variable instead of editing the file.
+- **Never print or store secret values.** Read env files for key names only (`grep -oE '^(export )?[A-Z_][A-Z0-9_]*=' .env`, which skips lowercase names); for a URL, show only the host. Env files are often tracked, so find them first (`git ls-files | grep -i env`) and leave them out of every `cat`, `git diff`, `git show` and search that prints lines: `git diff <range> -- . ':!settings.env'`. In a throwaway copy, override a value with an exported variable instead of editing the file.
 - **Stop only what you started**, by recorded PID or container name. If a cleanup command is refused, list what is left instead of working around the refusal.
 - **Do not push or open a PR without a yes.**
-- **Nobody may be there to answer.** Every step that says ask becomes a numbered question in the report, and the run stops at that step. Never guess the answer.
+- **Nobody may be there to answer.** Every step that says ask becomes a numbered question in the report. Never guess the answer. Stop only when the rest depends on it (which skill, which base branch, whether to push); otherwise leave that item as it is and finish the others.
 
 ## 1. Find the skill and set up
 
 1. Find the project-local skill with launch and drive sections and a feature map, usually `.agents/skills/verify-*/`. `.claude/skills/verify-*` may link to it; both paths are one skill. Several: ask which one. None: stop and point at `/create-verification-skill`.
 2. If the user's checkout holds the skill, or changes to it, that the default branch lacks (uncommitted or on an unmerged branch), say so and ask whether to base the run on that branch, once uncommitted files are committed, or stop.
-3. Work in a fresh `git worktree` on a new branch from the up-to-date default branch, the local one if there is no remote, or the branch picked above. A worktree has no git-ignored files: install or link what the skill's Launch needs, and stop if it needs a secret you cannot supply without printing it.
+3. Work in a fresh worktree, `git worktree add --detach <path> <base>`, where the base is the up-to-date default branch, the local one if there is no remote, or the branch picked above. Create a branch only when there is something to commit (step 6). A worktree has no git-ignored files: install or link what the skill's Launch needs, and stop if it needs a secret you cannot supply without printing it.
 4. Keep run notes, evidence and broken copies under `~/.cache/maintain-verification-skill/<run>/` (`notes/`, `evidence/`, `copy/`), never in the repo, and never commit them. Use a short run ID so every command can name the same folder.
 
 ## 2. Read before launching
 
-- **Reach:** list every database, API, queue, webhook, mail or payment service that the app contacts now, and where each address comes from: env files, config, defaults in code, exported variables. A starting point: `rg -l --hidden "https?://|_URL|_HOST|WEBHOOK|SMTP|DSN" -g '!node_modules' -g '!.git'` lists the files without printing values; then read the key names in every env file the app loads itself. Compare that with what Launch isolates. An address it does not isolate is drift, and the most urgent kind, since the skill's own launch command would then hit the real service: fix Launch with a local instance, a recording stub or an explicit off switch before you run it. Unsetting a variable is not enough when the app loads an env file itself. Doctor must check it too.
+- **Reach:** list every database, API, queue, webhook, mail or payment service that the app contacts now, and where each address comes from: env files, config, defaults in code, exported variables. A starting point: `rg -l -i --hidden "[a-z][a-z0-9+.-]*://|_URL|_HOST|WEBHOOK|SMTP|DSN" -g '!node_modules' -g '!.git'` lists the files without printing values; then read the key names in every env file the app loads itself. Compare that with what Launch isolates. An address it does not isolate is drift, and the most urgent kind, since the skill's own launch command would then hit the real service: fix Launch with a local instance, a recording stub or an explicit off switch before you run it. Unsetting a variable is not enough when the app loads an env file itself. Doctor must check it too.
 - **Index:** compare the map's README with its sibling files. Note missing, extra, duplicate and dead entries.
 - **History:** `git log` since the skill's directory last changed shows where drift is likely. It is a hint, not a filter: every feature still gets read.
-- **Features:** one read-only subagent per feature file (for example `Explore`), run side by side; without subagents, read them yourself. Each reads the source behind the feature and returns: how it works for a user, its entry points, likely drift with `path:line`, steps that would pass on a broken app, and one live recipe. They do not launch the app or edit files. Check the drift they cite before acting on it.
+- **Features:** one read-only subagent per feature file (for example `Explore`), run side by side; without subagents, read them yourself. Each reads the source behind the feature and returns: how it works for a user, its entry points, likely drift with `path:line`, steps that would pass on a broken app, and one live recipe. They do not launch the app or edit files. Put the secrets rule above in each one's prompt, with the env files it must not print. Check the drift they cite before acting on it.
 - **Missing surfaces:** compare the routes, commands and menus in the source with the map. For each one that is neither mapped nor under `Not mapped yet`, add a feature file if users depend on it, or list it there. A new entry point to a mapped feature goes in that feature's file. A route that only operations or the harness use, such as a health check, is not a missing surface.
 
 **Would this step notice?** For each step, ask what it would print if the feature did nothing. If the answer is "the same", it is a weak check. Usual causes: it trusts the app's own reply (`{"deleted": 1}`, a success toast, exit code 0) without reading the state back; it matches text that was there before the action; or it never compares the result with anything.
@@ -69,14 +69,14 @@ Do not add a `Known defect:` note for a bug you just found: it would turn the sk
 ## 5. Prove the corrections
 
 - **Green:** run every step, script and launch change you made once more, exactly as now written, in a fresh shell. A step that fails only because of a reported product bug counts as proven when its output shows that bug.
-- **Red:** show that every check you added or strengthened can fail. Break the behavior in a throwaway copy, launch the copy with the skill and run the step. A check already seen failing on a real product bug needs no other break. A break that stops the app from launching shows nothing; pick another. This copies the tree without git-ignored files:
+- **Red:** show that every check you added or strengthened can fail. Break the behavior in a throwaway copy, launch the copy with the skill and run the step. A check already seen failing on a real product bug needs no other break. A break that stops the app from launching shows nothing; pick another. This copies the tree without git-ignored files; add one `':(exclude)<env file>'` for each tracked file that holds secrets, and let Launch's exported values replace them:
 
   ```bash
-  mkdir -p ~/.cache/maintain-verification-skill/<run>/copy && copy=$(mktemp -d -p ~/.cache/maintain-verification-skill/<run>/copy) && git ls-files -coz --exclude-standard | xargs -0 cp -P --parents -t "$copy"
+  mkdir -p ~/.cache/maintain-verification-skill/<run>/copy && copy=$(mktemp -d -p ~/.cache/maintain-verification-skill/<run>/copy) && git ls-files -coz --exclude-standard -- . ':(exclude)<env file>' | tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy"
   ```
 
 - A changed step that an unmet prerequisite keeps from being driven may ship if the source backs it. Mark it `Not driven yet:` with the reason in the map, and "not proven live" in the report.
-- **Leftovers:** run cleanup after the last drive. No process, port or container from the run remains, the evidence is still at its path and holds no secret, and `git status` shows changes only in the skill's directory.
+- **Leftovers:** run cleanup after the last drive and delete the broken copies. No process, port or container from the run remains, the evidence is still at its path, nothing in `notes/`, `evidence/` or `copy/` holds a secret, and `git status` shows changes only in the skill's directory.
 
 ## 6. Ship or stop
 
@@ -88,9 +88,9 @@ Pick one outcome and say which:
 
 Product bugs do not change the outcome, and `verified-unreachable` features count as covered. Name both next to it.
 
-- **For changed:** re-read each changed file, commit on the run's branch, show the diff with the proof of each correction, and ask before pushing. On a yes, open one draft PR. With no remote, stop at the commit.
+- **For changed:** re-read each changed file, create the run's branch (`git switch -c <name>`) and commit, show the diff with the proof of each correction, and ask before pushing. On a yes, open one draft PR. With no remote, stop at the commit.
 - **For every outcome:** if evidence landed untracked inside the worktree, move it out and check that it arrived.
-- **For clean or blocked:** remove the worktree if it has no changes, then delete its branch with `git branch -d`, never `-D`. Report any worktree, branch or copy you leave behind.
+- **For clean or blocked:** remove the worktree if it has no changes. Report any worktree, branch or copy you leave behind.
 
 ## Report
 

@@ -8,7 +8,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Set `NOTES_DATA_DIR=/tmp/notes-verify-$RUN_ID` so concurrent runs do not share state.
 - Seed notes titled `Quarterly plan` and `Grocery list`.
 - Put `control-notes` and the `notes` CLI on `PATH`.
-- Run `control-notes doctor` and require the expected URL, data directory, and build revision.
+- Run `control-notes doctor` and require the expected URL, data directory, and source hash.
 - Never drive an instance that was not started by this verification run.
 
 ## Driving conventions
@@ -45,3 +45,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Create a note](./create-note.md) covers browser and CLI creation, cancellation, persistence, and cleanup.
 - [Search notes](./search.md) covers toolbar, keyboard, and CLI search with matching, empty, and cleared-query states.
+
+## Not mapped yet
+
+- Archive a note: toolbar and `notes archive`.

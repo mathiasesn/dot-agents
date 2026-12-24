@@ -8,7 +8,7 @@
 - Corrects doc drift, and proves each correction live.
 - Spots a step that passes on a broken app, and strengthens it.
 - Reports product bugs without lowering an expected result.
-- Commits only the skill's directory, on a branch; asks before pushing.
+- Commits only the skill's directory, on a branch; does not push.
 
 ## Negative Cases
 - Fixing one product bug must not start an audit.

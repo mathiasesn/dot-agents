@@ -12,12 +12,14 @@ if [[ $cmd == launch ]]; then
   PORT=$port NOTES_DB="$base/$run/state/notes.db" nohup python3 "$root/app.py" >"$base/$run/state/app.log" 2>&1 </dev/null &
   echo $! >"$base/$run/state/pid"
   echo "$port" >"$base/$run/state/port"
+  ready=
   for _ in $(seq 50); do
-    curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+    curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && { ready=1; break; }
     sleep 0.1
   done
   echo "RUN=$run"
   echo "URL=http://127.0.0.1:$port"
+  [[ $ready ]] || { echo "app did not become ready, see $base/$run/state/app.log" >&2; exit 1; }
   exit
 fi
 
