@@ -22,7 +22,8 @@ for name in address-review review-pr full-review triage-findings no-comments sho
   mkdir "$deps/skills/$name"
   (cd "$repo/skills/$name" && tar -cf - --exclude=./evals --exclude=./tests .) | tar -xf - -C "$deps/skills/$name"
 done
-# These aren't in this repo. Without them the agent reports the gap and goes on.
+# These aren't in this repo. Without them the agent reports the gap and goes on, except that round.py won't
+# check or post a draft without pr_post_guard.py.
 for f in TASK-CONTEXT.md hooks/pr_post_guard.py hooks/block-destructive-git.py; do
   if [ -f "$HOME/.claude/$f" ]; then cp "$HOME/.claude/$f" "$deps/$f"; else echo "stage.sh: no ~/.claude/$f, skipped" >&2; fi
 done

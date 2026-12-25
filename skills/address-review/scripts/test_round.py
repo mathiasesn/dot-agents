@@ -10,6 +10,9 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import round as rnd
 
+# Hooks export GIT_DIR and friends: with them set, the commits below would land in the real repository.
+for k in [k for k in os.environ if k.startswith('GIT_')]:
+    del os.environ[k]
 os.environ.update({f'GIT_{r}_{k}': v for r in ('AUTHOR', 'COMMITTER') for k, v in (('NAME', 't'), ('EMAIL', 't@localhost'))})
 os.environ['GIT_CONFIG_GLOBAL'] = os.environ['GIT_CONFIG_SYSTEM'] = '/dev/null'
 real_run = subprocess.run
@@ -40,6 +43,10 @@ assert 'missing' in exits(rnd.parse_draft, '=== reply T1\nyes\n')
 assert 'empty' in exits(rnd.parse_draft, '=== reply T1\n\n=== summary\nDone')
 assert 'twice' in exits(rnd.parse_draft, '=== reply T1\na\n=== reply T1\nb\n=== summary\nDone')
 assert 'every line' in exits(rnd.parse_draft, 'stray\n=== summary\nDone')
+for typo in ('=== Log', '=== logs', '===description', ' === summary'):  # would be posted as part of the summary
+    assert 'not a marker' in exits(rnd.parse_draft, f'=== summary\nDone\n{typo}\nx')
+assert rnd.parse_draft('=== summary\nTitle\n=====\na === b')[1]['summary'].endswith('a === b')
+assert 'output directory is missing' in exits(rnd.main, ['gather', '7']) and 'missing' in exits(rnd.main, ['gather', 'https://github.com/o/r/pull/7'])
 
 
 def rev(i, who, state, body='', at=None):
@@ -58,13 +65,13 @@ assert rnd.outsiders([{'comments': {'nodes': [{'author': {'login': 'ann'}, 'auth
                      [{'user': {'login': 'bo'}}], 'me') == {'ghost': 'NONE', 'eve': 'CONTRIBUTOR', 'bo': 'unknown'}
 
 
-def say(i, who, body):
+def say(i, who, body, review=1):
     return {'databaseId': i, 'author': {'login': who}, 'body': body, 'createdAt': '2026-12-05T00:00:00Z',
-            'diffHunk': '@@ -1 +1 @@\n+old hunk line', 'pullRequestReview': {'databaseId': 1}}
+            'diffHunk': '@@ -1 +1 @@\n+old hunk line', 'pullRequestReview': {'databaseId': review}}
 
 
-def thread(tid, comments, resolved=False, path='f.txt', line=2):
-    return {'id': tid, 'isResolved': resolved, 'isOutdated': line is None, 'path': path, 'line': line, 'originalLine': 2,
+def thread(tid, comments, resolved=False, path='f.txt', line=2, side='RIGHT'):
+    return {'id': tid, 'diffSide': side, 'isResolved': resolved, 'isOutdated': line is None, 'path': path, 'line': line, 'originalLine': 2,
             'comments': {'totalCount': len(comments), 'nodes': comments}}
 
 
@@ -92,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews = [rev(1, 'ann', 'COMMENTED', 'old point'), rev(2, 'me', 'COMMENTED', 'Round 1 done'), rev(3, 'ann', 'CHANGES_REQUESTED', 'new nit')]
     comments = [{'id': 9, 'user': {'login': 'gate[bot]', 'type': 'Bot'}, 'body': 'v1', 'created_at': '2026-12-01T00:00:00Z',
                  'updated_at': '2026-12-01T00:00:00Z'}]
-    writes, fail_on = [], []
+    writes, fail_on, created_on = [], [], []
 
     def fake_gh(*a):
         if a[:2] == ('api', 'user'):
@@ -109,27 +116,42 @@ with tempfile.TemporaryDirectory() as tmp:
         if cmd[0] != 'gh':
             return real_run(cmd, **kw)
         sent = json.loads(kw['input'])
+        if 'PATCH' in cmd and 'PATCH' in fail_on:
+            fail_on.remove('PATCH')
+            return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
         if 'PATCH' in cmd:
             writes.append('description')
             pr['body'] = sent['body'].replace('\n', '\r\n')
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'body': pr['body']}), '')
         q, v = sent['query'], sent['variables']
-        kind = next(k for k in ('ThreadReply', 'submit', 'addPullRequestReview') if k in q)
+        kind = next(k for k in ('ThreadReply', 'submit', 'deletePullRequestReview', 'addPullRequestReview') if k in q)
         if kind in fail_on:
             fail_on.remove(kind)
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
         writes.append(kind)
         if kind == 'addPullRequestReview':
-            reviews.append(rev(20, 'me', 'PENDING'))
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {kind: {'pullRequestReview': {'id': 'R20'}}}}), '')
+            created_on.append(v['c'])
+            i = 19 + len(created_on)
+            reviews.append(rev(i, 'me', 'PENDING'))
+            if 'lost id' in fail_on:
+                fail_on.remove('lost id')
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {kind: {'pullRequestReview': {'id': f'R{i}'}}}}), '')
+        if kind == 'deletePullRequestReview':
+            gone = next(r for r in reviews if r['node_id'] == v['r'])
+            assert gone['state'] == 'PENDING'
+            reviews.remove(gone)
+            for t in threads:
+                t['comments']['nodes'] = [c for c in t['comments']['nodes'] if c['pullRequestReview']['databaseId'] != gone['id']]
+            return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
         if kind == 'ThreadReply':
-            next(t for t in threads if t['id'] == v['t'])['comments']['nodes'].append(say(50, 'me', v['b']))
+            next(t for t in threads if t['id'] == v['t'])['comments']['nodes'].append(say(50, 'me', v['b'], reviews[-1]['id']))
             return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
         reviews[-1].update(state='COMMENTED', body=v['b'])
         if 'lost answer' in fail_on:
             fail_on.remove('lost answer')
             return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
-        return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'submitPullRequestReview': {'pullRequestReview': {'url': 'url20'}}}}), '')
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'submitPullRequestReview': {'pullRequestReview': {'url': reviews[-1]['html_url']}}}}), '')
 
     log = os.path.join(tmp, 'log.jsonl')
 
@@ -142,7 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     guard = os.path.join(tmp, 'guard.py')
     with open(guard, 'w') as f:
-        f.write("import sys\nbad = 'proven' in open(sys.argv[2]).read()\nprint('- banned word' if bad else 'clean')\nsys.exit(bad)\n")
+        f.write("import sys\ntext = open(sys.argv[2]).read()\nbad = 'proven' in text or '--sha-check' in sys.argv and 'badsha' in text\nprint('- banned word' if bad else 'clean')\nsys.exit(bad)\n")
     dest, url = os.path.join(tmp, 'out'), 'https://github.com/o/r/pull/7'
     state = os.path.join(dest, 'pr-7.json')
 
@@ -166,6 +188,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert text.count("not in this PR's diff") == 1 and 'new nit' in text and 'old point' not in text and 'v1' not in text
     assert 'Outside commenters: @ann unknown' in text and '@gate unknown (bot)' in text
     assert 'waiting' in text and 'resolved' in text and '@ann CHANGES_REQUESTED' in text
+    assert 'merge is clean' in text and 'local commits' not in text and 'PENDING REVIEW' not in text
     assert 'old point' in go('gather', url + '#pullrequestreview-1', dest)[1]  # the one the URL names is always shown
     with open(ctx) as f:
         kept = f.read()
@@ -186,6 +209,20 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nproven\n=== reply T9\nx\n=== summary\nDone')
     code, text = go('check', state, draft)
     assert code == 1 and 'T1: - banned word' in text and 'no such thread: T9' in text and 'no reply drafted for T4' in text
+    # The code is shown as on the PR: its line numbers don't fit local commits. A removed line is only in the hunk.
+    commit('f.txt', 'new\nnew\none\nTWO\nthree\n')
+    threads[0]['diffSide'] = 'LEFT'
+    text = go('gather', url, dest)[1]
+    assert '2> two' not in text and 'on a removed line' in text
+    threads[0]['diffSide'] = 'RIGHT'
+    text = go('gather', url, dest)[1]
+    assert '2> two' in text and '3 local commits from this round' in text and 'Ask before pushing' not in text
+    g('reset', '-q', '--hard', fixed)
+    # In a fresh round, commits that were already there may be ones I held back.
+    text = go('gather', url, os.path.join(tmp, 'fresh'))[1]
+    assert '2 local commits from before this round' in text and 'merge base' in text and 'from this round' not in text
+    write('=== reply T1\na\n=== reply T4\nb\n=== reply T5\nc\n=== summary\nDone')
+    assert go('check', os.path.join(tmp, 'fresh', 'pr-7.json'), draft)[1].count('ask first') == 2
     good = '=== reply T1\nFixed\n=== reply T4\nGone\n=== reply T5\nLater\n=== summary\nDone in this push\n=== description\nNew body\n'
     write(good + '=== log\n{"title": "a", "decision": "applied"}\n')
     code, text = go('check', state, draft)
@@ -194,6 +231,22 @@ with tempfile.TemporaryDirectory() as tmp:
     comments[0].update(body='v2', updated_at='2026-12-09T00:00:00Z')
     code, text = go('check', state, draft)
     assert code == 1 and 'v2' in text
+    # An edited thread comment or review body counts too, and so do a missing lint guard, a bad SHA and a merged PR.
+    comments[0].update(body='v1')
+    assert go('check', state, draft)[0] == 0
+    for where, key in ((threads[0]['comments']['nodes'][0], 'body'), (reviews[2], 'body'), (pr, 'state')):
+        was, where[key] = where[key], 'MERGED'
+        code, text = go('check', state, draft)
+        assert code == 1 and 'merged' in text.lower(), key
+        where[key] = was
+    was, guard = guard, guard + '.gone'
+    code, text = go('check', state, draft)
+    assert code == 1 and 'was not linted' in text
+    guard = was
+    write(good.replace('New body', 'badsha'))
+    assert 'description: - banned word' in go('check', state, draft)[1]
+    write(good + '=== log\n{"title": "a", "decision": "applied"}\n')
+    comments[0].update(body='v2')
     # Not pushed yet: nothing is written.
     code, text = go('post', state, draft)
     assert code == 1 and 'push first' in text and not writes
@@ -206,19 +259,68 @@ with tempfile.TemporaryDirectory() as tmp:
     # A pending review I wrote by hand is never submitted for me.
     reviews.append(rev(19, 'me', 'PENDING'))
     assert 'did not start' in go('post', state, draft)[1] and not writes
+    # Its reply is not an answer yet: the thread stays on the list.
+    threads[0]['comments']['nodes'].append(say(8, 'me', 'half a thought', 19))
+    text = go('gather', url, os.path.join(tmp, 'other'))[1]
+    assert 'Threads to answer (3)' in text and 'unsent review here with 1 comments' in text and 'half a thought' not in text
+    threads[0]['comments']['nodes'].pop()
     reviews.pop()
-    # Fails half way, then the answer to the submit is lost: re-running never posts anything twice.
+    # The id of the new review is lost: the next run throws the empty one away, but never one with something in it.
+    fail_on += ['lost id']
+    exits(go, 'post', state, draft)
+    threads[0]['comments']['nodes'].append(say(8, 'me', 'by hand', 20))
+    assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
+    threads[0]['comments']['nodes'].pop()
+    # Fails half way and a reply is edited: only the edited one goes out, also when an older round said the same.
+    threads[0]['comments']['nodes'][:0] = [say(10, 'me', 'Fixed in abc')]
     fail_on += ['submit']
     assert 'Run the same command again' in exits(go, 'post', state, draft)
+    go('gather', url, dest)  # still knows the unsent review is its own
+    write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
+    # Then the answer to the submit is lost, the description fails, and a bot answers: still one review.
     fail_on += ['lost answer']
     exits(go, 'post', state, draft)
+    fail_on += ['PATCH']
     code, text = go('post', state, draft)
-    assert code == 0 and 'url20' in text and 'MERGEABLE' in text, text
-    assert writes == ['addPullRequestReview'] + ['ThreadReply'] * 3 + ['submit', 'description'], writes
-    assert go('post', state, draft)[0] == 0 and len(writes) == 6
+    assert code == 1 and 'description is NOT updated' in text
+    write(good.replace('Fixed', 'Reworded'))
+    assert 'already posted' in go('post', state, draft)[1]
+    write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
+    threads[0]['comments']['nodes'].append(say(11, 'bot', 'thanks!', 77))
+    go('gather', url, dest)
+    code, text = go('post', state, draft)
+    assert code == 0 and 'url22' in text and 'MERGEABLE' in text, text
+    one = ['addPullRequestReview'] + ['ThreadReply'] * 3 + ['submit']
+    assert writes == ['addPullRequestReview', 'deletePullRequestReview', *one[:4], 'deletePullRequestReview', *one, 'description'], writes
+    assert [c['body'] for c in threads[0]['comments']['nodes'] if c['author']['login'] == 'me'] == ['Fixed in abc'] * 2
+    assert set(created_on) == {fixed} and go('post', state, draft)[0] == 0 and writes[-1] == 'description' and len(writes) == 13
     with open(log) as f:
         rows = [json.loads(x) for x in f]
     assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'r'
+    # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
+    comments += [{'id': 12, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'this blocks merge', 'created_at': '2026-12-10T00:00:00Z'},
+                 {'id': 13, 'user': {'login': 'me', 'type': 'User'}, 'body': '/retest', 'created_at': '2026-12-30T00:00:00Z'}]
+    commit('later.txt', 'made after the last round\n')
+    text = go('gather', url, dest)[1]
+    assert 'this blocks merge' in text and 'new nit' not in text and 'NOTHING TO DO' not in text
+    assert '1 local commits from before this round' in text  # that round is over, so this one didn't make it
+    g('reset', '-q', '--hard', fixed)
+    # Everything answered: nothing to do. A conflict with the base is work.
+    comments.clear()
+    threads[0]['comments']['nodes'].pop()
+    text = go('gather', url, dest)[1]
+    assert 'NOTHING TO DO' in text, text
+    os.chdir('../o/r')
+    g('switch', '-q', 'main')
+    commit('f.txt', 'conflict\n')
+    os.chdir('../../clone')
+    text = go('gather', url, dest)[1]
+    assert 'merge CONFLICTS:\nf.txt' in text and 'NOTHING TO DO' not in text
+    with patch.object(rnd.snapshot, 'merge_tree', side_effect=SystemExit('git merge-tree failed')):  # an error is not a conflict
+        assert 'failed' in exits(go, 'gather', url, dest)
+    # A reply that is already the thread's last word is not posted again in a new round.
+    write('=== reply T1\nFixed in abc\n=== summary\nRound 3')
+    assert 'already ends with this reply' in go('check', state, draft)[1]
     # The description was edited on GitHub since gather: don't overwrite it.
     go('gather', url, dest)
     pr['body'] = 'Edited by hand'

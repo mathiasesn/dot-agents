@@ -19,17 +19,18 @@ This thread's context is re-read on every call. Batch commands into one call, pr
 
 ## Prerequisites
 
-- The PR branch checked out in a worktree, `gh` authenticated for its repository, `uv` and `python3`.
+- The PR branch checked out in a worktree, `gh` authenticated for its repository, and `python3`.
 - `round.py` in this skill's `scripts/`, which uses `~/.claude/skills/review-pr/scripts/snapshot.py`.
+- `~/.claude/hooks/pr_post_guard.py`, which lints the draft. `check` and `post` stop without it.
 - Only when a step says so: `~/.claude/skills/full-review/SKILL.md` and `~/.claude/commands/orchestrate.md`. The Skill tool can't launch them: read them and follow them in this thread.
 
 ## 1. Gather
 
 ```bash
-uv run --script ~/.claude/skills/address-review/scripts/round.py gather <PR, or nothing for this branch's> <scratchpad>/address-review
+python3 -I ~/.claude/skills/address-review/scripts/round.py gather <PR, or nothing for this branch's> <scratchpad>/address-review
 ```
 
-Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at HEAD, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
+Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, local commits made before this round, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
 - **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes or a diverged branch. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
 - **`NOTHING TO DO`:** say so and stop.
@@ -54,20 +55,28 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
 
 1. Make small fixes yourself. Use `implementer` agents (`~/.claude/commands/orchestrate.md`, "Task brief format") only for separate pieces of real size, each brief listing its threads and inputs. For a reported bug, first write a test that reaches the real path and show it red, then fix and show it green. A reviewer's suggested fix gets the same scrutiny as your own code. Commit per cause, with the thread links in the message.
 2. On conflicts, or when a dependency landed, merge the base first, so the review covers the resolution.
-   **Then review the round by what it changes.** Its range is `START..HEAD`, or `<merge commit>..HEAD` after a base merge, so the base's own commits aren't reviewed again; name the files whose conflicts you resolved. Say in one line which row you used. The highest matching row wins:
+   **Then review the round by what it changes.** Its range is always `START..HEAD`, fixes made before a base merge included. After a base merge, `git diff START..HEAD` also shows the base's own commits, so give the reviewer these two commands as its diff instead, and name the files whose conflicts you resolved:
+
+   ```bash
+   git log -p --first-parent --no-merges START..HEAD   # the round's own commits
+   git show --remerge-diff <merge commit>              # how its conflicts were resolved
+   ```
+
+   Say in one line which row you used. The highest matching row wins:
 
    | The round changes | Review |
    | --- | --- |
-   | auth, permissions, secrets, migrations, data deletion, locking or concurrency, deploy or CI config, a conflict resolution in code, or 300+ lines | `/full-review <range>` |
+   | auth, permissions, secrets, migrations, data deletion, locking or concurrency, deploy or CI config, a conflict resolution in code, or 300+ lines | `/full-review START..HEAD`, with the two commands above as its diff after a base merge |
    | any other behavior, tests, or text that people or agents follow step by step (skills, rules, runbooks, release steps) | one agent, from `references/round-reviewer.md` |
    | only other docs, comments or wording | none: re-read the diff, and check each new statement against the code |
 
    Re-run the proof of each finding before acting on it. Fix the critical, high and medium ones the same way as in step 3.1 and report the rest. If those fixes add behavior, give only their commits to one agent from `references/round-reviewer.md` (after `/full-review` too), once; don't loop.
 3. Run the repo's CI lint, typecheck and tests for what changed since `MERGE_BASE`, and the changed path for real (`~/.claude/REVIEW.md`, live test), once, on the final commit. Check that CI runs each test a reply names as a guard; if not, fix the workflow or write `runs locally only`.
 4. Check every claim in the PR description against HEAD: counts, SHAs, command output, `Stacked on #N` after #N merged. Draft an update only if something is stale or this round changed what it describes.
+
 ## 4. Reply
 
-Write one file, `<scratchpad>/address-review/draft.md`. It is what the user reads and exactly what gets posted:
+Write one file, `<scratchpad>/address-review/draft.md`. It is what the user reads and exactly what gets posted (`post` adds one hidden line to the summary, which tells the next `gather` where this round stopped reading):
 
 ```text
 === reply PRRT_abc
@@ -83,12 +92,12 @@ the whole new description; leave this part out if nothing changed
 - One reply per thread, following `~/.claude/AGENTS.md`: kind, specific, short. Say when you did something other than what the reviewer suggested, and why. No review-pipeline terms and no em dashes: say which command ran on which input.
 - `log` has one line per decision: `applied`, `rejected`, `pushed back` or `skipped` (deferred). Never code or secrets.
 
-Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if anyone has written on the PR since step 1. A new comment goes through step 2 first: run `gather` again.
+Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if the PR was merged or closed, or if anyone has written on it since step 1. A new comment goes through step 2 first: run `gather` again.
 
 **Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments.
 
 - Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
-- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge.
+- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge, not one that `gather` and `check` list as from before this round.
 - Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them.
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
@@ -100,7 +109,7 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 On yes, in this order:
 
 1. `git push`, as its own command, if it was held back.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again; it never posts a part twice.
+2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then.
 3. On `CONFLICTING`, or if no checks started, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 
@@ -127,5 +136,5 @@ Never resolve threads on the user's own PR (the reviewer does). Never merge, and
 | `gh` missing, unauthenticated or `403` | Stop, and open the reply with that: what failed and how to restore it (install `gh`, `gh auth login`). Never post through another client. If the user gives you a copy of the discussion, prepare the round from it, mark each item as copied, and check the live threads before posting. |
 | `snapshot.py` missing | The `review-pr` skill isn't installed. Say so and stop. |
 | Push rejected | `git fetch` and look. Rebase or merge only with a yes, never force-push without one, and run the evidence again at the new head. |
-| `you have an unsubmitted review` | The user started it on GitHub. Ask them to submit or discard it. |
+| `you have an unsubmitted review` | It has text or comments that `post` did not write. The user probably started it on GitHub: ask them to submit or discard it. |
 | The reviewer agent fails | Retry once. If it fails again, review the round with `/full-review`. |

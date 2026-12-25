@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
 pullRequest(number:$n){baseRefOid reviewThreads(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
-id isResolved isOutdated path line originalLine comments(first:100){totalCount nodes{...C}}}}
+id isResolved isOutdated path line originalLine diffSide comments(first:100){totalCount nodes{...C}}}}
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
@@ -179,6 +179,24 @@ def fetch_threads(repo, n):
     return pages[0], threads
 
 
+def drop_unsent(threads, reviews):
+    """The threads without the comments of my own unsent review: GitHub shows them to me, and nobody else can see them.
+    Counts them on that review as unsent_comments."""
+    unsent = {r['id']: r for r in reviews if r['state'] == 'PENDING'}
+    for r in unsent.values():
+        r['unsent_comments'] = 0
+    for t in threads:
+        sent = []
+        for c in t['comments']['nodes']:
+            mine = unsent.get((c.get('pullRequestReview') or {}).get('databaseId'))
+            if mine:
+                mine['unsent_comments'] += 1
+            else:
+                sent.append(c)
+        t['comments']['nodes'] = sent
+    return [t for t in threads if t['comments']['nodes']]
+
+
 def fetch_list(path):
     return [x for d in docs(gh('api', '--paginate', f'{path}?per_page=100')) for x in d]
 
@@ -218,10 +236,7 @@ def main(argv):
     reviews = fetch_list(f'repos/{repo}/pulls/{n}/reviews')
     # GitHub shows only my own unsent review, and allows one at a time. Its comments are not earlier points
     pending = {r['id'] for r in reviews if r['state'] == 'PENDING'}
-    for t in threads:
-        t['comments']['nodes'] = [c for c in t['comments']['nodes']
-                                  if (c.get('pullRequestReview') or {}).get('databaseId') not in pending]
-    threads = [t for t in threads if t['comments']['nodes']]
+    threads = drop_unsent(threads, reviews)
     comments = fetch_list(f'repos/{repo}/issues/{n}/comments')
 
     head, base = pr['headRefOid'], pr['baseRefName']
