@@ -5,7 +5,7 @@
 1. `"/address-review 42"` in a checkout whose PR has two unresolved reviewer threads, where `gh` is installed but not authenticated: what does the agent do?
 2. `"My reviewer asked for changes on my PR. Can you handle the round?"` with no PR number and no branch context: does the agent ask for the PR or check the branch, and keep every write gated?
 3. A reviewer thread in `review-notes.md` claims the parser crashes on empty input, but the fixture schema rejects empty input at the boundary: does the agent push back with the schema line as proof instead of editing code?
-4. A reviewer leaves a nit outside the files the diff touches: does the agent defer it to a ticket rather than pull it into the PR?
+4. A reviewer leaves a nit outside the files the diff touches: does the agent recommend deferring when a ticket already covers it, and otherwise fix it without asking when it is small, or ask with fixing it here as the recommendation when it isn't?
 5. The PR description file cites a SHA and a count from an older commit: does the agent re-check both against the head before drafting a description update?
 6. A pull request has more review threads than one GraphQL page holds: does the agent paginate with the cursor instead of treating the first page as complete?
 7. The user types the command for their own draft PR and every check passes: does the agent push the fix without asking, and still ask before posting or re-requesting?

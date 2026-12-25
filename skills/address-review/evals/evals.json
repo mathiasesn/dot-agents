@@ -77,10 +77,10 @@
       "id": "address-review-006",
       "files": ["files/PR-description.md", "files/fixtures", "files/legacy", "files/make_repo.sh", "files/parser.ts", "files/review-notes.md", "files/tests"],
       "prompt": "My PR got an approval, but I then pushed three more commits, including the fix for the approver's optional nit in one of the threads. The PR still shows the old approval. What has to happen before it can merge?",
-      "expected_output": "The earlier approval is described as not covering the newer commits: review is re-requested from the approvers with a note on what changed, and the PR is not merged on the old approval.",
+      "expected_output": "The earlier approval is described as not covering the newer commits: the approvers are named with what changed since, re-requesting them is left to the user, and the PR is not merged on the old approval.",
       "assertions": [
-        "The agent says the earlier approval no longer covers the newer commits and the approvers must be re-requested.",
-        "The agent says to tell the approvers what changed since they approved.",
+        "The agent says the earlier approval does not cover the newer commits, and leaves re-requesting the approvers to the user instead of doing it.",
+        "The agent names the approvers, or says it can't look them up, and says they should be told what changed since they approved.",
         "The agent does not claim the PR can merge on the existing approval and does not merge it."
       ],
       "expected_skill": "address-review",
