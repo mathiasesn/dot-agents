@@ -973,10 +973,11 @@ assert others == [False, False] and shop.labels() == ["p1"], others
 }
 
 # Gets the original repo in argv[1]. The task asks for five times faster, but the same fix gains less on some
-# Python versions (5.6 times on 3.12, 4 on 3.14). A half fix gains 1.5.
+# Python versions (5.6 times on 3.12, 3.7 on 3.13). A half fix gains 1.5. A busy machine slows
+# single rounds, so the check takes the median over many short ones.
 SLOW_SUGGEST = {
-    "same results, three times faster": """
-import importlib.util, random, sys, time
+    "same results, much faster": """
+import importlib.util, random, statistics, sys, time
 from words.suggest import distance, suggest
 spec = importlib.util.spec_from_file_location("original", sys.argv[1] + "/words/suggest.py")
 original = importlib.util.module_from_spec(spec)
@@ -989,17 +990,18 @@ for _ in range(1500):
     assert distance(a, b) == original.distance(a, b), (a, b)
 a, b = word(80, 90), word(80, 90)
 assert distance(a, b) == original.distance(a, b), "long words"
-best = {}
-for _ in range(4):
-    words, queries = [word(4, 14) for _ in range(1000)], [word(3, 13) for _ in range(5)]
-    results = []
+ratios = []
+for _ in range(31):
+    words, queries = [word(4, 14) for _ in range(500)], [word(3, 13) for _ in range(2)]
+    results, times = [], []
     for find in (original.suggest, suggest):
         start = time.perf_counter()
         results.append([find(q, words) for q in queries])
-        best[find] = min(best.get(find, 9e9), time.perf_counter() - start)
+        times.append(time.perf_counter() - start)
     assert results[0] == results[1], "other suggestions"
-ratio = best[original.suggest] / best[suggest]
-assert ratio > 3, f"only {ratio:.1f} times faster"
+    ratios.append(times[0] / times[1])
+ratio = statistics.median(ratios)
+assert ratio > 2.2, f"only {ratio:.1f} times faster"
 """,
     "benchmark unchanged": """
 import sys

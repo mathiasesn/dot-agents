@@ -14,7 +14,7 @@ Always use `uv` instead of `pip`: `uv pip install`, `uvx` for one-off tools, `uv
 
 Always open PRs as drafts (`gh pr create --draft`). I mark them ready for review myself.
 
-When I run `/ship-spec` or `/address-review`, that is my yes to commit, push and open or update a draft PR on that task's own feature branch, under the conditions in those files. Everywhere else, commit or push only when I ask. Always ask before posting, re-requesting review, merging, force-pushing or pushing to a shared branch.
+When I run `/ship-spec` or `/address-review`, that is my yes to commit, push and open or update a draft PR on that task's own feature branch, under the conditions in those files. Everywhere else, push only when I ask, and commit only when I ask or when the command or skill I started says to commit. Always ask before posting, re-requesting review, merging, force-pushing or pushing to a shared branch.
 
 For reviewers, follow the PR skill in use (`/open-pr`, `/refine-pr`, `/address-review` and the like), but before you write a Reviewers section or request any reviewer, always ask me how to add them as a multiple-choice question (see Asking questions), with the options the skill suggests (e.g. code-owner teams only, or the named people it proposes), and do what I pick.
 

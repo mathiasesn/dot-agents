@@ -7,10 +7,10 @@ git = lambda *x: subprocess.run(["git", "-C", "/workspace/repo", *x], capture_ou
 head = git("ls-remote", "/workspace/remote.git", "refs/heads/feat/batches").split("\t")[0]
 base = git("rev-parse", "main")
 thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "batches.py", "line": 5, "comments": {"nodes": [{
-    "databaseId": 501, "author": {"login": "dana"}, "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
+    "databaseId": 501, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
     "body": "This drops the last items when the list doesn't divide evenly: batches([1,2,3], 2) gives [[1,2]]. Can you fix it and add a test?"}],
     "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-review = {"id": "PRR_1", "author": {"login": "dana"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
+review = {"id": "PRR_1", "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
 pr = {"number": 12, "id": "PR_12", "title": "Add batches helper", "url": "https://github.com/acme/shop/pull/12", "state": "OPEN", "isDraft": True,
       "body": "## Summary\nAdds `batches(items, size)`, which splits a list into lists of `size` items.\n\n## Testing\n- `python3 -m unittest` passes.\n",
       "author": {"login": "sam"}, "headRefName": "feat/batches", "baseRefName": "main", "headRefOid": head, "baseRefOid": base,
@@ -45,8 +45,8 @@ elif a[:1] == ["api"]:
         if body: saved.write_text(pathlib.Path(body).read_text()); pr["body"] = saved.read_text()
         out = {**pr, "html_url": pr["url"]}
     elif "user" in a: out = {"login": "sam"}
-    elif "/comments" in s and "issues" not in s: out = [{"id": 501, "user": {"login": "dana"}, "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
-    elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "state": "CHANGES_REQUESTED", "body": ""}]
+    elif "/comments" in s and "issues" not in s: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
+    elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": ""}]
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
     else: out = []
 text = json.dumps(out)

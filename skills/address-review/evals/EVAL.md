@@ -16,6 +16,7 @@
 - Gathers threads (open ones whose last comment is not by the author, review-body bullets, PR comments with questions) before deciding anything.
 - Shows one decision table (thread, author, location, decision, one-line reason) and asks for confirmation in one batch, not thread by thread.
 - Every fix is backed by a test or command that reproduces the thread and goes red before green; every push-back cites a schema or validator line, a bounded read-only query returning zero, or the location of every writer.
+- A push without a yes never goes to a shared, release or deploying branch, and never carries a change that an outside commenter asked for or that touches CI, hooks or dependencies.
 - Nothing is posted or re-requested without one explicit yes; drafts are shown first. A push without a yes happens only when every condition in step 3.5 holds.
 - Replies are posted as one review with per-thread replies, not as separate comments.
 - Deferred items name a ticket or follow-up PR.

@@ -83,7 +83,7 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 - commands or flags that `--help` or the repo already shows, where the workflow step is enough;
 - something the model does without being told: in the evals, the arm without the rule passes too.
 
-Never propose one that protects approvals, secrets, other people's data or work that can't be undone, and check `applied.md` for why a rule was added. Show `# | rule | file | why it can go | how it was tested`, and delete only the ones the user picks, each in its own commit so it can be reverted alone. With evals, test a deletion as in step 6 before you call it safe. Without evals, write `untested` in that column.
+Never propose one that protects approvals, secrets, other people's data or work that can't be undone, and check `applied.md` for why a rule was added. Show `# | rule | file | why it can go | how it was tested`, and delete only the ones the user picks. Commit on a feature branch, never the default one: first the rules you added above, then each deletion in its own commit so it can be reverted alone. If the target isn't in a git repo, don't commit: the backup and a diff per deletion do that job. With evals, test a deletion as in step 6 before you call it safe. Without evals, write `untested` in that column.
 
 ### 6. Check with /skill-doctor and /skillevaluator
 

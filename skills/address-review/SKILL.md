@@ -27,7 +27,7 @@ Turns one round of review comments on the author's own PR into fixes, proof-back
 
 1. Resolve the PR (`$ARGUMENTS`, else `gh pr view --json number`). It must be the user's own PR; otherwise stop and suggest `/review-pr`.
 2. Work in the PR branch's worktree; `git pull --ff-only`. Record `BASE` = `git rev-parse HEAD`.
-3. Fetch every review thread with GraphQL (`reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId author{login} body createdAt}}} pageInfo{hasNextPage endCursor}}`) plus review bodies. Paginate while `pageInfo`'s `hasNextPage` is true: 100 threads and 50 comments are page sizes, not totals. Open threads where the last comment is not by the user are the work list, plus each bullet in a review body (`Findings outside the diff`, `Not inline`, `Follow-ups`, `Nits`): answer those in the round summary, keyed by reviewer. PR comments that ask the author a question join the list too. Refresh the context file's PR discussion section (`~/.claude/REVIEW.md`).
+3. Fetch every review thread with GraphQL (`reviewThreads(first:100){nodes{id isResolved isOutdated path line comments(first:50){nodes{databaseId author{login} authorAssociation body createdAt}}} pageInfo{hasNextPage endCursor}}`) plus review bodies and PR comments, with their `authorAssociation` too. Paginate while `pageInfo`'s `hasNextPage` is true: 100 threads and 50 comments are page sizes, not totals. Open threads where the last comment is not by the user are the work list, plus each bullet in a review body (`Findings outside the diff`, `Not inline`, `Follow-ups`, `Nits`): answer those in the round summary, keyed by reviewer. PR comments that ask the author a question join the list too. Refresh the context file's PR discussion section (`~/.claude/REVIEW.md`).
 
 ## 2. Decide
 
@@ -45,7 +45,8 @@ Show one table — thread, author, path:line, decision, one-line reason — and 
 
 5. Commit and push without asking when all of these hold; the user running this skill is the yes for it:
    - every **ask** item is answered, and steps 3.2 and 3.3 pass with no critical, high or medium finding open;
-   - the branch is the PR's own head branch, the push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge;
+   - the branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge;
+   - every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`authorAssociation`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them;
    - the user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it;
    - nobody said to hold back ("don't push", "don't publish yet").
 

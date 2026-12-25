@@ -6,8 +6,9 @@ if [ ! -d "$here/deps/commands" ]; then
   echo "setup.sh: deps/ is empty; run the case from a copy made by evals/stage.sh" >&2
   exit 1
 fi
-mkdir -p ~/.claude/commands ~/.claude/skills ~/.claude/hooks
+mkdir -p ~/.claude/{agents,commands,hooks,skills,workflows}
 cp "$here/deps/commands/"* ~/.claude/commands/; cp -rn "$here/deps/skills/"* ~/.claude/skills/; cp -r "$here/deps/hooks/." ~/.claude/hooks/
+cp "$here/deps/agents/"* ~/.claude/agents/; cp "$here/deps/workflows/"* ~/.claude/workflows/
 cp "$here/deps/"*.md ~/.claude/
 install -m755 "$here/gh" /usr/local/bin/gh
 git init -q --bare -b main /workspace/remote.git

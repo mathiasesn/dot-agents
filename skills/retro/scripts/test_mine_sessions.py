@@ -6,6 +6,7 @@ import io
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import mine_sessions as m
@@ -26,7 +27,7 @@ class MineSessionsTests(unittest.TestCase):
     def run_main(self, sessions, *args):
         with tempfile.TemporaryDirectory() as tmp:
             for name, rows in sessions.items():
-                path = Path(tmp) / "proj" / f"{name}.jsonl"
+                path = Path(tmp) / (f"{name}.jsonl" if "/" in name else f"proj/{name}.jsonl")
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("\n".join(r if isinstance(r, str) else json.dumps(r) for r in rows))
             out, err = io.StringIO(), io.StringIO()
@@ -39,6 +40,9 @@ class MineSessionsTests(unittest.TestCase):
             "a": [
                 row("1", "1. Push and open a draft PR"),
                 row("2", "from a headless run", promptSource="sdk"),
+                row("8", "from an older headless run", promptSource=None, entrypoint="sdk-cli"),
+                row("9", "summary of the session", isCompactSummary=True),
+                row("10", "from the SDK in the app", promptSource="sdk", entrypoint="claude-desktop"),
                 row("3", "hook text", isMeta=True),
                 row("4", "subagent", isSidechain=True),
                 row("5", "task done", promptSource=None, origin={"kind": "task-notification"}),
@@ -53,20 +57,69 @@ class MineSessionsTests(unittest.TestCase):
         self.assertRegex(out, r"2 +2 sessions  Push and open a draft PR\.")
         self.assertIn("1 unreadable lines skipped", out)
 
+    def test_counts_every_way_a_person_sends_a_message(self):
+        desktop = {"promptSource": "sdk", "entrypoint": "claude-desktop", "origin": {"kind": "human"}}
+        for extra in ({"promptSource": "queued"}, {"promptSource": "suggestion_accepted"}, {"promptSource": None}, desktop):
+            with self.subTest(extra):
+                _, out, _ = self.run_main({"a": [row("1", "hello", **extra)]})
+                self.assertIn("1 messages in 1 sessions", out)
+
+    def test_counts_dialog_answers(self):
+        def dialog(uuid, answers):
+            return row(uuid, [{"type": "tool_result", "content": "answered"}], promptSource=None, toolUseResult={"answers": answers})
+
+        code, out, _ = self.run_main({
+            "a": [dialog("1", {"Push the branch?": "Yes", "Post the replies?": "No"})],
+            "b": [dialog("2", {"What next?": ["Push it", "Run the tests"]})],
+        })
+        self.assertEqual(code, 0)
+        self.assertIn("0 messages and 4 dialog answers in 2 sessions; 3 were approvals", out)
+        self.assertIn("2    2 sessions  commit, push or PR  (e.g. a, b)", out)
+        self.assertNotIn("post, reply", out)
+
+    def test_only_messages_from_two_sessions_are_repeated(self):
+        _, out, _ = self.run_main({"a": [row("1", "only here"), row("2", "only here"), row("3", "both")], "b": [row("4", "both")]})
+        self.assertNotIn("only here", out)
+        self.assertIn("2    2 sessions  both  (e.g. a, b)", out)
+
+    def test_project_takes_a_name_or_a_path(self):
+        logs = {"-home-x-my-app/a": [row("1", "hello")], "-home-x-other/b": [row("2", "hello")]}
+        for project in ("my-app", "my_app", "my.app", "/home/x/my_app/"):
+            with self.subTest(project):
+                self.assertIn("1 messages in 1 sessions", self.run_main(logs, "--project", project)[1])
+        code, _, err = self.run_main(logs, "--project", "owner/my-app")
+        self.assertEqual(code, 1)
+        self.assertIn("no project folder matches 'owner/my-app'", err)
+
+    def test_since(self):
+        now = datetime(2026, 6, 30, 12, tzinfo=timezone.utc)
+        self.assertEqual(m.parse_since("30d", now), now - timedelta(days=30))
+        self.assertEqual(m.parse_since("2026-06-01", now), datetime(2026, 6, 1, tzinfo=timezone.utc))
+
     def test_posting_outranks_pushing(self):
         _, out, _ = self.run_main({"a": [row("1", "yes, push and post")]})
         self.assertRegex(out, r"1 +1 sessions  post, reply or re-request")
 
-    def test_a_number_that_starts_a_sentence_is_not_a_pick(self):
-        _, out, _ = self.run_main({"a": [row("1", "3 tests fail, why?")]})
-        self.assertIn("0 were approvals", out)
+    def test_picks(self):
+        for text, picks in [
+            ("1", 1),
+            ("1, 3", 1),
+            ("2) push", 1),
+            ("3 tests fail, why?", 0),
+            ("2.5 seconds is too slow", 0),
+            ("1. fix the login\n2. the logout is broken too", 0),
+            ("1. don't push", 0),
+            ("yes, but do not push", 0),
+        ]:
+            with self.subTest(text):
+                self.assertIn(f"; {picks} were approvals", self.run_main({"a": [row("1", text)]})[1])
 
     def test_commands_and_reminders(self):
         _, out, _ = self.run_main({"a": [
             row("1", "<command-name>/retro</command-name><command-args>x</command-args>"),
             row("2", [{"type": "text", "text": "<system-reminder>noise</system-reminder>"}]),
         ]})
-        self.assertRegex(out, r"1  /retro")
+        self.assertRegex(out, r"1  /retro  \(e\.g\. a\)")
         self.assertIn("0 messages", out)
 
     def test_masks_secrets(self):
@@ -75,6 +128,21 @@ class MineSessionsTests(unittest.TestCase):
             ("the token is abc123xyz", "abc123xyz"),
             ("log in with ghp_" + "a" * 24, "a" * 24),
             ("clone https://me:s3cret@host/x", "s3cret"),
+            ("redis://:s3cret@host", "s3cret"),
+            ("export OPENAI_API_KEY=fakevalue1", "fakevalue1"),
+            ("AWS_SECRET_ACCESS_KEY=fakevalue1", "fakevalue1"),
+            ("CLIENT_SECRET: fakevalue1", "fakevalue1"),
+            ('send {"password": "two words"}', "two words"),
+            (r'send {\"password\": \"fakevalue1\"}', "fakevalue1"),
+            ("Authorization: Bearer fakevalue1", "fakevalue1"),
+            ("Authorization: Basic fakevalue1", "fakevalue1"),
+            ("login --password fakevalue1", "fakevalue1"),
+            ("deploy --auth-token 'two words'", "two words"),
+            ("curl -u me:fakevalue1 https://host", "fakevalue1"),
+            ("use glpat-" + "a" * 20, "a" * 20),
+            ("use AIza" + "a" * 35, "a" * 35),
+            ("jwt eyJhbGci.eyJzdWIi.c2lnbmF0", "c2lnbmF0"),
+            ("-----BEGIN RSA " + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
         ]:
             with self.subTest(text):
                 _, out, _ = self.run_main({"a": [row("1", text)], "b": [row("2", text)]})
