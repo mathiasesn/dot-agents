@@ -116,6 +116,9 @@ approach forks come before details. A question that depends on a pending answer 
 - At most 4 options per question. Put your recommendation first, labelled `(Recommended)`, with a
   one-line reason.
 - Put the facts the user needs to decide in the question: they have not read the code.
+- When running something can answer it (a layout, a timing, which approach works), first try two or three
+  throwaway variants in the scratchpad, never in the repo. Record what that settles under `## Defaults`; for
+  a matter of taste, ask with the screenshots.
 - When the user owns the answer (copy, wording, thresholds, designs), ask for free text.
 - Ask about expected behavior, edge cases, trade-offs and unclear test seams, never about details the
   code answers.
