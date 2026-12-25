@@ -92,7 +92,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`plan-task`](skills/plan-task/SKILL.md) | Interviews you into a complete `spec.md` before any code |
 | [`architect`](skills/architect/SKILL.md) | Sketches types, signatures and module structure before code, then stays in the loop |
 | [`principle-redesign-from-first-principles`](skills/principle-redesign-from-first-principles/SKILL.md) | Applies when integrating a new requirement into an existing design |
-| [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems |
+| [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 
 **Fix and verify**
