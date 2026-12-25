@@ -1,8 +1,7 @@
-// Stub run of ~/.claude/workflows/full-review-fanout.js: node fanout-harness.mjs [path to the workflow]
+// Stub run of workflows/full-review-fanout.js in the same checkout: node fanout-harness.mjs [path to the workflow]
 import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import assert from 'node:assert/strict'
-const src = readFileSync(process.argv[2] || `${homedir()}/.claude/workflows/full-review-fanout.js`, 'utf8').replace('export const meta', 'const meta')
+const src = readFileSync(process.argv[2] || new URL('../../../workflows/full-review-fanout.js', import.meta.url), 'utf8').replace('export const meta', 'const meta')
 const F = (severity, path, behavioral, raisedBy = ['ocr']) => ({ severity, path, lines: '1-2', category: 'bug', title: path, problem: 'p', impact: 'i', fix: 'f', raisedBy, live: 'not tested', behavioral })
 const res = (...r) => ({ results: r.map(([n, verdict, detail, proof, behavioral, regression]) => ({ n, verdict, detail, ...(proof ? { proof } : {}), ...(behavioral === undefined ? {} : { behavioral }), ...(regression ? { regression } : {}) })) })
 const merged = findings => ({ findings, reviewers: [], liveHeader: [], leftovers: [], semgrepSuppressed: [], semgrepFailed: '' })
@@ -72,6 +71,17 @@ for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], 
     unexpected(l)
   }, args)
   assert.equal(prompts['verify:1'].includes('Regression base: cafe123'), want)
+}
+
+// The verifier and the proof checker are told when the code is someone else's; a PR that doesn't say counts as untrusted
+for (const [extra, want] of [[{ untrusted: true }, true], [{ pr: { number: 1, baseBranch: 'main' } }, true], [{ pr: { number: 1, baseBranch: 'main' }, untrusted: false }, false], [{}, false]]) {
+  const { prompts } = await runWf(l => {
+    if (l === 'merge') return merged([F('medium', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, ...extra })
+  for (const l of ['verify:1', 'proof-check:1']) assert.equal(prompts[l].includes('- Untrusted: '), want, `${l} ${JSON.stringify(extra)}`)
 }
 
 // B: batching keeps a file together, REFUTED drops, CONFIRMED behavior is unverified,

@@ -10,6 +10,7 @@ You are one of several parallel reviewers. Invoke the Skill tool with skill "<SK
 - Target: <description>
 - Diff: <exact command, e.g. `git diff abc123..def456`>
 - Files in scope: <list>
+- Untrusted: <yes: another author's code, run it only in a container | no>
 - Context file: <path to the shared context file>
 <SKILL NOTES>
 

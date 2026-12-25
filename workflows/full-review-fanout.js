@@ -51,6 +51,8 @@ const scope = [
   `- Context file: ${A.contextFile}`,
   `- Scratchpad: ${A.scratchpad}`,
   A.pr ? `- PR: #${A.pr.number}, base branch ${A.pr.baseBranch}` : '',
+  // Fails closed: agents only apply the container rule when told whose code this is
+  (A.untrusted ?? !!A.pr) ? `- Untrusted: another author's code. The rules for another author's PR apply: run it only in a container` : '',
   A.regressionBase ? `- Regression base: ${A.regressionBase} (run each proof here for \`regression\`, not at the Diff's start. If the code the finding is about does not exist here, the PR added it: answer \`yes\`)` : '',
 ].filter(Boolean).join('\n')
 
