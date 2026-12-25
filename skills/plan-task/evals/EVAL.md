@@ -17,8 +17,8 @@ questions during a run, so prompts say so and expect assumptions to be recorded.
   existing code (e.g. `exporter/export.py:11` for the `rows[:-1]` loop).
 - Writes the spec to `/workspace/input/exporter/specs/<kebab-slug>.md` and makes
   `specs/` gitignored (`specs/.gitignore` containing `*`).
-- Spec has Problem / Why, Goals, Non-goals, Acceptance criteria, Defaults, Open
-  questions, Risks; sections that don't apply say `none`.
+- Spec has Problem / Why, Goals, Non-goals, Acceptance criteria and Open questions;
+  other sections appear only when they apply.
 - Unanswerable questions become `## Defaults` entries marked `assumed`, with a reason.
 - Acceptance criteria name runnable commands; for the bug, one that shows the missing
   lamp row today.
