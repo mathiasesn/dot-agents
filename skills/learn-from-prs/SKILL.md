@@ -1,7 +1,7 @@
 ---
 name: learn-from-prs
 description: Mines the user's recent authored and reviewed PRs for review lessons and folds them into the PR-workflow skills, then evals them. Use for /learn-from-prs or "update my skills from my PRs".
-version: 1.0.0
+version: 1.1.0
 metadata:
   author: mathias
   tags: [skills, pull-requests, review, evals]
@@ -78,6 +78,13 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 - Respect `~/.claude/AGENTS.md` (ask the user before requesting reviewers, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
 - Show `diff -ru <backup> <target>` per skill.
 
+**Then propose deletions.** Every run adds rules, so each one must also look for rules to remove. In the targets you changed, and the longest one, find up to five that are:
+- enforced by a check now, or repeated in another file that owns the step;
+- commands or flags that `--help` or the repo already shows, where the workflow step is enough;
+- something the model does without being told: in the evals, the arm without the rule passes too.
+
+Never propose one that protects approvals, secrets, other people's data or work that can't be undone, and check `applied.md` for why a rule was added. Show `# | rule | file | why it can go | how it was tested`, and delete only the ones the user picks. Commit on a feature branch, never the default one: first the rules you added above, then each deletion in its own commit so it can be reverted alone. If the target isn't in a git repo, don't commit: the backup and a diff per deletion do that job. With evals, test a deletion as in step 6 before you call it safe. Without evals, write `untested` in that column.
+
 ### 6. Check with /skill-doctor and /skillevaluator
 
 Run both on every changed skill. Run /skill-doctor before step 5 too, as the baseline.
@@ -103,7 +110,7 @@ Targets with no evals: say so, and offer to build a dataset from this run's PR e
 
 ### 7. Finish
 
-Report per skill: the rules added (with evidence, and the path of `applied.md`), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
+Report per skill: the word count before and after (`wc -w`), the rules deleted, the rules added (with evidence, and the path of `applied.md`), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
 
 ## Examples
 
