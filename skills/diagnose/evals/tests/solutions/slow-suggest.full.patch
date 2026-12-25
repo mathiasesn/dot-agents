@@ -1,0 +1,59 @@
+diff --git a/words/suggest.py b/words/suggest.py
+index 6fe43ad..72d88f6 100644
+--- a/words/suggest.py
++++ b/words/suggest.py
+@@ -1,17 +1,43 @@
+ def distance(a, b):
+     """Levenshtein distance."""
+-    rows = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+-    for i in range(len(a) + 1):
+-        rows[i][0] = i
+-    for j in range(len(b) + 1):
+-        rows[0][j] = j
+-    for i in range(1, len(a) + 1):
+-        for j in range(1, len(b) + 1):
+-            cost = 0 if a[i - 1] == b[j - 1] else 1
+-            rows[i][j] = min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + cost)
+-    return rows[-1][-1]
++    return _distance(_positions(a), len(a), b)
++
++
++def _positions(a):
++    """Map each character of a to a bitmask of the indexes it occurs at."""
++    positions = {}
++    for i, c in enumerate(a):
++        positions[c] = positions.get(c, 0) | 1 << i
++    return positions
++
++
++def _distance(positions, size, b):
++    """Levenshtein distance by Myers' bit-parallel algorithm (Hyyro's form).
++
++    Each step handles a whole column of the edit table. The bits of up and down
++    mark the rows where the column's value is one more or one less than the row above.
++    """
++    if not size:
++        return len(b)
++    mask = (1 << size) - 1
++    last = 1 << (size - 1)
++    up, down, score = mask, 0, size
++    for c in b:
++        match = positions.get(c, 0)
++        diagonal = (((match & up) + up) ^ up) | match | down
++        right_up = down | ~(diagonal | up)
++        right_down = up & diagonal
++        if right_up & last:
++            score += 1
++        elif right_down & last:
++            score -= 1
++        right_up = right_up << 1 | 1
++        up = (right_down << 1 | ~(diagonal | right_up)) & mask
++        down = right_up & diagonal & mask
++    return score
+ 
+ 
+ def suggest(word, words, limit=5):
+     """The limit words closest to word, nearest first, ties in alphabetical order."""
+-    return sorted(words, key=lambda w: (distance(word, w), w))[:limit]
++    positions, size = _positions(word), len(word)
++    return sorted(words, key=lambda w: (_distance(positions, size, w), w))[:limit]
