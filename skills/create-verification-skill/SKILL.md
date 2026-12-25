@@ -6,48 +6,109 @@ disable-model-invocation: true
 
 # Create a verification skill
 
-Every serious project needs a scripted way to drive the real app and prove behavior: launch it, exercise a feature the way a user would, and capture evidence. This skill generates that as a project-local skill (`.agents/skills/verify-<app>/`) tailored to the repo. You write the generator's output for the next agent, not for a human: it will be read cold, mid-task, by an agent that has never seen the app.
+Generate `.agents/skills/verify-<app>/`: a skill that lets an agent launch this repo's real app, use a feature the way a user would, and keep evidence of what happened. Its reader is an agent that arrives mid-task and has never seen the app, so every command must work as written.
+
+A verification skill is only worth having if it fails when the app is broken. Do not hand one over until you have seen every step run and a check go red.
+
+## Rules for the whole run
+
+- **Do not edit the app's source or config**, and never bypass a startup check. If startup needs a real code fix, stop and report it precisely: a skill written against a patched app teaches wrong steps.
+- **Launch nothing until you know what it talks to** (step 1, Reach). Never production. Shared staging gets bounded, read-only queries only.
+- **Never print or store secret values.** Read env files for key names only (`grep -oE '^(export )?[A-Z_][A-Z0-9_]*=' .env`, which skips lowercase names); for a URL, show only the host. No real credential goes into the skill, a log you keep, or the evidence.
+- **Stop only what you started**, by recorded PID or container name, never by process name or port.
+- **Do not commit or push unless asked.** Leave the files in the working tree and offer a commit on a branch.
 
 ## 1. Interview the repo, not the user
 
-Answer these from the codebase and only ask the user what you cannot observe:
+Answer these from the code and docs. Ask the user only what you cannot observe.
 
-- **Surface:** what does a user actually touch? A web UI, a CLI/TUI, a desktop app, an API, a mobile app, a library? A repo can have several; pick the primary one and note the rest.
-- **Run:** how does the app start locally? Prefer the repo's own documented dev command (package scripts, Makefile, README quickstart). Note ports, env vars, seed data, auth.
-- **Drive:** how can an agent interact with it programmatically? Existing harnesses first — Playwright/Cypress specs, expect scripts, PTY helpers, curl-able endpoints, a debug port. Only then pick a generic recipe: browser/CDP for web and Electron, a tmux/PTY harness for CLI/TUI, plain HTTP for services.
-- **Observe:** what evidence can be captured? Screenshots, terminal transcripts, response bodies, logs, exit codes, DB state.
-- **Isolate:** can two instances run side by side (ports, data dirs, profiles)? If not, say so in the generated skill: refusing to double-drive a shared instance beats corrupting the user's session.
+- **Existing:** is there already a `verify-*` skill in `.agents/skills/` or `.claude/skills/`? Then extend it: keep its name, harness, features and conventions such as the evidence folder, add what is missing (a second harness only for a surface the first cannot reach), and change the rest only where it fails in step 4. Never overwrite it or add a second one for the same app. A real folder under `.claude/skills/` stays where it is: write into it and skip the link in step 2.
+- **Surface:** what does a user touch: web UI, CLI/TUI, desktop, mobile, API, library? With several, start with the one users depend on most. Map a second one when a feature exists only there; list the rest as not mapped.
+- **Run:** the documented dev command, plus ports, migrations, seed data, auth and build steps.
+- **Reach:** every database, API, queue, webhook, mail or payment service the app contacts, and where each address comes from: env files, config, defaults in code, variables exported in your shell. Give each one a local instance, a local stub that records what it received, or an explicit off switch. Unsetting a variable is not enough when the app loads `.env` itself, because the loader fills it back in; set it to a safe value, then confirm that the running app uses it, for example by the request the stub recorded.
+- **Drive:** use the repo's own harness first (Playwright or Cypress setup, expect scripts, PTY helpers). Otherwise: a browser for web and Electron, plain processes for a CLI that prints and exits, tmux or a PTY for a TUI, HTTP for an API. Prefer tools already on the machine, or a pinned one-off dependency (`uvx`, `npx`, inline `uv run --script` metadata) that leaves the repo's manifest and lockfile alone; name any first-time download under Launch. Ask before a system-wide install.
+- **Isolate:** can two runs work side by side (port, data dir, browser profile)? If not, launch must refuse when the port or data is in use.
 
-If the checkout doesn't build or start as-is, get it running without editing the app's source or config: verification must exercise the app as shipped, so never delete or bypass a startup check. When an irrelevant missing asset blocks startup (a static dir the API never serves, a sample config), the generated skill's launch creates it, clearly marked as verification scaffolding, and its cleanup removes it. If startup needs a real code fix, report it precisely instead of patching it; a skill written against a broken or patched base teaches wrong steps.
+If a missing asset that the app never uses blocks startup, such as a static dir the API does not serve, launch may create it, marked as verification scaffolding, and cleanup removes it.
 
-## 2. Generate the skill
+## 2. Write the skill
 
-The skill lives in the repo at `.agents/skills/verify-<app>/`, where `<app>` is the repo or primary app name in kebab-case. If a `verify-*` skill already exists there, do not overwrite it: extend its feature map and fix what fails in step 4 instead. So Claude Code loads it too, link it from the repo root with `mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> .claude/skills/verify-<app>`, and commit both the directory and the symlink.
+`<app>` is the repo or app name in kebab-case. Link the skill for Claude Code from the repo root:
 
-Write `.agents/skills/verify-<app>/SKILL.md` with YAML frontmatter (`name: verify-<app>` and a `description` that names the app, the surface, and when to reach for it — without frontmatter the skill never registers) and these sections, each grounded in what the interview actually found (no placeholders left):
+```bash
+mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> .claude/skills/verify-<app>
+```
 
-- **Launch:** the exact command that starts the app for verification, and how to tell it's ready (a log line, a prompt). Launch must reach a usable state from an empty data dir, including any migrations and seed data. Ready means usable, not just that a process answers. A database health check can pass while its init scripts are still running. Include teardown. For a short-lived CLI or TUI there is no server to keep alive: launch means build the binary (or install deps) once, then start each drive in its own isolated PTY or tmux session.
-- **Doctor:** one read-only check that answers "is this instance worth driving?" — process up, right version/build, port owned by us, auth valid. An agent runs this first whenever anything looks off.
-- **Drive:** the harness recipe with real selectors/commands from this repo, not examples. Prefer stable handles (ARIA labels, data attributes, prompt strings, route paths) over coordinates and tab order.
-- **Evidence:** what to capture for a proof and where it goes. State the proof standards: exercise the real user path, not internal setters or test-only endpoints; capture the action and the resulting state, not just the final screen; verify side effects (files written, rows inserted, messages sent) alongside what's visible; mocks only where a production boundary already isolates the external system. When the safe path is a dry-run or test mode, verify what it actually skips by observing (files, network, git refs) rather than trusting its name: some dry-runs still touch the network or open a browser.
-- **Cleanup:** how to tear down instances the run created. Never kill by process name; kill what you started. Cleanup removes instances and scratch state, never the evidence: proof artifacts survive the teardown, in a location the skill names.
-- **Helpers:** any script the skill ships is executable and its invocation is shown in the skill body. A helper the reader has to reverse-engineer is not a helper.
+If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team.
+
+`SKILL.md` needs frontmatter, or it never registers: `name: verify-<app>`, and a `description` with the app, the surface and when to use it. Then these sections, with real commands from this repo. The only placeholders left are values that launch prints and the arguments of a helper you document:
+
+- **Launch:** from an empty data dir to a usable app, migrations and seed included. It must return (or say it runs in the background), print what later steps need, such as the run ID and URL, and wait until the app is *usable*: a health check can pass while the database is still loading. List the prerequisites, and which services are stubbed or off and so cannot be proved here. A CLI has no server: launch prepares the build and an isolated data path.
+- **Doctor:** a read-only check that exits non-zero with the reason when the instance is not worth driving. It checks that our process is alive and owns the port, that it runs the current code (a version string that never changes proves nothing; compare a hash of the source files taken at launch or build, since a commit ID misses uncommitted edits), that the data and every external address are the isolated ones, and that auth works if there is any. For a CLI there is no process or port: check the run's data path, the source hash and that the binary starts.
+- **Drive:** how to use the harness. Prefer stable handles (roles and accessible names, test IDs, prompt strings, routes) to coordinates and tab order. Say what persists between commands, such as page state or a login. Say what to do when a step fails: keep the evidence, run the remaining steps that do not depend on it, and repeat the journey once from a fresh launch to rule out a leftover state. The verdict is `works`, `works, known defects` (only steps marked `Known defect:` fail, with the recorded output) or `broken`.
+- **Evidence:** a folder per run outside the scratch state, by default `~/.cache/verify-<app>/<run>/evidence/`, so it survives cleanup and stays out of git. Include the proof standards below.
+- **Cleanup:** stops what this run started, removes its scratch state, keeps the evidence, and works after a failed or half-finished launch. Say when to run it: after the last step, and after a failed run too. Check that a PID is still our process before killing it. Validate the run ID, then delete that run's state files by name and `rmdir` the folder; a recursive delete on a computed path can hit the wrong tree, and safety hooks may block it.
+
+Put launch, doctor and cleanup in one executable script when they take more than a line or two each, and show every invocation in the skill. The script finds the repo root from its own location, so it also works in a copy of the repo. The next agent's shell may not keep variables or background jobs between calls, so each command must work in a fresh shell, given the run ID.
+
+**Proof standards** to write into the generated skill, leaving out those that do not fit the surface:
+
+- Go through the real user path, not internal setters, test-only endpoints or direct database writes. A `curl` POST does not prove that a form works.
+- Capture the action, the state after it, and the side effect (row, file, message sent), read back through a second view.
+- Wait for the result of *this* action. A check that already matched before the action, or before a debounce fired, proves nothing.
+- Open each screenshot and look at it before calling a check passed.
+- Watch what a dry-run or test mode really does (files, network, git refs) before trusting its name.
+- A step that fails is the result. Report it; do not go around it.
 
 ## 3. Seed the feature map
 
-Create `.agents/skills/verify-<app>/features/README.md` plus one file per user-facing feature you can identify (aim for the top 3-5 to start, from routes, commands, menus, or docs). Follow the shape in [`references/feature-map-example/`](references/feature-map-example/README.md), with a README index and one file per feature. Each file answers, from the user's point of view: what the feature is, how to reach it, how to drive it with the harness, and what observable end state proves it works. The four H2s are `Sub-features`, `How to get to it (user POV)`, `Driving it with <harness>`, and `Gotchas`. If the seed data lacks a precondition that a journey needs, the journey reports a failure and the reason goes in that feature's `Gotchas`. Never weaken the journey to make it pass. The map is the repo's maintained verification source; a proof that drives one convenient entry point is incomplete when the map lists others.
+Add `features/README.md` and one file for each feature users depend on most, up to five, found from routes, commands, menus and docs. List the other features you saw under `Not mapped yet` in the README.
 
-## 4. Prove the generated skill before handing it over
+Follow the shape of [`references/feature-map-example/`](references/feature-map-example/README.md). That app and its `control-notes` harness are invented: copy the structure, never the features or commands. Each feature file has an H1 with one paragraph, then exactly four H2s:
 
-Run its own instructions end to end once: launch, doctor, drive ONE mapped feature (one is enough; the map exists so later runs can cover the rest), capture evidence, clean up. After cleanup, confirm the evidence still exists at the named location — a cleanup that eats the proof fails this step. Fix what fails, and run the generated cleanup after every failed iteration too, so broken attempts don't strand processes and ports. A generated skill that was never executed is a draft, not a deliverable. If you proved it in a stand-in for the real target (a container in place of a fresh VM, a local stack in place of a remote one), list every setup step the stand-in did that the target will not. Those steps stay unverified until a run on the real target covers them.
+1. `Sub-features`: a short ID and one line per behavior, including the empty and error cases.
+2. `How to get to it (user POV)`: every entry point. Proving one does not prove the others.
+3. `Driving it with <harness>`: `Preconditions:`, then steps that pair a user action with an exact command and the observable result. A journey may create the data it needs, through user paths.
+4. `Gotchas`: traps that waste or invalidate a run.
+
+The expected result is what the app *should* do: take it from docs, labels and messages, and from what the code clearly sets out to do, such as a query that searches both title and body. Only when the intent is really unclear, leave it out and list it as a question in the hand-over. When the app misses its intent, keep the step and its expectation, note `Known defect:` with the exact wrong output in `Gotchas`, and report it. Never weaken a journey to make it pass.
+
+## 4. Prove it
+
+Use only the commands written in the generated files, each in a fresh shell. Fix the skill and rerun whatever the fix touched, and run cleanup after failed attempts too.
+
+1. **Run it:** launch, doctor, drive every feature file, capture evidence, clean up. A step you could not run stays in the map only if it is marked `Not driven yet:` with the reason.
+2. **See it fail:** for each feature, show that its check can go red. Break that behavior in a throwaway copy, launch the copy with the skill, and run the journey. The command below leaves out git-ignored files; add one `':(exclude)<env file>'` for each tracked file that holds secrets, and let Launch's exported values replace them. Without git, copy the tree by hand and leave out env files, dependencies and state. Install or link its dependencies as the skill's Launch says, and delete the copy after its check. One break per feature is the minimum; name the error cases and side effects that you never saw fail, and any copy you leave behind. If a copy cannot run, skip the user action instead and run the check: it must fail. A break that stops the app from launching shows nothing; pick another. A check that stays green is broken; fix it. Also run doctor once against a cleaned-up run: it must fail.
+
+   ```bash
+   copy=$(mktemp -d -p <scratch dir>) && git ls-files -coz --exclude-standard -- . ':(exclude)<env file>' | tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy"
+   ```
+
+3. **Hand it to a stranger:** if you can start a subagent, give a fresh one only the skill's path and "verify that <feature> works". Wherever it guesses, retries or asks, the skill is unclear; fix that and rerun the steps you changed. One such test is enough. Without subagents, report this as not done.
+4. **Check what is left:** the evidence is still at the named path, no process, port or container from the run remains, `git status` shows only the skill and its link, and neither the skill nor the evidence holds a secret.
+
+If you proved it on a stand-in, such as a container for a fresh VM, list each setup step the stand-in did that the real target will not. Those stay unverified.
 
 ## 5. Hand over
 
-Tell the user what you proved (the feature, the commands, where the evidence is), what stays unverified, and that the feature map must change with the app: a renamed route, command or label means updating the matching feature file in the same change. Suggest a cadence only if they ask.
+Report, briefly:
+
+- **Proved:** a row per feature: `feature | driven | seen failing by | evidence path`.
+- **Not proved:** steps not driven, services stubbed or off, platforms not tried.
+- **App defects** found, with steps to reproduce. They are not fixed here.
+- **Questions** about behavior that nothing documents.
+- **Warnings** about the repo, such as a default dev command that reaches production.
+- **Upkeep:** a change to a route, command or label updates its feature file in the same change; `/maintain-verification-skill` audits the map later.
+
+If you could not get the app running, say what blocked it and what would unblock it. Do not hand over an unrun skill as finished.
 
 ## Examples
 
-Requests this covers: `/create-verification-skill`, "make a control skill for this repo", "give agents a scripted way to prove the CLI works", "we have no way to click through the dashboard from an agent".
+- `/create-verification-skill` in a web app → `verify-<app>` drives the UI in a browser; every mapped feature was run and seen failing.
+- "Give agents a scripted way to prove the CLI works" → each drive is a plain process with an isolated data file; stdout, stderr and exit code are kept.
+- "Search has no verification yet", with a `verify-*` skill present → a search feature is added to that skill.
+- `.env` points at a production API → the address is replaced with a local recording stub, and the user is warned.
+- Not this skill: "add a unit test for `parse_args`".
 
 Generated frontmatter for a FastAPI + React repo named `sample-dashboard`:
 
