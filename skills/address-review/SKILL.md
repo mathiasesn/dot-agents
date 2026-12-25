@@ -3,7 +3,7 @@ name: address-review
 description: Handles a new reviewer round on the author's own pull request by checking every unresolved thread and review-body item against the head code, fixing it or pushing back with proof, self-reviewing the fixes, posting all replies as one review and re-requesting review. Use when a PR has new review comments, a changes-requested review or unresolved threads to answer. Not for reviewing another author's PR (use /review-pr) and not for triaging local findings (use /triage-findings).
 argument-hint: "<#PR | PR URL> (default: this branch's PR)"
 disable-model-invocation: true
-version: 2.0.0
+version: 2.1.0
 metadata:
   author: mathias
   tags: [review, pr-comments, github]
@@ -13,7 +13,7 @@ metadata:
 
 ## Purpose
 
-Turns one round of review comments on the user's own PR into fixes, push-backs with proof, and one reply review. **Never push, post or re-request without a yes.** A yes covers what was shown, once.
+Turns one round of review comments on the user's own PR into fixes, push-backs with proof, and one reply review. **Never post, re-request or merge without a yes.** A yes covers what was shown, once. Step 4 says when to push without one.
 
 This thread's context is re-read on every call. Batch commands into one call, print only the lines you need, and don't fetch again what `round.py` printed.
 
@@ -29,7 +29,7 @@ This thread's context is re-read on every call. Batch commands into one call, pr
 uv run --script ~/.claude/skills/address-review/scripts/round.py gather <PR, or nothing for this branch's> <scratchpad>/address-review
 ```
 
-Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, every thread to answer with the code at HEAD, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
+Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at HEAD, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
 - **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes or a diverged branch. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
 - **`NOTHING TO DO`:** say so and stop.
@@ -65,7 +65,6 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
    Re-run the proof of each finding before acting on it. Fix the critical, high and medium ones the same way as in step 3.1 and report the rest. If those fixes add behavior, give only their commits to one agent from `references/round-reviewer.md` (after `/full-review` too), once; don't loop.
 3. Run the repo's CI lint, typecheck and tests for what changed since `MERGE_BASE`, and the changed path for real (`~/.claude/REVIEW.md`, live test), once, on the final commit. Check that CI runs each test a reply names as a guard; if not, fix the workflow or write `runs locally only`.
 4. Check every claim in the PR description against HEAD: counts, SHAs, command output, `Stacked on #N` after #N merged. Draft an update only if something is stale or this round changed what it describes.
-
 ## 4. Reply
 
 Write one file, `<scratchpad>/address-review/draft.md`. It is what the user reads and exactly what gets posted:
@@ -86,11 +85,21 @@ the whole new description; leave this part out if nothing changed
 
 Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if anyone has written on the PR since step 1. A new comment goes through step 2 first: run `gather` again.
 
-Show the replies, summary, description change and commits to push. Ask once, in one AskUserQuestion batch: whether to push and post, and whom to re-request (`~/.claude/AGENTS.md`, Pull requests), e.g. the people who left threads without approving, the code-owner teams, or nobody.
+**Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments.
+
+- Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
+- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge.
+- Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them.
+- The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
+- Nobody said to hold back ("don't push", "don't publish yet").
+
+Otherwise leave the commits local and put the push in the question below, with the reason.
+
+Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch: whether to post (and push, if it was held back), and whom to re-request (`~/.claude/AGENTS.md`, Pull requests), e.g. the people who left threads without approving, the code-owner teams, or nobody.
 
 On yes, in this order:
 
-1. `git push`, as its own command.
+1. `git push`, as its own command, if it was held back.
 2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again; it never posts a part twice.
 3. On `CONFLICTING`, or if no checks started, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
@@ -101,7 +110,7 @@ Never resolve threads on the user's own PR (the reviewer does). Never merge, and
 
 ## Examples
 
-- `/address-review` → this branch's PR. Two threads and a nit in a touched file: one table, one question about the nit, fixes, one reviewer agent, then one yes for the push and a single review with every reply.
+- `/address-review` → this branch's PR. Two threads and a nit in a touched file: one table, one question about the nit, fixes, one reviewer agent, the push, then one yes for a single review with every reply.
 - `/address-review https://github.com/OWNER/REPO/pull/42#pullrequestreview-123` → the same round, and that review is on the work list even if an earlier round came after it.
 - A thread claims a null bug the schema forbids → **push back** with the validator's `path:line`, and no code change.
 - The only change is a reworded README line → no reviewer agent; check the new wording against the code.

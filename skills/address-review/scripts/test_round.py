@@ -52,6 +52,12 @@ assert rnd.standing([rev(1, 'ann', 'APPROVED'), rev(2, 'ann', 'COMMENTED'), rev(
                      rev(4, 'bo', 'CHANGES_REQUESTED'), rev(5, 'me', 'COMMENTED')], 'me') == {'ann': 'APPROVED', 'bo': 'CHANGES_REQUESTED'}
 
 
+# Only people with write access can start a push without a yes. A role GitHub left out counts as outside.
+assert rnd.outsiders([{'comments': {'nodes': [{'author': {'login': 'ann'}, 'authorAssociation': 'MEMBER'}, {'author': None, 'authorAssociation': 'NONE'}]}}],
+                     [{'user': {'login': 'eve'}, 'author_association': 'CONTRIBUTOR'}, {'user': {'login': 'me'}, 'author_association': 'NONE'}],
+                     [{'user': {'login': 'bo'}}], 'me') == {'ghost': 'NONE', 'eve': 'CONTRIBUTOR', 'bo': 'unknown'}
+
+
 def say(i, who, body):
     return {'databaseId': i, 'author': {'login': who}, 'body': body, 'createdAt': '2026-12-05T00:00:00Z',
             'diffHunk': '@@ -1 +1 @@\n+old hunk line', 'pullRequestReview': {'databaseId': 1}}
@@ -158,6 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and g('rev-parse', 'HEAD') == head, text  # fast-forwarded to the PR head
     assert f'START={head}' in text and 'Threads to answer (3)' in text and '2> two' in text and 'old hunk line' in text
     assert text.count("not in this PR's diff") == 1 and 'new nit' in text and 'old point' not in text and 'v1' not in text
+    assert 'Outside commenters: @ann unknown' in text and '@gate unknown (bot)' in text
     assert 'waiting' in text and 'resolved' in text and '@ann CHANGES_REQUESTED' in text
     assert 'old point' in go('gather', url + '#pullrequestreview-1', dest)[1]  # the one the URL names is always shown
     with open(ctx) as f:

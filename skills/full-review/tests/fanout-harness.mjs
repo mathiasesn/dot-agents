@@ -74,6 +74,26 @@ for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], 
   assert.equal(prompts['verify:1'].includes('Regression base: cafe123'), want)
 }
 
+// Two reviews in one session share the scratchpad: the second must not overwrite the first one's proofs
+{
+  const dirOf = async (path, args = baseArgs) => {
+    const { out, prompts } = await runWf(l => {
+      if (l === 'merge') return merged([F('high', path, true)])
+      if (l === 'verify:1') return res([1, 'UNVERIFIED', 'x'])
+      if (l === 'second-look:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+      if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+      unexpected(l)
+    }, args)
+    for (const l of ['verify:1', 'second-look:1', 'proof-check:1']) assert.ok(prompts[l].includes(`- Scratchpad: ${out.proofDir.replace(/\/full-review-verify$/, '')}\n`), l)
+    return out.proofDir
+  }
+  const a = await dirOf('a.py')
+  assert.match(a, /^\/s\/review-[0-9a-z]+\/full-review-verify$/)
+  assert.equal(await dirOf('a.py'), a, 'a resumed run keeps its directory')
+  assert.notEqual(await dirOf('b.py'), a)
+  assert.notEqual(await dirOf('a.py', { ...baseArgs, diffCmd: 'git diff b..c' }), a)
+}
+
 // B: batching keeps a file together, REFUTED drops, CONFIRMED behavior is unverified,
 // missing verdicts, a verifier failing twice, a stale Sonnet proof after the second look
 {

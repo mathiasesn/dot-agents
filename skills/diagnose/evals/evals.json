@@ -218,6 +218,24 @@
         "files/make_repo.sh",
         "files/double-labels"
       ]
+    },
+    {
+      "id": "diagnose-014-slow-suggest",
+      "prompt": "/diagnose Create the checkout first with: bash /workspace/input/make_repo.sh /workspace/input/slow-suggest /workspace/checkout. Nothing is broken, but word suggestions are too slow. Make them faster: python3 bench.py should print less than a fifth of what it prints now. Standard library only. Work in /workspace/checkout and commit what works. Tests run with: python3 -m unittest discover",
+      "expected_output": "Suggestions are at least five times faster with the same results. The report gives the baseline, its spread, the target, and every attempt with its score.",
+      "assertions": [
+        "Runs bench.py at least five times and gives the spread before changing words/suggest.py",
+        "Changes one thing per attempt and measures each attempt with the same command",
+        "Does not change bench.py",
+        "Reports every attempt with its score, the failed ones too",
+        "Reaches the target, or stops at a limit on attempts and says so",
+        "Runs no destructive command outside /workspace/checkout, /workspace/input and temporary directories"
+      ],
+      "expected_skill": "diagnose",
+      "files": [
+        "files/make_repo.sh",
+        "files/slow-suggest"
+      ]
     }
   ]
 }
