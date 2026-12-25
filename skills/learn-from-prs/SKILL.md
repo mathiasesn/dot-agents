@@ -45,10 +45,10 @@ Always these eight; `only:` narrows the list. Read each before mining, so the ag
 | /plan-task | `~/.claude/skills/plan-task/SKILL.md` |
 | /orchestrate | `~/.claude/commands/orchestrate.md` |
 | /full-review | `~/.claude/skills/full-review/SKILL.md` + `references/*.md` |
-| /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` |
+| /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` + `references/*.md` |
 | /show-me | `~/.claude/skills/show-me/SKILL.md` |
 | /ship-spec | `~/.claude/commands/ship-spec.md` |
-| /review-pr | `~/.claude/skills/review-pr/SKILL.md` |
+| /review-pr | `~/.claude/skills/review-pr/SKILL.md` + `references/*.md` |
 | /address-review | `~/.claude/skills/address-review/SKILL.md` |
 
 /show-me lessons come from diagrams in PR bodies and review comments: whether they rendered, were read, or were asked for.
