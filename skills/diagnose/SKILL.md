@@ -12,7 +12,7 @@ See it fail, find every cause of the symptom, fix each at its root. If the user 
 
 **Get a red signal first:** one fast command that fails on the user's exact symptom. Don't fix a bug you haven't seen fail.
 
-- **Reported from another version or setup (a ticket, a chat, production)?** Try it on the latest base branch first. If it fails only on the reported version, it is already fixed: name the commit and don't edit. If it fails on neither, don't call it fixed: ask for the reporter's version, config or data. Input the code should have handled is still a bug.
+- **Reported from another version or setup (a ticket, a chat, production)?** `git fetch`, then run the signal on `origin/<base>` and on the reported version, each in its own temporary `git worktree`. If it is flaky, measure the failure rate p on the reported version; the base passes only after at least 3/p clean runs. If only the reported version fails, find the base commit that turns the signal green: name it and don't edit. If there is none, the bug came in on the reported branch: diagnose it there. If it fails only with the reporter's config or data, diagnose it with that setup. If it fails on neither, don't call it fixed: ask for the reporter's version, config or data. Input the code should have handled is still a bug.
 - **Flaky:** measure the failure rate over many parallel runs. After the fix, a rate of p needs at least 3/p clean runs. The same error can have a second, rarer cause.
 - **It used to work:** `git bisect run` with the signal, in a temporary `git worktree` so the user's uncommitted work is safe.
 - **Slow:** profile before theorising. Test call counts or growth with input size, not wall-clock time.
