@@ -32,7 +32,12 @@ Three parts: **Evening** (with the user), **Night** (alone) and **Morning** (wit
    /goal Read <skill folder>/SKILL.md, section Night, and follow it with the contract <contract path>. Done when the output of every done check in the contract, run after the last commit, is shown in this conversation and passes, and report.md is written. Or stop when <limit> turns have passed, when it is past <stop time>, or when report.md says the run is blocked.
    ```
 
-   Add two reminders: switch to auto mode first (Shift+Tab), because a goal doesn't change the permission mode, and keep the machine from sleeping. In a harness without `/goal`, start the night yourself once the user says go.
+   Add three reminders:
+   - Switch to auto mode first (Shift+Tab), because a goal doesn't change the permission mode.
+   - Keep the session open and the machine from sleeping.
+   - To avoid paying beyond the plan, turn usage credits off (`/usage-credits`) and keep fast mode off. With credits on, a run that hits the plan limit goes on at API prices. You can't see or change this setting, so say that instead of guessing.
+
+   In a harness without `/goal`, start the night yourself once the user says go.
 
 Don't start the work in the evening part.
 
@@ -91,6 +96,7 @@ Fit it on one screen:
 
 - One task per run. A queue of tasks needs one contract each.
 - The goal is judged from what the conversation shows, not from the files, so checks nobody printed don't count.
-- A usage limit, a reboot or a sleeping machine stops the run. The commits and the log stay.
+- With usage credits off, a plan limit pauses the run. An open Claude Code session continues by itself after the reset, at most three times, and the wait counts towards the stop time. `claude -p`, background sessions and a reset more than 24 hours away don't continue by themselves: paste the goal line again.
+- A reboot stops the run, and a sleeping machine pauses it. The commits and the log stay.
 
 Adapted from the overnight guide in [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, see LICENSE).
