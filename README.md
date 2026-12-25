@@ -100,6 +100,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | Skill | What it does |
 |---|---|
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
+| [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Generates a project-local skill that formally checks one property tests rarely reach, such as a race (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof |
 | [`no-comments`](skills/no-comments/SKILL.md) | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |

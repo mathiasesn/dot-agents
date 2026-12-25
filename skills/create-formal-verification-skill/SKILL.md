@@ -1,0 +1,79 @@
+---
+name: create-formal-verification-skill
+description: "Generates a project-local skill that formally checks one property of the code where a bug costs most and tests reach least, with whichever tool fits. Use to model-check a race, prove an invariant, or when concurrency, retries, state machines or parsers need more than tests."
+argument-hint: "[area or bug to start from]"
+disable-model-invocation: true
+---
+
+# Create a formal verification skill
+
+A test checks the cases someone thought to write. Formal verification checks every case in a stated scope: every order of steps in a model, every input up to a bound, or every input. Find the part of the repo where that matters most, verify **one** property of it, and leave a project-local skill that lets the next agent check a change against that property.
+
+That agent reads the skill cold, mid-change. The user must be able to trust the result without learning the verification language.
+
+## Rules for the whole run
+
+- **Do not change product code** unless the user asks.
+- **Findings stay findings.** When the current code breaks the property, report it. Never weaken the property or the model until it passes.
+- **Never print or store secret values**, and never run the real code against production or shared services.
+- **Do not commit or push unless asked.**
+
+## 1. Choose the target from the code
+
+Answer from the codebase, and ask the user only what you cannot observe. If the user named an area or a bug, start there.
+
+A good target is a promise the code makes, where a break harms users and tests rarely reach the case that breaks it: two workers holding one lease, a retry that overlaps the first attempt, a write after a lock expired. Choose the strongest such target, not the easiest to verify. If nothing qualifies, say so and stop: a few ordinary tests are then the better buy.
+
+If a project skill already checks this property, extend it instead of adding a second one.
+
+## 2. Let the question choose the tool
+
+| Question | Usually suits |
+| --- | --- |
+| Can events happen in a bad order? | A model checker over a small model of the design. TLA+ with TLC is the default, in any language |
+| Does this code behave for every input (overflow, memory safety, a data-structure invariant)? | A verifier that runs on the code itself, such as Kani, CBMC, CrossHair or Dafny |
+| No verifier runs on this language | Property tests on the real code with generated inputs, not a hand-written model of the function. Say that this is testing, not proof |
+| Must it hold at every size, where a bound is not enough? | A proof assistant |
+
+Prefer a tool that is already on the machine, or a pinned one-off that leaves the repo's manifest and lockfile alone. Get it from its official source and record the version. Ask before a system-wide install. Tell the user why you chose it.
+
+## 3. Verify the property
+
+- **True to the code.** Every part of the model or proof points to a `path:line` a reviewer can open. One indivisible step in the verification is one indivisible step in the code: a read followed by a write is two steps unless a lock or a transaction makes it one. Check what the database or library really guarantees instead of assuming. Names come from this repo.
+- **Able to fail.** Show the property failing on a broken variant, such as a removed check or a reordered step. Also confirm that the model does something: the interesting states are reached, not ruled out by a constraint.
+- **Real counterexamples.** Replay each one against the real code, step by step, as a test or script. If a step can't happen in the code, the model is wrong: fix it and say what was wrong.
+- **Honest about scope.** State the bounds, the assumptions and what is left out. A pass covers the model or the bound, not the whole system.
+- **Cheap to rerun.** One command, a pinned tool version, and a run short enough to use on every relevant change.
+
+## 4. Write the skill
+
+Write it to `.agents/skills/verify-<area>-model/` (or `-proof`), with the model, its config and the run script inside, and link it for Claude Code from the repo root:
+
+```bash
+mkdir -p .claude/skills && ln -sfn ../../.agents/skills/<name> .claude/skills/<name>
+```
+
+If the repo already keeps its skills somewhere else, follow that. It needs frontmatter with `name` and a `description` that names the area and says when to use it, or it never registers. Use the repo's real commands, paths and nouns, and leave no placeholders. Sections:
+
+- **Property:** the property and the harm of breaking it, one plain sentence each.
+- **Covers:** the files and functions each check describes, and the **sync commit**: the commit where you last confirmed that. A change that touches these needs the check. If the covered code is uncommitted, say so instead of naming a commit.
+- **Run:** the one command, the prerequisites, how long it takes, and what a pass and a fail look like.
+- **Reading a failure:** how to tell a real bug from a modeling error, by replaying the counterexample against the code.
+- **Changing it:** how to update the model when a change is intended. Move the sync commit only after confirming that the model describes the new code.
+- **Limits:** bounds, assumptions and what is not covered.
+
+## 5. Prove it before handing over
+
+Follow the generated skill once, as the next agent would. In a scratch copy of the repo, break the property in the real code, update the model as **Changing it** says, and run the check: it must go red. Then run it on the untouched repo and confirm that it is back where it started: passing, or failing only on the findings you will report. If it misses the break, or a step does not run, fix the skill or the model, not the scratch change.
+
+## 6. Hand over
+
+Tell the user, in plain words:
+
+- what was verified, with which tool and why, and within which bounds
+- what the check found. Tell a counterexample as a short numbered sequence of steps in the code's words, with the harm and whether you reproduced it in the real code. When a picture helps, follow `../show-me/SKILL.md`
+- how you saw the check fail
+- how to run it, and what it does not cover
+- that `/maintain-formal-verification-skill` brings it back in line after changes that skipped it
+
+Suggest a second target only if you found a close one.
