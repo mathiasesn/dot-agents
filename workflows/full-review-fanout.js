@@ -49,7 +49,6 @@ const scope = [
   `- Repo dir: ${A.repoDir}   (cd here first)`,
   `- Diff: \`${A.diffCmd}\``,
   `- Context file: ${A.contextFile}`,
-  `- Scratchpad: ${A.scratchpad}`,
   A.pr ? `- PR: #${A.pr.number}, base branch ${A.pr.baseBranch}` : '',
   A.regressionBase ? `- Regression base: ${A.regressionBase} (run each proof here for \`regression\`, not at the Diff's start. If the code the finding is about does not exist here, the PR added it: answer \`yes\`)` : '',
 ].filter(Boolean).join('\n')
@@ -102,6 +101,13 @@ const findings = merged.findings.slice()
   .sort((a, b) => a.path.localeCompare(b.path))
   .map((f, i) => ({ ...f, n: i + 1 }))
 
+// A directory per review: a second review in the same session numbers its findings from 1 again and would overwrite
+// the first one's proofs. Hashed, not random, so a resumed run finds its own proofs again.
+let hash = 0
+for (const c of A.diffCmd + JSON.stringify(findings)) hash = (hash * 31 + c.codePointAt(0)) >>> 0
+const scratchpad = `${A.scratchpad}/review-${hash.toString(36)}`
+const verifyScope = `${scope}\n- Scratchpad: ${scratchpad}`
+
 // Batches of up to 5, keeping a file's findings together where they fit
 const batches = []
 for (const f of findings) {
@@ -137,9 +143,9 @@ const CHECKS = {
 }
 
 const verifyPrompt = (items, extra = '') =>
-  `You are a verifier. Read ${SKILL}/references/verifier.md and follow its "## Verifier" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${scope}\n\nFindings:\n\n${items.map(f => block(f) + (extra && f.earlier ? `\n${extra} ${f.earlier}` : '')).join('\n\n')}`
+  `You are a verifier. Read ${SKILL}/references/verifier.md and follow its "## Verifier" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${verifyScope}\n\nFindings:\n\n${items.map(f => block(f) + (extra && f.earlier ? `\n${extra} ${f.earlier}` : '')).join('\n\n')}`
 const checkPrompt = items =>
-  `You are a proof checker. Read ${SKILL}/references/verifier.md and follow its "## Proof checker" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${scope}\n\nFindings:\n\n${items.map(f => `${block(f)}\n**Proof:** ${f.proof}\n**Verifier saw:** ${f.detail}`).join('\n\n')}`
+  `You are a proof checker. Read ${SKILL}/references/verifier.md and follow its "## Proof checker" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${verifyScope}\n\nFindings:\n\n${items.map(f => `${block(f)}\n**Proof:** ${f.proof}\n**Verifier saw:** ${f.detail}`).join('\n\n')}`
 const byN = res => Object.fromEntries((res?.results || []).map(r => [r.n, r]))
 
 let verifyFailed = false, checkFailed = false, secondLookFailed = false
@@ -209,6 +215,7 @@ log(`${findings.length} merged findings: ${count('main')} main, ${count('preexis
 
 return {
   reviewers: merged.reviewers,
+  proofDir: `${scratchpad}/full-review-verify`,
   verifyFailed, proofCheckFailed: checkFailed, secondLookFailed,
   liveHeader: merged.liveHeader,
   leftovers: merged.leftovers,

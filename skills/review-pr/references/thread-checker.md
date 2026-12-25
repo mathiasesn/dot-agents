@@ -7,6 +7,7 @@ You check whether an earlier review's points are settled at `HEAD_SHA`. Cover ev
 For each point:
 
 - **Fixed:** read the fix, then run the original scenario for every input class the point covers, at `LAST` (it must fail) and at `HEAD_SHA` (it must pass). Reuse an earlier proof if the scratch dir or the thread has one. Then break the fix in a scratch copy, once per guard, condition or option it added, and run the tests. A failing test counts only if the same tests pass in that copy without the mutation, so check that first and run one job per copy. List every mutation that survives, with what would go wrong for a user or operator.
+  If `LAST` is `none` or its commit is gone, use the commit the point was written on instead: in the JSON file, the `commit_id` of the review whose `id` is the thread's first `pullRequestReview.databaseId`. If that is gone too, run at `HEAD_SHA` only, report `at LAST: not run`, and call a passing point `looks fixed, not run`.
 - **Answered:** the author's explanation holds against the code. Quote the line that shows it.
 - **Still open:** say exactly what is missing, with the input that still fails.
 - **Looks fixed, not run:** you could not run it. Say what blocked you and the command a human should run.
