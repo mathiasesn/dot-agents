@@ -22,6 +22,17 @@ assert failing([{'name': 'a', 'conclusion': 'FAILURE'}, {'context': 'b', 'state'
                 {'name': 'c', 'conclusion': 'SUCCESS'}, {'name': 'd', 'conclusion': None, 'state': None}]) == ['a', 'b']
 
 
+def ran(conclusion, hour, workflow='check'):
+    return {'name': 'ci', 'workflowName': workflow, 'conclusion': conclusion, 'startedAt': hour and f'2026-12-01T{hour}:00:00Z'}
+
+
+# A newer run replaces a cancelled one, in any order, but not another workflow's, and never hides a failure.
+assert failing([ran('CANCELLED', '10'), ran('SUCCESS', '11')]) == failing([ran('SUCCESS', '11'), ran('CANCELLED', '10')]) == []
+assert failing([ran('CANCELLED', '10'), ran('SUCCESS', '11', 'other')]) == ['ci']
+assert failing([ran('CANCELLED', '10'), ran('FAILURE', '11')]) == failing([ran('FAILURE', '10'), ran('SUCCESS', '11')]) == ['ci']
+assert failing([ran('SUCCESS', '10'), ran('CANCELLED', '11')]) == failing([ran('CANCELLED', None)]) == ['ci']
+
+
 def review(i, state='COMMENTED', body='', who='me', sha=None):
     return {'id': i, 'state': state, 'body': body, 'user': {'login': who}, 'submitted_at': f'2026-12-0{i}T00:00:00Z',
             'commit_id': sha or f'sha{i}'}
@@ -143,7 +154,7 @@ with tempfile.TemporaryDirectory() as tmp:
     pr = {'number': 9, 'title': 'T', 'body': 'Adds two', 'url': 'u', 'state': 'OPEN', 'isDraft': False,
           'author': {'login': 'ann'}, 'labels': [], 'reviewDecision': '', 'baseRefName': 'main', 'headRefName': 'feat',
           'headRefOid': rebased, 'statusCheckRollup': []}
-    timeline, unsent = [], []
+    timeline, unsent, late = [], [], []
     sent = [review(1, 'CHANGES_REQUESTED', 'fix it', sha=last)]
     long = thread('me', 1, path='long.txt', body='first')
     long['comments']['totalCount'] = 101
@@ -164,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if '/reviews' in a[-1]:
             return json.dumps(sent) + json.dumps([review(3, sha=rebased), *unsent])
         return json.dumps([{'user': {'login': 'ann'}, 'body': b, 'created_at': f'2026-{day}T00:00:00Z'}
-                           for b, day in (('old remark', '11-30'), ('x' * 2000, '12-02'))])
+                           for b, day in (('old remark', '11-30'), ('x' * 2000, '12-02'))] + late)
 
     def snap():
         buf = io.StringIO()
@@ -172,8 +183,21 @@ with tempfile.TemporaryDirectory() as tmp:
             code = snapshot.main(['https://github.com/o/r/pull/9', os.path.join(tmp, 'out')])
         return code, buf.getvalue()
 
+    # The checkout's own hooks must not run during the script's git commands.
+    os.makedirs(os.path.join(tmp, 'hooks'))
+    hook, marker = (os.path.join(tmp, 'hooks', x) for x in ('reference-transaction', 'ran'))
+    with open(hook, 'w') as f:
+        f.write(f'#!/bin/sh\ntouch "{marker}"\n')
+    os.chmod(hook, 0o755)
+    g('update-ref', '-d', 'refs/remotes/origin/main')  # so the fetch has a ref to write
+    g('config', 'core.hooksPath', os.path.dirname(hook))
     code, text = snap()
+    assert not os.path.exists(marker), 'a git hook ran'
+    g('update-ref', 'refs/hook-check', tip)
+    assert os.path.exists(marker), 'the hook never runs, so the check above shows nothing'
+    g('config', '--unset', 'core.hooksPath')
     assert code == 0, text
+    assert text.index('written by other people') < text.index('#9: T') < text.index('Commits:'), text
     assert f'HEAD_SHA={rebased}' in text and f'MERGE_BASE={tip}' in text and f'LAST={last}' in text
     assert 'two.txt' in text and 'one.txt' not in text and 'is clean' in text and '0 commits behind' in text
     assert 'Base moved: 1 commits' in text and 'Base rewritten' not in text and 'PENDING REVIEW' not in text
@@ -189,12 +213,48 @@ with tempfile.TemporaryDirectory() as tmp:
     # The base was force-pushed: say so, and review the whole PR.
     timeline.append({'__typename': 'BaseRefForcePushedEvent', 'createdAt': '2026-12-02T00:00:00Z'})
     code, text = snap()
-    assert f'START={tip}' in text and 'force-pushed on 2026-12-02T00:00:00Z, since your last review' in text, text
-    # It happened before my last review: only the new work.
+    assert f'START={tip}' in text and 'force-pushed on 2026-12-02T00:00:00Z, after the commit you last reviewed' in text, text
+    # It happened before the commit I last reviewed: only the new work.
     timeline[0]['createdAt'] = '2026-11-30T00:00:00Z'
     text = snap()[1]
     assert f'START={tip}' not in text and 'one.txt' not in text and 'on 2026-11-30T00:00:00Z\n' in text, text
+    # It happened while I was writing my last review, after its commit: the whole PR, and what was said then is shown.
+    # The commits are from now, so a review sent in 2999 leaves that gap.
+    sent[0]['submitted_at'] = '2999-01-01T00:00:00Z'
+    timeline[0]['createdAt'] = '2998-01-01T00:00:00Z'
+    late.append({'user': {'login': 'ann'}, 'body': 'said meanwhile', 'created_at': '2998-01-01T00:00:00Z'})
+    text = snap()[1]
+    assert f'START={tip}' in text and 'said meanwhile' in text and text.count('fix it') == 1, text
+    sent[0]['submitted_at'] = '2026-12-01T00:00:00Z'
+    late.clear()
     timeline.clear()
+    # GitHub doesn't give my last review's commit: the whole PR, but not as a first review.
+    sent[0]['commit_id'] = None
+    text = snap()[1]
+    assert 'LAST=none' in text and f'START={tip}' in text and "doesn't say which commit" in text, text
+    sent[0]['commit_id'] = last
+    # The base was force-pushed to a commit that does not contain the old one: the fetch still takes it.
+    g('-C', '../o/r', 'update-ref', 'refs/heads/main', root)
+    text = snap()[1]
+    assert f'BASE_TIP={root}' in text, text
+    g('-C', '../o/r', 'update-ref', 'refs/heads/main', tip)
+    # A commit I reviewed was dropped in a rebase: it is not listed as new.
+    g('-C', '../o/r', 'switch', '-q', '--detach', tip)
+    g('-C', '../o/r', 'cherry-pick', head)
+    dropped = g('-C', '../o/r', 'rev-parse', 'HEAD')
+    g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', dropped)
+    pr['headRefOid'] = dropped
+    text = snap()[1]
+    assert "two.txt: 'two" in text and "one.txt: 'one" not in text, text
+    # A commit message that is not UTF-8 does not stop the script.
+    raw = subprocess.run(['git', '-C', '../o/r', 'cat-file', 'commit', dropped], check=True, capture_output=True).stdout
+    odd = subprocess.run(['git', '-C', '../o/r', 'hash-object', '-t', 'commit', '-w', '--stdin'], check=True, capture_output=True,
+                         input=raw.replace(b'two.txt:', 'café:'.encode('latin-1'))).stdout.decode().strip()
+    g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', odd)
+    pr['headRefOid'] = odd
+    assert f'caf{chr(0xFFFD)}:' in snap()[1]
+    g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', rebased)
+    pr['headRefOid'] = rebased
     # An unsent review: say so, and don't list its comments as earlier points.
     unsent.append(review(5, 'PENDING', sha=rebased))
     ts.append(thread('me', 5, path='draft.txt'))
@@ -219,7 +279,15 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError('an open PR without its base was accepted')
     except SystemExit as e:
         assert 'fetch' in str(e)
-    pr['baseRefName'] = 'main'
+    # A closed PR whose base branch and base commit are both gone: say so.
+    pr.update(state='CLOSED', base_oid='d' * 40)
+    try:
+        snap()
+        raise AssertionError('a closed PR without its base was accepted')
+    except SystemExit as e:
+        assert 'is gone' in str(e)
+    del pr['base_oid']
+    pr.update(state='OPEN', baseRefName='main')
     # Nothing new since my last review, on a closed PR.
     g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', same)
     pr.update(headRefOid=same, state='CLOSED')
@@ -245,7 +313,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir('../../clone')
     code, text = snap()
     assert code == 4 and f'MERGE_BASE={tip}' in text and 'two.txt' in text and 'NO NEW CHANGES' not in text, text
-    assert 'Base: merged into main' in text and 'CONFLICTS' not in text, text
+    assert 'Base: merged into main' in text and 'CONFLICTS' not in text and 'Base moved' not in text, text
     pr['base_oid'] = 'd' * 40
     try:
         snap()
