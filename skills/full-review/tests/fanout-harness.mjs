@@ -71,6 +71,28 @@ for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], 
     unexpected(l)
   }, args)
   assert.equal(prompts['verify:1'].includes('Regression base: cafe123'), want)
+  // Not passed: the verifier works it out, so a bug from the branch's earlier commits isn't filed as pre-existing
+  assert.equal(prompts['verify:1'].includes('merge-base origin/<default branch>'), !want)
+}
+
+// Two reviews in one session share the scratchpad: the second must not overwrite the first one's proofs
+{
+  const dirOf = async (path, args = baseArgs) => {
+    const { out, prompts } = await runWf(l => {
+      if (l === 'merge') return merged([F('high', path, true)])
+      if (l === 'verify:1') return res([1, 'UNVERIFIED', 'x'])
+      if (l === 'second-look:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+      if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+      unexpected(l)
+    }, args)
+    for (const l of ['verify:1', 'second-look:1', 'proof-check:1']) assert.ok(prompts[l].includes(`- Scratchpad: ${out.proofDir.replace(/\/full-review-verify$/, '')}\n`), l)
+    return out.proofDir
+  }
+  const a = await dirOf('a.py')
+  assert.match(a, /^\/s\/review-[0-9a-z]+\/full-review-verify$/)
+  assert.equal(await dirOf('a.py'), a, 'a resumed run keeps its directory')
+  assert.notEqual(await dirOf('b.py'), a)
+  assert.notEqual(await dirOf('a.py', { ...baseArgs, diffCmd: 'git diff b..c' }), a)
 }
 
 // The verifier and the proof checker are told when the code is someone else's; a PR that doesn't say counts as untrusted
