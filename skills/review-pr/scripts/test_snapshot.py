@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as tmp:
     pr = {'number': 9, 'title': 'T', 'body': 'Adds two', 'url': 'u', 'state': 'OPEN', 'isDraft': False,
           'author': {'login': 'ann'}, 'labels': [], 'reviewDecision': '', 'baseRefName': 'main', 'headRefName': 'feat',
           'headRefOid': rebased, 'statusCheckRollup': []}
-    timeline = []
+    timeline, unsent = [], []
     long = thread('me', 1, path='long.txt', body='first')
     long['comments']['totalCount'] = 101
     ts = [long, thread('me', 1, path='mine.txt'), thread('me', 1, resolved=True, path='done.txt'), thread('bot', 4, path='bot.txt')]
@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return ''.join(json.dumps({'data': {'repository': {'pullRequest': {
                 'baseRefOid': tip, 'reviewThreads': {'nodes': [t]}, 'timelineItems': {'nodes': timeline}}}}}) for t in ts)
         if '/reviews' in a[-1]:
-            return json.dumps([review(1, 'CHANGES_REQUESTED', 'fix it', sha=last)]) + json.dumps([review(3, sha=rebased)])
+            return json.dumps([review(1, 'CHANGES_REQUESTED', 'fix it', sha=last)]) + json.dumps([review(3, sha=rebased), *unsent])
         return json.dumps([{'user': {'login': 'ann'}, 'body': b, 'created_at': f'2026-{day}T00:00:00Z'}
                            for b, day in (('old remark', '11-30'), ('x' * 2000, '12-02'))])
 
@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0, text
     assert f'HEAD_SHA={rebased}' in text and f'MERGE_BASE={tip}' in text and f'LAST={last}' in text
     assert 'two.txt' in text and 'one.txt' not in text and 'is clean' in text and '0 commits behind' in text
-    assert 'Base moved: 1 commits' in text and 'Base rewritten' not in text
+    assert 'Base moved: 1 commits' in text and 'Base rewritten' not in text and 'PENDING REVIEW' not in text
     assert 'Your open threads (2)' in text and 'mine.txt' in text and 'done.txt' not in text and 'Other open threads (1)' in text
     assert '500 more characters' in text and 'old remark' not in text and text.count('fix it') == 1 and 'reply 101' in text
     with open(os.path.join(tmp, 'out', 'pr-9-context.md')) as f:
@@ -170,9 +170,11 @@ with tempfile.TemporaryDirectory() as tmp:
     timeline.clear()
     # Nothing new since my last review, on a closed PR.
     g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', same)
+    unsent.append(review(4, 'PENDING', sha=same))
     pr.update(headRefOid=same, state='CLOSED')
     code, text = snap()
-    assert code == 4 and 'NO NEW CHANGES' in text, text
+    assert code == 4 and 'NO NEW CHANGES' in text and 'PENDING REVIEW' in text, text
+    unsent.clear()
     # The base conflicts with the PR.
     pr.update(headRefOid=same, state='OPEN', baseRefName='clash')
     assert 'CONFLICTS:\none.txt' in snap()[1]
