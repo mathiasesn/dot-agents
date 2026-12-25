@@ -33,10 +33,23 @@ for skill_md in skills/*/SKILL.md; do
   fi
 done
 
+echo "==> paths to our own files"
+# A moved skill or command leaves instructions that point at nothing.
+dangling="$(grep -rnoE '[~]/\.claude/(skills|commands|agents|workflows)/[A-Za-z0-9_./-]*\.(md|py|sh|js)' \
+    skills commands agents instructions --include='*.md' --exclude-dir=evals |
+  while IFS= read -r hit; do
+    [ -e "${hit##*\~/.claude/}" ] || echo "$hit"
+  done)"
+if [ -n "$dangling" ]; then
+  printf 'ERROR: these paths are not in this repo:\n%s\n' "$dangling" >&2
+  exit 1
+fi
+
 echo "==> unit tests"
 run_py scripts/test_sync.py
 run_py skills/prs/scripts/test_prs.py
 run_py skills/learn-from-prs/scripts/test_dump.py
+if command -v uv >/dev/null; then uv run -q --script skills/orchestrate/scripts/test_orch.py; else python3 skills/orchestrate/scripts/test_orch.py; fi
 
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
