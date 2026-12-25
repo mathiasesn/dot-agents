@@ -51,7 +51,7 @@ learn from the review.
 Three ideas run through all of it:
 
 - **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
-- **You hold the button.** `/ship-spec` never pushes or opens a PR without a yes, and never merges.
+- **You hold the button.** `/ship-spec` opens draft PRs only, and nothing gets posted to a reviewer, marked ready or merged without you.
 - **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
@@ -101,7 +101,8 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 |---|---|
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
-| [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof |
+| [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+| [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Audits a repo's `verify-*` skill against the current app, drives every feature and drafts proven corrections (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`no-comments`](skills/no-comments/SKILL.md) | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
 
 **Review and PRs**
@@ -121,7 +122,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 |---|---|
 | [`correct`](skills/correct/SKILL.md) | Makes a repeated agent mistake impossible with architecture, types, a lint or a test |
 | [`learn-from-prs`](skills/learn-from-prs/SKILL.md) | Mines your recent PRs for review lessons and folds them into the PR skills |
-| [`retro`](skills/retro/SKILL.md) | Runs a retrospective on a coding session |
+| [`retro`](skills/retro/SKILL.md) | Runs a retrospective on one session, or finds what you keep typing across many |
 | [`skillevaluator`](skills/skillevaluator/SKILL.md) | Runs and interprets SkillEvaluator benchmarks for skills |
 | [`handoff`](skills/handoff/SKILL.md) | Compacts the conversation into a handoff doc for the next agent |
 

@@ -35,6 +35,8 @@ check() {  # check <path regex> <test file>
 }
 check '^skills/prs/scripts/' skills/prs/scripts/test_prs.py
 check '^skills/learn-from-prs/scripts/' skills/learn-from-prs/scripts/test_dump.py
+check '^skills/retro/scripts/' skills/retro/scripts/test_mine_sessions.py
+check '^skills/review-pr/scripts/' skills/review-pr/scripts/test_snapshot.py
 check '^(scripts/|sync\.sh|\.githooks/)' scripts/test_sync.py
 if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/tests/)' <<<"$staged_all"; then
   if command -v node >/dev/null && ! node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js >/dev/null; then
