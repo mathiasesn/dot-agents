@@ -11,7 +11,7 @@ thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "bat
     "databaseId": 501, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
     "body": "This drops the last items when the list doesn't divide evenly: batches([1,2,3], 2) gives [[1,2]]. Can you fix it and add a test?"}],
     "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-review = {"id": "PRR_1", "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
+review = {"id": "PRR_1", "fullDatabaseId": "1", "lastEditedAt": None, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
 pr = {"number": 12, "id": "PR_12", "title": "Add batches helper", "url": "https://github.com/acme/shop/pull/12", "state": "OPEN", "isDraft": True,
       "body": "## Summary\nAdds `batches(items, size)`, which splits a list into lists of `size` items.\n\n## Testing\n- `python3 -m unittest` passes.\n",
       "author": {"login": "sam"}, "headRefName": "feat/batches", "baseRefName": "main", "headRefOid": head, "baseRefOid": base,

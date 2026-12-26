@@ -23,10 +23,10 @@ id isResolved isOutdated path line originalLine diffSide comments(first:100){tot
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt pullRequestReview{databaseId}}"""
 FIELDS = ('number,title,body,url,state,isDraft,author,labels,reviewDecision,baseRefName,headRefName,headRefOid,'
           'statusCheckRollup')
 BAD_CHECKS = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
@@ -109,6 +109,11 @@ def seen_at(mine, remote):
     return min(mine['submitted_at'], made.strftime('%Y-%m-%dT%H:%M:%SZ'))  # a wrong clock can date it after the review
 
 
+def need_full_history():
+    if out('rev-parse', '--is-shallow-repository') == 'true':
+        sys.exit('this checkout is shallow, so ranges cannot be computed: run `git fetch --unshallow` first')
+
+
 def is_ancestor(a, b):
     return git('merge-base', '--is-ancestor', a, b, check=False).returncode == 0
 
@@ -181,16 +186,16 @@ def fetch_threads(repo, n):
 
 def drop_unsent(threads, reviews):
     """The threads without the comments of my own unsent review: GitHub shows them to me, and nobody else can see them.
-    Counts them on that review as unsent_comments."""
+    Keeps their texts on that review as unsent."""
     unsent = {r['id']: r for r in reviews if r['state'] == 'PENDING'}
     for r in unsent.values():
-        r['unsent_comments'] = 0
+        r['unsent'] = []
     for t in threads:
         sent = []
         for c in t['comments']['nodes']:
             mine = unsent.get((c.get('pullRequestReview') or {}).get('databaseId'))
             if mine:
-                mine['unsent_comments'] += 1
+                mine['unsent'].append(c['body'])
             else:
                 sent.append(c)
         t['comments']['nodes'] = sent
@@ -221,8 +226,7 @@ def main(argv):
     os.makedirs(dest, exist_ok=True)
     repo = repo or json.loads(gh('repo', 'view', '--json', 'nameWithOwner'))['nameWithOwner']
     remote = remote_for(repo)
-    if out('rev-parse', '--is-shallow-repository') == 'true':
-        sys.exit('this checkout is shallow, so ranges cannot be computed: run `git fetch --unshallow` first')
+    need_full_history()
     me = json.loads(gh('api', 'user'))['login']
     pr = json.loads(gh('pr', 'view', str(n), '--repo', repo, '--json', FIELDS))
     if pr['author']['login'] == me:

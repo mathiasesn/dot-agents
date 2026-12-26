@@ -45,6 +45,10 @@ assert 'twice' in exits(rnd.parse_draft, '=== reply T1\na\n=== reply T1\nb\n=== 
 assert 'every line' in exits(rnd.parse_draft, 'stray\n=== summary\nDone')
 for typo in ('=== Log', '=== logs', '===description', ' === summary'):  # would be posted as part of the summary
     assert 'not a marker' in exits(rnd.parse_draft, f'=== summary\nDone\n{typo}\nx')
+for typo in ('=== summary ===', '=== reply', '=== replies T1', '=== Description:'):
+    assert 'not a marker' in exits(rnd.parse_draft, f'=== summary\nDone\n{typo}\nx')
+for quoted in ('=== RUN   TestFoo', '=== FAILURES ===', '===== test session starts =====', '=== short test summary info ==='):
+    assert quoted in rnd.parse_draft(f'=== summary\nDone\n{quoted}\nx')[1]['summary']
 assert rnd.parse_draft('=== summary\nTitle\n=====\na === b')[1]['summary'].endswith('a === b')
 assert 'output directory is missing' in exits(rnd.main, ['gather', '7']) and 'missing' in exits(rnd.main, ['gather', 'https://github.com/o/r/pull/7'])
 
@@ -107,8 +111,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if a[:2] == ('pr', 'view'):
             return json.dumps(pr)
         if a[1] == 'graphql':
+            edits = [{'fullDatabaseId': str(r['id']), 'lastEditedAt': r.get('lastEditedAt')} for r in reviews]
             return json.dumps({'data': {'repository': {'pullRequest': {'baseRefOid': '', 'reviewThreads': {'nodes': threads},
-                                                                       'timelineItems': {'nodes': []}}}}})
+                                                                       'timelineItems': {'nodes': []}, 'reviews': {'nodes': edits}}}}})
         return json.dumps(reviews if '/reviews' in a[-1] else comments)
 
     def fake_run(cmd, **kw):
@@ -119,6 +124,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if 'PATCH' in cmd and 'PATCH' in fail_on:
             fail_on.remove('PATCH')
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
+        if 'PATCH' in cmd and 'PATCH ignored' in fail_on:
+            fail_on.remove('PATCH ignored')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'body': pr['body']}), '')
         if 'PATCH' in cmd:
             writes.append('description')
             pr['body'] = sent['body'].replace('\n', '\r\n')
@@ -258,7 +266,7 @@ with tempfile.TemporaryDirectory() as tmp:
     threads[0]['comments']['nodes'].pop()
     # A pending review I wrote by hand is never submitted for me.
     reviews.append(rev(19, 'me', 'PENDING'))
-    assert 'did not start' in go('post', state, draft)[1] and not writes
+    assert 'did not start' in go('post', state, draft)[1] and 'did not start' in go('check', state, draft)[1] and not writes
     # Its reply is not an answer yet: the thread stays on the list.
     threads[0]['comments']['nodes'].append(say(8, 'me', 'half a thought', 19))
     text = go('gather', url, os.path.join(tmp, 'other'))[1]
@@ -271,6 +279,9 @@ with tempfile.TemporaryDirectory() as tmp:
     threads[0]['comments']['nodes'].append(say(8, 'me', 'by hand', 20))
     assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
     threads[0]['comments']['nodes'].pop()
+    reviews[-1]['body'] = 'a summary by hand'
+    assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
+    reviews[-1]['body'] = ''
     # Fails half way and a reply is edited: only the edited one goes out, also when an older round said the same.
     threads[0]['comments']['nodes'][:0] = [say(10, 'me', 'Fixed in abc')]
     fail_on += ['submit']
@@ -310,6 +321,9 @@ with tempfile.TemporaryDirectory() as tmp:
     threads[0]['comments']['nodes'].pop()
     text = go('gather', url, dest)[1]
     assert 'NOTHING TO DO' in text, text
+    pr['statusCheckRollup'][0]['conclusion'] = 'FAILURE'
+    assert 'NOTHING TO DO' not in go('gather', url, dest)[1]
+    pr['statusCheckRollup'][0]['conclusion'] = 'SUCCESS'
     os.chdir('../o/r')
     g('switch', '-q', 'main')
     commit('f.txt', 'conflict\n')
@@ -336,6 +350,164 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go('gather', url, dest)[0] == 4
     pr['author']['login'] = 'ann'
     assert go('gather', url, dest)[0] == 3
+
+    def world(*new_threads, revs=()):
+        """A first round on a clean branch."""
+        g('switch', '-q', 'fix/a')
+        g('reset', '-q', '--hard', fixed)
+        pr.update(state='OPEN', author={'login': 'me'}, headRefOid=fixed, body='Body')
+        threads[:], reviews[:], fail_on[:] = new_threads, revs, []
+        comments.clear()
+        writes.clear()
+        if os.path.exists(state):
+            os.remove(state)
+
+    def sent_reviews():
+        return [r for r in reviews if r['state'] != 'PENDING']
+
+    one, two = (lambda: thread('T1', [say(1, 'ann', 'point one')])), (lambda: thread('T4', [say(5, 'ann', 'point two')]))
+    both = '=== reply T1\nFixed\n=== reply T4\nGone\n=== summary\nDone\n'
+
+    # An edit after my last round is new, for a review, a bot's comment and a thread I answered, unless I answered after the
+    # edit. Only my own newest mark says what I saw.
+    def seen(i, who, day):
+        return rev(i, who, 'COMMENTED', f'Round\n\n<!-- round-seen: {day}T00:00:00Z -->')
+    world(thread('T1', [say(1, 'ann', 'point one'), say(2, 'me', 'done')]),
+          revs=[rev(1, 'ann', 'COMMENTED', 'old point'), seen(4, 'me', '2026-12-05'), seen(2, 'me', '2026-12-02'), seen(3, 'ann', '2027-01-01')])
+    comments += [{'id': i, 'user': {'login': 'gate[bot]', 'type': 'Bot'}, 'body': b, 'created_at': '2026-12-01T00:00:00Z', 'updated_at': f'2026-12-{d}T00:00:00Z'}
+                 for i, b, d in ((9, 'long seen', '04'), (10, 'updated gate', '08'))]
+    text = go('gather', url, dest)[1]
+    assert 'Threads to answer (0)' in text and 'old point' not in text and 'updated gate' in text and 'long seen' not in text
+    reviews[0]['lastEditedAt'], threads[0]['comments']['nodes'][0]['lastEditedAt'] = '2026-12-08T00:00:00Z', '2026-12-10T00:00:00Z'
+    text = go('gather', url, dest)[1]
+    assert 'Threads to answer (1)' in text and 'edited after your last reply' in text and 'old point' in text
+    assert rnd.load(state)['newest'] == '2026-12-10T00:00:00Z'  # so the next round knows I saw the edit
+    reviews.append(seen(5, 'me', '2026-12-10'))
+    assert 'Threads to answer (0)' in go('gather', url, dest)[1]
+    reviews.pop()
+    threads[0]['comments']['nodes'][1]['createdAt'] = '2026-12-11T00:00:00Z'
+    assert 'Threads to answer (0)' in go('gather', url, dest)[1]
+
+    # A new file nobody added is named, and doesn't stop the round.
+    world(one())
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    with open('new_test.py', 'w') as f:
+        f.write('x\n')
+    code, text = go('gather', url, dest)
+    assert code == 0 and 'UNTRACKED' in text and 'new_test.py' in text
+    code, text = go('check', state, draft)
+    assert code == 0 and '?? new_test.py' in text
+    os.remove('new_test.py')
+
+    # A commit held back before the round stays held when it is amended, and doesn't block the replies.
+    world(one())
+    with patch.dict(os.environ, GIT_AUTHOR_DATE='2026-01-01T00:00:00Z'):
+        commit('wip.txt', 'wip\n')
+    go('gather', url, dest)
+    g('commit', '-q', '--amend', '-m', 'wip, reworded')
+    assert 'ask first' in go('check', state, draft)[1] and '1 local commits from before this round' in go('gather', url, dest)[1]
+    # A commit from this round does block them, until the user says no to the push.
+    commit('fix.txt', 'fix\n')
+    assert 'push first' in go('post', state, draft)[1] and not writes
+    assert '1 local commits from this round' in go('gather', url, dest)[1]
+    assert go('hold', state) == (0, 'Held back: 2 commits\n')
+    text = go('gather', url, dest)[1]
+    assert '2 local commits from before this round' in text and 'local commits from this round' not in text
+    assert go('post', state, draft)[0] == 0 and len(sent_reviews()) == 1 and created_on[-1] == fixed
+
+    # The half-sent review is submitted by hand on GitHub: that is not a finished round, and gather lists what is left.
+    world(one(), two())
+    go('gather', url, dest)
+    write(both)
+    fail_on += ['submit']
+    exits(go, 'post', state, draft)
+    threads[1]['comments']['nodes'].pop()
+    reviews[-1]['state'] = 'COMMENTED'
+    for _ in range(2):
+        code, text = go('post', state, draft)
+        assert code == 1 and 'submitted by hand' in text
+    text = go('gather', url, dest)[1]
+    assert 'Threads to answer (1)' in text and 'point two' in text
+    write('=== reply T4\nGone\n=== summary\nDone\n')
+    assert go('post', state, draft)[0] == 0 and 'round-seen' in reviews[-1]['body']
+
+    # Text I typed into the unsent review on GitHub is never deleted.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on += ['submit']
+    exits(go, 'post', state, draft)
+    threads[0]['comments']['nodes'].append(say(60, 'me', 'typed on GitHub', reviews[-1]['id']))
+    code, text = go('post', state, draft)
+    assert code == 1 and 'typed on GitHub' in text and 'deletePullRequestReview' not in writes
+    threads[0]['comments']['nodes'].pop()
+    assert go('post', state, draft)[0] == 0
+
+    # A thread deleted on GitHub is caught before anything is written.
+    world(one(), two())
+    go('gather', url, dest)
+    write(both)
+    del threads[0]
+    code, text = go('check', state, draft)
+    assert code == 1 and 'T1 is gone from GitHub' in text
+    write('=== reply T4\nGone\n=== summary\nDone\n')
+    text = go('check', state, draft)[1]
+    assert 'T1 is gone from GitHub' in text and 'no reply drafted' not in text
+
+    # The description fails and is then edited on GitHub: after a new gather only the description is left, not a second review.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    fail_on += ['PATCH ignored']
+    code, text = go('post', state, draft)
+    assert code == 1 and 'NOT updated' in text
+    pr['body'] = 'Edited by a bot'
+    assert 'run gather again' in go('post', state, draft)[1]
+    go('gather', url, dest)
+    code, text = go('check', state, draft)
+    assert code == 0 and 'already out' in text, text
+    write('=== summary\nDone\n=== description\nMine, redone')
+    assert go('post', state, draft)[0] == 0 and len(sent_reviews()) == 1 and pr['body'] == 'Mine, redone'
+    # With a new point to answer it is a new round.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    fail_on += ['PATCH']
+    go('post', state, draft)
+    threads[0]['comments']['nodes'].append(say(61, 'ann', 'not quite'))
+    go('gather', url, dest)
+    write('=== reply T1\nNow it is\n=== summary\nSecond')
+    code, text = go('post', state, draft)
+    assert code == 0 and len(sent_reviews()) == 2, text
+
+    # Another branch, or a head this branch doesn't have: pushing is not the answer.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    g('switch', '-q', 'base-work')
+    assert 'this is not fix/a' in go('check', state, draft)[1]
+    theirs = commit('theirs.txt', 'x\n')
+    g('switch', '-q', 'fix/a')
+    pr['headRefOid'] = theirs
+    for command in ('check', 'post'):
+        code, text = go(command, state, draft)
+        assert code == 1 and 'someone else pushed' in text and 'push first' not in text and not writes
+
+    # A file name git would escape is still in the diff.
+    world(thread('T1', [say(1, 'ann', 'x')], path='café.txt', line=1))
+    commit('café.txt', 'x\n')
+    assert "not in this PR's diff" not in go('gather', url, dest)[1]
+
+    # A fork's branch with the name of our own base never moves it. A shallow clone is named as the cause.
+    world(one())
+    g('switch', '-qc', 'main', first)
+    pr.update(headRefName='main', isCrossRepository=True)
+    code, text = go('gather', url, dest)
+    assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
+    pr.update(headRefName='fix/a', isCrossRepository=False)
+    g('clone', '-q', '--depth', '1', '-b', 'fix/a', f'file://{tmp}/o/r', '../shallow')
+    os.chdir('../shallow')
+    assert 'shallow' in exits(go, 'gather', url, dest)
     os.chdir('/')
 
 print('ok')

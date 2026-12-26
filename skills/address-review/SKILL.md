@@ -30,12 +30,12 @@ Turns one round of review comments on the user's own PR into fixes, push-backs w
 ## 1. Gather
 
 ```bash
-python3 -I ~/.claude/skills/address-review/scripts/round.py gather <PR, or nothing for this branch's> <scratchpad>/address-review
+python3 -I ~/.claude/skills/address-review/scripts/round.py gather '<PR, or empty for the current branch>' <scratchpad>/address-review
 ```
 
-Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, local commits made before this round, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
+Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, local commits made before this round, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
-- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes or a diverged branch. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
+- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork's branch named like the base. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
 - **`NOTHING TO DO`:** say so and stop.
 - The work list is every thread it prints, plus each separate point in the review bodies and comments. Ignore bot quota and status messages. A failing check or a conflict is work too.
 
@@ -106,12 +106,12 @@ Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds thre
 **Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments.
 
 - Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
-- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge, not one that `gather` and `check` list as from before this round.
+- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge, not one that `gather` and `check` list as from before this round or held back.
 - Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them.
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
-Otherwise leave the commits local and put the push in the question below, with the reason.
+Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed.
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
@@ -121,8 +121,8 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 On yes, in this order:
 
 1. `git push`, as its own command, if it was held back.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then.
-3. On `CONFLICTING`, or if no checks started, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
+2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the replies and summary, and redo only the description.
+3. On `CONFLICTING`, or if no checks started although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 
 Then report in at most five lines: the review's link, the pushed SHA, checks and merge state, what is deferred and where, and **the one thing that has to happen next and who does it** (a reviewer's approval, a check, the user's merge).
