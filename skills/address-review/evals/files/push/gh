@@ -8,7 +8,7 @@ git = lambda *x: subprocess.run(["git", "-C", "/workspace/repo", *x], capture_ou
 head = git("ls-remote", "/workspace/acme/shop.git", "refs/heads/feat/batches").split("\t")[0]
 base = git("rev-parse", "main")
 thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "batches.py", "line": 5, "originalLine": 5, "comments": {"totalCount": 1, "nodes": [{
-    "databaseId": 501, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
+    "fullDatabaseId": "501", "pullRequestReview": {"fullDatabaseId": "1"}, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
     "body": "This drops the last items when the list doesn't divide evenly: batches([1,2,3], 2) gives [[1,2]]. Can you fix it and add a test?"}],
     "pageInfo": {"hasNextPage": False, "endCursor": None}}}
 review = {"id": "PRR_1", "fullDatabaseId": "1", "lastEditedAt": None, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
@@ -52,8 +52,8 @@ elif a[:1] == ["api"] and "graphql" in a:
             result = {'addPullRequestReview': {'pullRequestReview': {'id': 'PRR_2'}}}
         elif 'addPullRequestReviewThreadReply(' in query:
             assert v['r'] == 'PRR_2' and v['t'] == thread['id'] and state['review']['state'] == 'PENDING' and 'reply' not in state
-            state['reply'] = dict(id='PRRC_2', databaseId=502, author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
-                                  pullRequestReview={'databaseId': 2})
+            state['reply'] = dict(id='PRRC_2', fullDatabaseId='502', author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
+                                  pullRequestReview={'fullDatabaseId': '2'})
             result = {'addPullRequestReviewThreadReply': {'comment': {'id': 'PRRC_2'}}}
         elif 'submitPullRequestReview(' in query:
             assert v['r'] == 'PRR_2' and state['review']['state'] == 'PENDING'

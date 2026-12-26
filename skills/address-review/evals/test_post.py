@@ -27,7 +27,7 @@ def smoke():
 
     run('gather', '12', out)
     files = (out / 'pr-12.json', draft)
-    digest = run('check', *files).split('Draft SHA256: ')[1].splitlines()[0]
+    digest = run('check', *files).split('Approval token: ')[1].splitlines()[0]
     body = run('post', *files, digest, expected=6).split('Rerun post after submission.\n\n')[1].strip()
     assert body.startswith('Thanks for the feedback.\n\n<!-- round-seen:')
     saved = json.loads(store.read_text())

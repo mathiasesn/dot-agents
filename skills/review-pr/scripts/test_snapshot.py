@@ -257,8 +257,11 @@ with tempfile.TemporaryDirectory() as tmp:
     g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', rebased)
     pr['headRefOid'] = rebased
     # An unsent review: say so, and don't list its comments as earlier points.
-    unsent.append(review(5, 'PENDING', sha=rebased))
-    ts.append(thread('me', 5, path='draft.txt'))
+    large = 2**32 + 5
+    unsent.append({**review(5, 'PENDING', sha=rebased), 'id': large})
+    ts.append(thread('me', None, path='draft.txt'))
+    ts[-1]['comments']['nodes'][0].update(databaseId=None, fullDatabaseId=str(large + 1), pullRequestReview={'fullDatabaseId': str(large)})
+    assert all('id fullDatabaseId' in q and 'pullRequestReview{fullDatabaseId}' in q for q in (snapshot.THREADS, snapshot.REPLIES))
     text = snap()[1]
     assert 'PENDING REVIEW' in text and 'draft.txt' not in text and 'Your open threads (2)' in text, text
     unsent.clear()

@@ -23,10 +23,10 @@ id isResolved isOutdated path line originalLine diffSide comments(first:100){tot
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
-fragment C on PullRequestReviewComment{id databaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id fullDatabaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{fullDatabaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
-fragment C on PullRequestReviewComment{id databaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id fullDatabaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{fullDatabaseId}}"""
 FIELDS = ('number,title,body,url,state,isDraft,author,labels,reviewDecision,baseRefName,headRefName,headRefOid,'
           'statusCheckRollup')
 BAD_CHECKS = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
@@ -181,6 +181,14 @@ def fetch_threads(repo, n):
         if t['comments']['totalCount'] > len(t['comments']['nodes']):
             more = docs(gh('api', 'graphql', '--paginate', '-f', f'query={REPLIES}', '-f', f"id={t['id']}"))
             t['comments']['nodes'] = [c for d in more for c in d['data']['node']['comments']['nodes']]
+        # GraphQL's BigInt can be a string. Keep the existing integer key used by REST joins and saved snapshots.
+        for comment in t['comments']['nodes']:
+            for obj in (comment, comment.get('pullRequestReview')):
+                if obj is not None:
+                    value = obj.pop('fullDatabaseId', obj.get('databaseId'))
+                    if value is None:
+                        sys.exit('GitHub omitted a review or comment ID; cannot distinguish pending replies')
+                    obj['databaseId'] = int(value)
     return pages[0], threads
 
 

@@ -3,14 +3,14 @@
 
     python3 -I round.py gather [<PR number | #n | URL>] <out dir>   read-only on GitHub
     python3 -I round.py check <out dir>/pr-<n>.json <draft.md>      read-only on GitHub
-    python3 -I round.py post  <out dir>/pr-<n>.json <draft.md> <approved-digest>   WRITES: only after the user's yes
+    python3 -I round.py post  <out dir>/pr-<n>.json <draft.md> <approval-token>   WRITES: only after the user's yes
     python3 -I round.py hold  <out dir>/pr-<n>.json                 read-only on GitHub: the user said no to the push
 
 Not `uv run`: this runs inside the PR's checkout, and uv would use a uv.toml and .venv the branch brings along.
 
 gather: fast-forwards the checked-out PR branch, prints the work list with the code at each thread, and refreshes the
 PR discussion in the review context file. Exit 3: not your PR. Exit 4: closed or merged. Exit 5: wrong or dirty worktree.
-check: lint and validate the draft. Keep the printed Draft SHA256 with the version the author approves.
+check: lint and validate the draft. Keep the printed approval token with the version the author approves.
 post: stage the replies in a pending review. Exit 6: the author must inspect and submit it as Comment in GitHub,
 including the hidden checkpoint line. Run post again to verify submission and finish the description check and log.
 Never deletes or submits a pending review, edits the description, pushes, resolves threads or requests reviewers.
@@ -76,13 +76,27 @@ def gh_json(*args):
     return json.loads(snapshot.gh(*args))
 
 
+class RejectedWrite(SystemExit):
+    """GitHub denied the mutation itself, not a field of the result."""
+
+
 def gql(query, **variables):
     r = subprocess.run(['gh', 'api', 'graphql', '--input', '-'], capture_output=True, text=True, check=False,
                        input=json.dumps({'query': query, 'variables': variables}))
-    if r.returncode or '"errors"' in r.stdout[:200]:
-        sys.exit(f'GitHub refused the write, nothing after it was sent: {(r.stderr or r.stdout).strip()[:500]}\n'
-                 'Run the same command again to continue from here.')
-    return json.loads(r.stdout)['data']
+    try:
+        response = json.loads(r.stdout)
+    except ValueError:
+        response = {}
+    errors = response.get('errors') if isinstance(response, dict) else None
+    data = response.get('data') if isinstance(response, dict) else None
+    if (isinstance(errors, list) and errors and (data is None or data == {} or data == {'addPullRequestReviewThreadReply': None})
+            and all(isinstance(e, dict) and e.get('type') in ('FORBIDDEN', 'UNAUTHORIZED')
+                    and e.get('path') in (None, [], ['addPullRequestReviewThreadReply']) for e in errors)):
+        raise RejectedWrite(f"GitHub rejected the write ({errors[0]['type']}). Correct access and retry the same command.")
+    if r.returncode or errors or not isinstance(data, dict) or not any(data.values()):
+        sys.exit(f'GitHub write outcome uncertain: {(r.stderr or r.stdout).strip()[:500]}\n'
+                 'Inspect the pending review in GitHub with the author. Do not resend unconfirmed replies.')
+    return data
 
 
 def login(x):
@@ -197,17 +211,26 @@ def refresh_context(branch, pr, discussion):
     return path
 
 
+def default_branch(remote):
+    ref = git('ls-remote', '--symref', '--', remote, 'HEAD', check=False)
+    match = re.search(r'^ref: refs/heads/(\S+)\s+HEAD$', ref.stdout, re.MULTILINE)
+    return match[1] if not ref.returncode and match else None
+
+
+def github_url(url, repo):
+    return re.fullmatch(rf'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo)}(?:\.git)?/?', url, re.IGNORECASE)
+
+
 def sync_branch(pr, remote, n):
     """Bring the checked-out PR branch up to the PR head. Returns the head the round starts from."""
     branch, head = pr['headRefName'], pr['headRefOid']
     if pr['isCrossRepository']:
         # The local origin/HEAD may be stale or absent. Ask the base repository itself before moving anything.
-        ref = git('ls-remote', '--symref', remote, 'HEAD', check=False)
-        default = re.search(r'^ref: refs/heads/(\S+)\s+HEAD$', ref.stdout, re.MULTILINE)
-        if ref.returncode or not default:
+        default = default_branch(remote)
+        if not default:
             print('STOP: cannot verify the default branch for this fork PR. Check the base remote first.')
             return None
-        if branch in (pr['baseRefName'], default[1]):
+        if branch in (pr['baseRefName'], default):
             print(f"STOP: this PR comes from a fork's {branch}, and {branch} here is this repository's own. Check the PR out under another name and handle it by hand.")
             return None
     if out('branch', '--show-current') != branch:
@@ -221,8 +244,7 @@ def sync_branch(pr, remote, n):
         upstream = out('for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', f'refs/heads/{branch}')
         name, _, ref = upstream.partition(' ')
         url = out('remote', 'get-url', '--all', name) if name and name != '.' else ''
-        if not fork or ref != f'refs/heads/{branch}' or not re.fullmatch(
-                rf'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(fork)}(?:\.git)?/?', url, re.IGNORECASE):
+        if not fork or ref != f'refs/heads/{branch}' or not github_url(url, fork):
             print(f'STOP: cannot verify that {branch} tracks this fork PR. Check its upstream repository and branch first.')
             return None
     new = [x[3:] for x in out('status', '--porcelain', '--untracked-files=normal').splitlines() if x.startswith('??')]
@@ -243,7 +265,25 @@ def sync_branch(pr, remote, n):
     return head
 
 
-def find_sent(state, reviews):
+def changed_replies(text, comments):
+    """The complete review must contain exactly one confirmed comment per approved thread."""
+    expected = {tid: (text['ids'].get(tid), body) for tid, body in text['replies'].items()}
+    changed = set()
+    for tid, cid, body in comments:
+        if not cid or expected.pop(tid, None) != (cid, body.replace('\r\n', '\n')):
+            changed.add(tid)
+    return sorted(changed.union(expected))
+
+
+def submitted_changes(state, review_id, text, threads=None):
+    if threads is None:
+        threads = snapshot.fetch_threads(state['repo'], state['n'])[1]
+    comments = [(t['id'], c.get('id'), c['body']) for t in threads for c in t['comments']['nodes']
+                if (c.get('pullRequestReview') or {}).get('databaseId') == review_id]
+    return changed_replies(text, comments)
+
+
+def find_sent(state, reviews, threads=None):
     """Recover the prepared review after author submission. Return a different submission for manual reconciliation."""
     rid = state.get('pending')
     if not rid:
@@ -251,17 +291,21 @@ def find_sent(state, reviews):
     r = next((r for r in reviews if r['node_id'] == rid), None)
     if not r:
         # A stale list is not evidence of deletion. Never create a replacement on an ambiguous retry.
-        query = 'query($id:ID!){node(id:$id){...on PullRequestReview{id state body url author{login}}}}'
+        query = 'query($id:ID!){node(id:$id){...on PullRequestReview{id fullDatabaseId state body url author{login}}}}'
         node = gh_json('api', 'graphql', '-f', f'query={query}', '-f', f'id={rid}')['data'].get('node')
-        if not node or node.get('id') != rid or node.get('state') == 'PENDING' or login(node.get('author')) != state['me']:
+        if not node or node.get('id') != rid or not node.get('fullDatabaseId') or node.get('state') == 'PENDING' or login(node.get('author')) != state['me']:
             sys.exit(f'Cannot reconcile saved review {rid} with the review list. Inspect it on GitHub before retrying; no replacement created.')
-        r = {'node_id': rid, 'state': node['state'], 'body': node['body'], 'html_url': node['url']}
+        r = {'node_id': rid, 'id': int(node['fullDatabaseId']), 'state': node['state'], 'body': node['body'], 'html_url': node['url']}
     if r['state'] != 'PENDING':
         text = state['text']
         expected = text.get('review_body')
         if not SEEN.search(r.get('body') or '') or (expected and same(r['body']) != same(expected)):
             return r
-        state.update(submitted={'url': r['html_url'], 'text': text}, pending=None)
+        changed = submitted_changes(state, r['id'], text, threads)
+        if changed:
+            print(f"Submitted replies differ in {', '.join(changed)}. Reconcile them with the author before continuing.")
+            return r
+        state.update(submitted={'url': r['html_url'], 'id': r['id'], 'text': text}, pending=None)
     return None
 
 
@@ -396,7 +440,7 @@ def gather(arg, dest):
         return 5
     threads, reviews, comments = talk(repo, n)
     others = said_by_others(threads, reviews, comments, me)
-    by_hand = find_sent(old, reviews)
+    by_hand = find_sent(old, reviews, threads)
     if by_hand:  # its replies are out, and what is missing goes into a new review
         old.update(pending=None, text=None, by_hand=[*(old.get('by_hand') or []), by_hand['node_id']])
 
@@ -477,9 +521,12 @@ def gather(arg, dest):
                            if tid is None) + '\n\n' + '\n'.join(thread_text(t) for t in threads)
     context = refresh_context(pr['headRefName'], pr, discussion)
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    # A fresh work list needs a fresh approval. Preserve the identity only to resume an in-flight review.
+    round_id = old.get('round_id') if old.get('pending') or old.get('creating') or old.get('submitted') else None
     save(checkpoint, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(said_by_others(threads, reviews, comments, None)), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
-                'marker': marker, 'held': [sha for sha, _ in held],
+                'round_id': round_id or os.urandom(16).hex(),
+                'marker': old.get('marker', marker) if old.get('creating') else marker, 'held': [sha for sha, _ in held],
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
@@ -580,6 +627,14 @@ def log_rows(state, text):
         sys.exit(f'draft: "=== log" needs one JSON object per line: {e}')
 
 
+def bot_status(thread):
+    """Only standalone status messages, never a bot finding or a conversation with a person."""
+    nodes = thread['comments']['nodes']
+    return bool(nodes) and all(is_bot(c['author']) and re.fullmatch(
+        r'(?:(?:rate limit|quota) (?:reached|exceeded)(?:[,.:;]?\s+(?:please )?retry later)?|(?:review|scan) (?:is )?(?:queued|pending|in progress))[.!]?',
+        c['body'].strip(), re.IGNORECASE) for c in nodes)
+
+
 def problems(state, replies, rest, now, posting):
     """What is wrong with the draft, and what is only worth knowing."""
     threads, reviews, comments, body = now
@@ -594,7 +649,18 @@ def problems(state, replies, rest, now, posting):
             remaining = {c['databaseId'] for c in live[tid]['comments']['nodes']}
             if any(c['databaseId'] not in remaining for c in saved[tid]['comments']['nodes']):
                 bad.append(f'a comment in {tid} was deleted: run gather again')
-        bad += [f'no reply drafted for {t}' for t in state['todo'] if t not in replies and t in live]
+        skipped = set()
+        for row in log_rows(state, rest.get('log', '')):
+            tid = row.get('thread_id')
+            if row.get('decision') != 'skipped' or row.get('category') != 'status':
+                continue
+            if (not isinstance(tid, str) or tid not in state['todo'] or tid not in live or tid in replies or tid in skipped
+                    or not isinstance(row.get('reason'), str) or not row['reason'].strip()
+                    or not bot_status(live[tid]) or saved[tid]['comments']['nodes'] != live[tid]['comments']['nodes']):
+                bad.append(f'invalid status skip for {tid}: name one unchanged bot status thread and a reason')
+            else:
+                skipped.add(tid)
+        bad += [f'no reply drafted for {t}' for t in state['todo'] if t not in replies and t not in skipped and t in live]
         bad += [f"{t['id']} already ends with this reply: leave it out" for t in threads if t['id'] in replies
                 and login(t['comments']['nodes'][-1]['author']) == state['me'] and same(t['comments']['nodes'][-1]['body']) == same(replies[t['id']])]
         bad += unsent_problems(state, reviews)
@@ -672,13 +738,21 @@ def same(text):
     return (text or '').replace('\r\n', '\n').strip()
 
 
+def approval_token(state, head, digest):
+    """Keep one approval tied to one draft, account, PR, round and intended published commit."""
+    if not state.get('round_id'):
+        sys.exit('Legacy checkpoint: run gather and check again before requesting approval.')
+    scope = [state['repo'].lower(), state['n'], state['me'], state['round_id'], head, digest]
+    return head + ':' + hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
+
 def read(path, draft, approved=None):
     state = load(path)
     with open(draft, 'rb') as f:
         raw = f.read()
     digest = hashlib.sha256(raw).hexdigest()
-    if approved is not None and digest != approved:
-        sys.exit('Draft changed since approval. Run check, show the revised draft and ask again before posting.')
+    if approved is not None and approved != approval_token(state, approved.partition(':')[0], digest):
+        sys.exit('Draft or round changed since approval. Run check, show the revised draft and ask again before posting.')
     replies, rest = parse_draft(raw.decode('utf-8').replace('\r\n', '\n'))
     return state, replies, rest, log_rows(state, rest.get('log', '')), digest
 
@@ -691,10 +765,10 @@ def require_account(state):
 def check(state, replies, rest, posting=False, planned=None):
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     now = (*talk(state['repo'], state['n']), pr['body'])
-    by_hand = find_sent(state, now[1]) if state.get('pending') else None
+    by_hand = find_sent(state, now[1], now[0])
     bad, notes = problems(state, replies, rest, now, posting)
     if by_hand:
-        bad.insert(0, f"the review was submitted by hand without the exact prepared summary or checkpoint: {by_hand['html_url']}\n"
+        bad.insert(0, f"the review was submitted by hand with different replies, summary or checkpoint: {by_hand['html_url']}\n"
                       '  Run gather again: it lists the threads that still need an answer.')
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
@@ -703,6 +777,7 @@ def check(state, replies, rest, posting=False, planned=None):
         else:  # no gather since: this is an edit of what is already out, not a new round
             bad.append(f"this round is already posted with other replies or another summary: {sent['url']}\n"
                        '  Put that text back to finish the description and log, or run gather for a new round.')
+    target = pr['headRefOid']
     if pr['state'] != 'OPEN':
         bad.insert(0, f"the PR is {pr['state'].lower()} now: ask before going on")
     if out('branch', '--show-current') != state['pr']['headRefName']:
@@ -721,10 +796,10 @@ def check(state, replies, rest, posting=False, planned=None):
         print('NOT READY:\n- ' + '\n- '.join(bad))
         return None
     require_account(state)
-    return pr, now
+    return pr, now, target
 
 
-def prepare_review(path, state, replies, rest):
+def prepare_review(path, state, replies, rest, approved_head):
     """Stage replies for the author to submit, or recognize a submission discovered during preflight."""
     for _ in range(6):  # GitHub shows a push a few seconds late
         head = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid')['headRefOid']
@@ -734,11 +809,13 @@ def prepare_review(path, state, replies, rest):
     ready = check(state, replies, rest, posting=True)
     if not ready:
         return None
-    pr, _ = ready
+    _, _, head = ready
     if already_sent(state, replies, rest):
         save(path, state)
         return True
-    head = pr['headRefOid']
+    if head != approved_head:
+        print('NOT READY: PR head differs from the approved commit. Run check and get fresh approval.')
+        return None
     wait = not_pushed(state, replies, rest, head)
     if wait:
         print(f'NOT READY: {wait}')
@@ -748,12 +825,17 @@ def prepare_review(path, state, replies, rest):
         print(f'note: {len(left)} commits stay local, held back after a no to the push')
     if state.get('pending'):
         text = state['text']
-        if text.get('head') != head or text['replies'] != replies or text['summary'] != rest['summary']:
+        if not text.get('review_body') or text.get('head') != head or text['replies'] != replies or text['summary'] != rest['summary']:
             print('NOT READY: the pending review targets a different head or draft. Inspect it on GitHub; nothing deleted.')
             return None
     else:
         pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
-        text = {**rest, 'replies': replies, 'ids': {}, 'head': head}
+        # Freeze the exact summary before the first write. A later gather may see new, unanswered feedback.
+        marker = state['marker'] if 'marker' in state else state['newest']  # unfinished legacy round
+        if 'boundary' in state:
+            marker += ' keys:' + ''.join(' ' + key for key in state['boundary'])
+        body = f"{rest['summary']}\n\n<!-- round-seen: {marker} -->"
+        text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body}
         state.update(creating=True, submitted=None, by_hand=None, text=text, logged=False, done=False)
         save(path, state)
         data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
@@ -765,18 +847,20 @@ def prepare_review(path, state, replies, rest):
             continue
         text['ids'][tid] = None  # attempt recorded; only the response can prove ownership
         save(path, state)
-        data = gql('mutation($r:ID!,$t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewId:$r,'
-                   'pullRequestReviewThreadId:$t,body:$b}){comment{id}}}', r=state['pending'], t=tid, b=reply)
+        try:
+            data = gql('mutation($r:ID!,$t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewId:$r,'
+                       'pullRequestReviewThreadId:$t,body:$b}){comment{id}}}', r=state['pending'], t=tid, b=reply)
+        except RejectedWrite:
+            del text['ids'][tid]  # definite refusal: only this reply is safe to attempt again
+            save(path, state)
+            raise
         text['ids'][tid] = data['addPullRequestReviewThreadReply']['comment']['id']
         save(path, state)
     # Submission publishes the entire pending review, even when our draft is summary-only.
     reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
     pending = next((r for r in reviews if r['node_id'] == state['pending'] and r['state'] == 'PENDING'), None)
     current = snapshot.drop_unsent(snapshot.fetch_threads(state['repo'], state['n'])[1], reviews)
-    expected = {(tid, text['ids'][tid], body) for tid, body in replies.items()}
-    if (not pending or login(pending['user']) != state['me'] or pending.get('body') or not all(text['ids'].values())
-            or len(pending['unsent']) != len(expected)
-            or {(tid, cid, body.replace('\r\n', '\n')) for tid, cid, body in pending['unsent']} != expected):
+    if not pending or login(pending['user']) != state['me'] or pending.get('body') or changed_replies(text, pending['unsent']):
         print('NOT READY: pending review does not match the approved replies. Nothing submitted; inspect it on GitHub.')
         return None
 
@@ -789,12 +873,7 @@ def prepare_review(path, state, replies, rest):
     if latest['state'] != 'OPEN' or latest['headRefOid'] != head:
         print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
         return None
-    marker = state['marker'] if 'marker' in state else state['newest']  # unfinished legacy round
-    if 'boundary' in state:
-        marker += ' keys:' + ''.join(' ' + key for key in state['boundary'])
     # GitHub submits every pending comment, with no compare-and-submit condition. Only the author can finish safely.
-    text['review_body'] = f"{rest['summary']}\n\n<!-- round-seen: {marker} -->"
-    save(path, state)
     print(f"PENDING: {len(replies)} replies on {state['repo']}#{state['n']} at {head}. Nothing submitted.\n"
           'Ask the author to inspect the entire review and head in GitHub, then submit as Comment with this exact body '
           '(including the hidden line). Rerun post after submission.\n\n' + text['review_body'])
@@ -807,16 +886,21 @@ def post(path, draft, approved):
     if state.get('pending'):
         by_hand = find_sent(state, snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews"))
         if by_hand:
-            print(f"NOT READY: the review was submitted by hand without the exact prepared summary or checkpoint: {by_hand['html_url']}\n"
+            print(f"NOT READY: the review was submitted by hand with different replies, summary or checkpoint: {by_hand['html_url']}\n"
                   'Run gather again: it lists the threads that still need an answer.')
             return 1
         save(path, state)
+    elif (sent := state.get('submitted')) and sent.get('id') and not state.get('done'):
+        changed = submitted_changes(state, sent['id'], sent['text'])
+        if changed:
+            print(f"Submitted replies differ in {', '.join(changed)}. Reconcile them with the author before continuing.")
+            return 1
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
         sent = None  # a new round, or check says why not
     # Once sent, a new comment or push can't make it wrong: only the parts after it are left
     if not sent:
-        if not prepare_review(path, state, replies, rest):
+        if not prepare_review(path, state, replies, rest, approved.partition(':')[0]):
             return 1
         sent = state.get('submitted')
         if not sent:
@@ -911,9 +995,21 @@ def ci_scripts(touched):
 def auto_push_blocks(state, head, now):
     """Reasons not to push without asking, matching SKILL.md step 4's auto-push gates."""
     reasons = []
-    branch, remote = state['pr']['headRefName'], remote_for(state['repo'])
-    default = git('symbolic-ref', '-q', '--short', f'refs/remotes/{remote}/HEAD', check=False).stdout.strip()
-    if (branch == state['pr']['baseRefName'] or f'{remote}/{branch}' == default
+    pr = state['pr']
+    branch = pr['headRefName']
+    repo = (pr.get('headRepository') or {}).get('nameWithOwner') if pr['isCrossRepository'] else state['repo']
+    remote = out('for-each-ref', '--format=%(upstream:remotename)', f'refs/heads/{branch}') if pr['isCrossRepository'] else remote_for(repo)
+    urls = git('remote', 'get-url', '--push', '--all', remote, check=False)
+    url = urls.stdout.rstrip('\n')
+    default = None
+    if repo and not urls.returncode and len(url.splitlines()) == 1 and (github_url(url, repo) or (
+            os.path.isabs(url) and url.removesuffix('.git').endswith('/' + repo) and os.path.isdir(url))):
+        default = default_branch(url)
+    if not default:
+        reasons.append('cannot verify the push destination and its default branch')
+    else:
+        print(f'Checked push remote: {remote} ({repo}, default {default})')
+    if (branch == pr['baseRefName'] or branch == default
             or branch in PROTECTED_BRANCHES or branch.startswith(('release/', 'prod/', 'hotfix/'))):
         reasons.append(f'protected or shared branch ({branch})')
     touched = git('diff', '--no-renames', '--name-only', '-z', f'{head}..HEAD').stdout.split('\0')[:-1]
@@ -940,7 +1036,7 @@ def main(argv):
         checked = out('rev-parse', 'HEAD')
         ready = check(state, replies, rest, planned=checked)
         if ready:
-            pr, now = ready
+            pr, now, target = ready
             if already_sent(state, replies, rest):
                 print('The review is already out: post only verifies the manual description edit and finishes the log')
             loose = git('status', '--porcelain').stdout.rstrip()
@@ -950,7 +1046,7 @@ def main(argv):
             blocks = auto_push_blocks(state, pr['headRefOid'], now) if left else []
             if out('rev-parse', 'HEAD') != checked or out('branch', '--show-current') != state['pr']['headRefName']:
                 sys.exit('branch or HEAD changed during check: run check again')
-            print(f'Checked SHA: {checked}\nDraft SHA256: {digest}')
+            print(f'Checked SHA: {checked}\nApproval token: {approval_token(state, target, digest)}')
             if blocks:
                 print('Do not auto-push (ask before pushing): ' + '; '.join(blocks))
             print(f"Ready: {len(replies)} replies, summary{', manual description edit' if 'description' in rest else ''}. Commits to push:\n"
@@ -958,7 +1054,7 @@ def main(argv):
                      or 'none'))
         return 0 if ready else 1
     if argv[:1] == ['post'] and len(argv) == 3:
-        sys.exit('post requires the Draft SHA256 from the approved check. Run check and ask before posting.')
+        sys.exit('post requires the approval token from the approved check. Run check and ask before posting.')
     if argv[:1] == ['post'] and len(argv) == 4:
         return post(*argv[1:])
     if argv[:1] == ['hold'] and len(argv) == 2:

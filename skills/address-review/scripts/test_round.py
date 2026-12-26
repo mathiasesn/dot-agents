@@ -89,6 +89,10 @@ with patch.object(rnd.snapshot, 'gh', side_effect=['{"permission":"read"}', '{"p
 assert rnd.said_by_others([], [rev(1, 'ann', 'APPROVED', '   '), {**rev(2, 'ann', 'PENDING', 'draft'), 'submitted_at': None}], [], 'me') == {}
 with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 0, '{"errors":[{"message":"boom"}]}', '')):
     assert 'boom' in exits(rnd.gql, 'mutation{}')
+for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestReviewThreadReply","comment"]}]}',
+                '{"data":{"addPullRequestReviewThreadReply":{"comment":null}},"errors":[{"type":"FORBIDDEN"}]}'):
+    with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, payload, '')):
+        assert 'outcome uncertain' in exits(rnd.gql, 'mutation{}')
 
 
 def say(i, who, body, review=1):
@@ -151,11 +155,12 @@ with tempfile.TemporaryDirectory() as tmp:
             if 'node(id:$id)' in query:
                 r = reviews[-1]
                 assert f"id={r['node_id']}" in a
-                node = {'id': r['node_id'], 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
+                assert 'fullDatabaseId' in query
+                node = {'id': r['node_id'], 'fullDatabaseId': str(r['id']), 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
                 return json.dumps({'data': {'node': None if 'unknown' in fail_on else node}})
             if 'reviewThreads' in query:
                 assert 'diffSide' in query
-                for field in ('Comment{id databaseId', 'authorAssociation', 'publishedAt', 'lastEditedAt', 'pullRequestReview{databaseId}', 'diffHunk'):
+                for field in ('Comment{id fullDatabaseId', 'authorAssociation', 'publishedAt', 'lastEditedAt', 'pullRequestReview{fullDatabaseId}', 'diffHunk'):
                     assert field in query and field in rnd.snapshot.REPLIES, field
             else:
                 assert 'fullDatabaseId lastEditedAt' in query
@@ -178,6 +183,9 @@ with tempfile.TemporaryDirectory() as tmp:
         q, v = sent['query'], sent['variables']
         assert 'submitPullRequestReview' not in q and 'deletePullRequestReview' not in q
         kind = next(k for k in ('ThreadReply', 'addPullRequestReview') if k in q)
+        if kind == 'ThreadReply' and v['t'] == 'T4' and 'denied' in fail_on:
+            fail_on.remove('denied')
+            return subprocess.CompletedProcess(cmd, 1, '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestReviewThreadReply"]}]}', 'denied')
         if kind in fail_on:
             fail_on.remove(kind)
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
@@ -234,7 +242,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if command == 'check':
             return go(command, path, draft)
         with open(draft, 'rb') as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
+            digest = rnd.approval_token(rnd.load(path), late[0] if late else pr['headRefOid'], hashlib.sha256(f.read()).hexdigest())
         code, output = go(command, path, draft, digest)
         if code != 6:
             return code, output
@@ -729,6 +737,15 @@ with tempfile.TemporaryDirectory() as tmp:
     text = go('gather', url, dest)[1]
     assert 'body point' not in text and 'UNFINISHED' not in text and 'NOTHING TO DO' in text
 
+    # A definite refusal of the second reply leaves the first intact and only retries the second.
+    world(one(), two())
+    go('gather', url, dest)
+    write(both)
+    fail_on.append('denied')
+    assert 'FORBIDDEN' in exits(approved, 'post', state, draft)
+    assert approved('post', state, draft)[0] == 0
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'ThreadReply', 'manual submit']
+
     # A timed-out reply might be ours. Text alone never proves ownership.
     world(one())
     go('gather', url, dest)
@@ -797,6 +814,21 @@ with tempfile.TemporaryDirectory() as tmp:
         code, text = approved(command, state, draft)
         assert code == 1 and 'comment in T1 was deleted' in text and not writes
 
+    # Only an explicitly skipped, unchanged bot status can stand in for a reply.
+    quota = say(1, 'gate', 'Rate limit reached, retry later')
+    quota['author']['type'] = 'Bot'
+    skip = '=== summary\nNo action\n=== log\n{"thread_id":"T1","category":"status","decision":"skipped","reason":"quota"}'
+    world(thread('T1', [quota]))
+    go('gather', url, dest)
+    write(skip)
+    assert go('check', state, draft)[0] == 0
+    quota['body'] = 'Review pending'
+    assert 'invalid status skip' in approved('post', state, draft)[1] and not writes
+    for item in (say(2, 'ann', 'Review pending'), {**quota, 'body': 'Review pending. Fix the crash'}):
+        world(thread('T1', [item]))
+        go('gather', url, dest)
+        assert 'no reply drafted for T1' in go('check', state, draft)[1]
+
     # A cleared review and a deleted issue comment disappear from the live set entirely.
     world(revs=[rev(1, 'ann', 'COMMENTED', 'please fix')])
     comments.append({'id': 1, 'user': {'login': 'ann'}, 'body': 'another point', 'created_at': reviews[0]['submitted_at']})
@@ -825,12 +857,43 @@ with tempfile.TemporaryDirectory() as tmp:
     original = '=== reply T1\nApproved\n=== summary\nDone'
     write(original)
     code, text = go('check', state, draft)
-    digest = text.split('Draft SHA256: ')[1].splitlines()[0]
-    assert code == 0 and digest == hashlib.sha256(original.encode()).hexdigest()
+    digest = text.split('Approval token: ')[1].splitlines()[0]
+    assert code == 0 and digest.startswith(fixed + ':')
+    saved = rnd.load(state)
+    for field, value in (('repo', 'other/r'), ('n', 8), ('me', 'other')):
+        other = os.path.join(tmp, 'other.json')
+        rnd.save(other, {**saved, field: value})
+        assert 'changed since approval' in exits(go, 'post', other, draft, digest) and not writes
     assert 'requires' in exits(go, 'post', state, draft)
     for changed in (original.replace('Approved', 'Changed'), original + '\n', original.replace('Done', 'Different')):
         write(changed)
         assert 'changed since approval' in exits(go, 'post', state, draft, digest) and not writes
+
+    write(original)
+    moved = commit('move.txt', 'next head')
+    pr['headRefOid'] = moved
+    code, output = go('post', state, draft, digest)
+    assert code == 1 and 'differs from the approved commit' in output and not writes
+
+    # Check against a planned push, then against the published SHA when the same work is held.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'first')])
+    go('gather', url, dest)
+    write('=== summary\nThanks')
+    planned = commit('ahead.txt', 'planned')
+    assert f'Approval token: {planned}:' in go('check', state, draft)[1]
+    go('hold', state)
+    token = go('check', state, draft)[1].split('Approval token: ')[1].splitlines()[0]
+    assert token.startswith(fixed + ':')
+    assert go('post', state, draft, token)[0] == 6
+    reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+    assert go('post', state, draft, token)[0] == 0
+    reviews.append(rev(2, 'ann', 'COMMENTED', 'next round'))
+    later = os.path.join(tmp, 'next-session')
+    assert 'next round' in go('gather', url, later)[1]
+    next_state = os.path.join(later, 'pr-7.json')
+    before = open(next_state, 'rb').read()
+    assert 'changed since approval' in exits(go, 'post', state, draft, token)
+    assert writes == ['addPullRequestReview'] and open(next_state, 'rb').read() == before
 
     # A local edit while polling cannot add a description or change the approved replies.
     world(one())
@@ -978,16 +1041,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'late comment' in text and 'new wording' in text and 'unchanged' not in text
     assert approved('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
 
+    # Gathering again cannot silently acknowledge feedback that arrived after preparation.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'original point')])
+    go('gather', url, dest)
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    prepared = rnd.load(state)['text']['review_body']
+    comments.append({'id': 88, 'user': {'login': 'bo'}, 'body': 'late blocker', 'created_at': '2026-12-10T00:00:00Z'})
+    assert 'late blocker' in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0 and reviews[-1]['body'] == prepared
+    assert 'late blocker' in go('gather', url, dest)[1]
+
     # A comment changes after its page was read but before a newer page advanced the checkpoint.
     world()
     pr['updatedAt'] = '2026-12-02T00:00:00Z'
     comments.extend({'id': i, 'user': {'login': 'bo'}, 'body': f'page {i}', 'created_at': f'2026-12-0{i}T00:00:00Z'} for i in (2, 4))
     go('gather', url, dest)
+    comments.append({**comments[0], 'id': 5, 'body': 'unseen at floor'})
     comments[0].update(body='missed edit', updated_at='2026-12-03T00:00:00Z')
     assert approved('post', state, draft)[0] == 0
     pr['updatedAt'] = '2026-12-05T00:00:00Z'
     text = go('gather', url, dest)[1]
-    assert 'missed edit' in text and 'page 4' not in text
+    assert 'unseen at floor' in text and 'missed edit' in text and 'page 4' not in text
     assert approved('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
     del pr['updatedAt']
 
@@ -1022,6 +1097,26 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write('raise SystemExit(4)\n')
     with patch.object(rnd, 'GUARD', jguard):
         assert rnd.lint('summary', 'Done') == ['summary: lint guard exited 4']
+
+    # A matching summary does not prove every approved inline reply was submitted unchanged.
+    for change in ('edited', 'deleted', 'extra', 'replaced'):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone')
+        fail_on.append('interrupt')
+        assert approved('post', state, draft)[0] == 6
+        nodes = threads[0]['comments']['nodes']
+        if change == 'edited':
+            nodes[-1]['body'] = 'Different'
+        elif change == 'deleted':
+            nodes.pop()
+        elif change == 'extra':
+            nodes.append({**nodes[-1], 'id': 'extra'})
+        else:
+            nodes[-1]['id'] = 'replaced'
+        code, text = approved('post', state, draft)
+        assert code == 1 and 'differ in T1' in text and not rnd.load(state)['done']
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'manual submit']
 
     # The author submitted, but the list omits the review. Never start over on an unknown outcome.
     world(revs=[rev(1, 'ann', 'COMMENTED', 'please explain')])
@@ -1134,6 +1229,19 @@ with tempfile.TemporaryDirectory() as tmp:
     g('reset', '-q', '--hard', fixed)
 
     world(thread('T1', [{**say(1, 'ann', 'fix it'), 'authorAssociation': 'MEMBER'}]))
+    # The remote advertises fix/a even when origin/HEAD is absent or points at main.
+    g('-C', '../o/r', 'symbolic-ref', 'HEAD', 'refs/heads/fix/a')
+    go('gather', url, dest)
+    commit('ordinary.txt', 'change')
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    for cached in ('--delete', 'main'):
+        g('remote', 'set-head', 'origin', cached)
+        assert 'protected or shared branch (fix/a)' in go('check', state, draft)[1]
+    g('-C', '../o/r', 'symbolic-ref', 'HEAD', 'refs/heads/main')
+    assert 'Do not auto-push' not in go('check', state, draft)[1]
+    g('remote', 'set-url', '--push', 'origin', '/missing/destination')
+    assert 'cannot verify the push destination' in go('check', state, draft)[1]
+    g('config', '--unset', 'remote.origin.pushurl')
     g('switch', '-qc', 'staging')
     pr['headRefName'] = 'staging'
     go('gather', url, dest)
@@ -1157,6 +1265,15 @@ with tempfile.TemporaryDirectory() as tmp:
             assert code == 5 and 'upstream' in text and g('rev-parse', 'HEAD') == first
         else:
             assert code == 0 and g('rev-parse', 'HEAD') == head, text
+    # A fork's push URL, not the base remote, determines the protected branch.
+    with patch.object(rnd, 'default_branch', return_value='fix/a') as lookup:
+        assert 'protected or shared branch (fix/a)' in rnd.auto_push_blocks(rnd.load(state), head, ([], [], []))
+        lookup.assert_called_once_with('https://github.com/me/fork.git')
+    g('remote', 'set-url', '--add', '--push', 'fork', 'https://github.com/me/fork.git')
+    g('remote', 'set-url', '--add', '--push', 'fork', 'https://github.com/me/second.git')
+    with patch.object(rnd, 'default_branch') as lookup:
+        assert 'cannot verify the push destination' in str(rnd.auto_push_blocks(rnd.load(state), head, ([], [], [])))
+        lookup.assert_not_called()
     g('switch', '-qc', 'main', first)
     pr.update(headRefName='main', isCrossRepository=True)
     code, text = go('gather', url, dest)
