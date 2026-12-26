@@ -441,13 +441,13 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(log) as f:
         rows = [json.loads(x) for x in f]
     assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'r'
-    rnd.save(state, {**rnd.load(state), 'logged': False, 'done': False})  # interrupted after the append
+    rnd.save(state, {**rnd.load(state), 'done': False})  # interrupted after the append
     original = open(draft).read()
     for retry in (original.replace('applied', 'skipped'), original.partition('=== log')[0]):
         write(retry)
         code, text = approved('post', state, draft)
         assert code == 1 and 'Log conflict' in text and not rnd.load(state)['done']
-        assert not rnd.load(state)['logged'] and json.loads(open(log).read()) == rows[0]
+        assert json.loads(open(log).read()) == rows[0]
     write(original)
     assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
     # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
@@ -1319,7 +1319,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for _ in range(2):
         code, text = go('check', state, draft)
         assert code == 1 and 'run accept' in text  # else post would stage a second review
-        go('gather', url, dest)
+        text = go('gather', url, dest)[1]
+        assert 'run accept' in text and 'not sent yet' not in text
     reviews.append(rev(30, 'me', 'COMMENTED', 'another'))
     assert 'cannot tell which' in exits(go, 'accept', state)
     reviews.pop()
@@ -1351,6 +1352,63 @@ with tempfile.TemporaryDirectory() as tmp:
         write('=== reply T4\nGone\n=== summary\nMore' + ('\n=== reply T1\nFixed again' if change == 'deleted' else ''))
         assert approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 2
         open(log, 'w').close()
+
+    # A second review was staged after the one submitted by hand, but the author wants only the first. Also once merged.
+    for merged in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone')
+        fail_on.append('pause')
+        approved('post', state, draft)
+        reviews[-1].update(state='COMMENTED', body='Mine')
+        first_url = reviews[-1]['html_url']
+        go('gather', url, dest)
+        write('=== summary\nMore')
+        assert 'keep only that one, run accept' in go('check', state, draft)[1]
+        fail_on.append('pause')
+        code, text = approved('post', state, draft)
+        assert code == 6 and 'run accept' not in text  # now it takes a discard first
+        assert 'then run discard and accept' in exits(go, 'accept', state)
+        reviews.pop()
+        pr['state'] = 'MERGED' if merged else 'OPEN'
+        assert 'run accept to keep' in go('discard', state)[1]
+        assert go('accept', state)[0] == 0 and rnd.load(state)['submitted']['url'] == first_url
+        write('=== summary\n(accepted)')
+        assert approved('post', state, draft)[0] == 0 and rnd.load(state)['done']
+
+    # The answer to creation was lost and nothing reached GitHub: the next review covers what gather listed since.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('lost id')
+    exits(approved, 'post', state, draft)
+    reviews.pop()
+    comments.append({'id': 9, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'what about four?', 'created_at': '2026-12-01T00:00:00Z'})
+    assert 'what about four?' in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0
+    comments.append({'id': 10, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'and five?', 'created_at': '2026-12-31T00:00:00Z'})
+    text = go('gather', url, dest)[1].partition('since your last round')[2].partition('## Waiting')[0]
+    assert 'and five?' in text and 'what about four?' not in text
+
+    # The log is written before the description wait. A decision corrected or added after that is not dropped.
+    world(one())
+    open(log, 'w').close()
+    go('gather', url, dest)
+    plan = '=== reply T1\nFixed\n=== summary\nDone\n'
+    write(plan + '=== description\nMine\n=== log\n{"title": "a"}')
+    assert approved('post', state, draft)[0] == 1 and len(open(log).readlines()) == 1
+    write(plan + '=== log\n{"title": "b"}')
+    assert 'Log conflict' in approved('post', state, draft)[1]
+    write(plan + '=== log\n{"title": "a"}\n{"title": "c"}')
+    assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a', 'c']
+    open(log, 'w').close()
+
+    # The saved checkpoint is gone, so the link to it dangles: gather starts over.
+    os.unlink(os.path.realpath(state))
+    assert os.path.islink(state) and go('gather', url, dest)[0] == 0 and rnd.load(state)['n'] == 7
+    os.unlink(state)
+    os.symlink(os.path.join(tmp, 'gone.json'), state)
+    assert go('gather', url, dest)[0] == 0 and rnd.load(state)['n'] == 7
 
     # Submitted by hand with the checkpoint line but another reply: it doesn't count as seen, also not once a second review is
     # staged, or staged and discarded.
@@ -1403,6 +1461,10 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd.snapshot, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, answer.replace('R99', 'R20'), '')):
         assert 'Cannot reconcile' in exits(rnd.review_node, 'R20', 'me')
     assert 'run gather first' in exits(rnd.load, 'no-such.json')
+    for good in ('https://github.com/me/r', 'https://user@github.com/me/r.git', 'git@github.com:me/r.git', 'ssh://git@github.com/me/r.git', 'ssh://git@ssh.github.com:443/me/r.git'):
+        assert rnd.github_url(good, 'me/r'), good
+    for wrong in ('https://github.com@evil.com/me/r', 'https://evil.com/@github.com/me/r', 'https://github.com.evil.com/me/r', 'git@work:me/r.git', 'https://user@github.com/you/r'):
+        assert not rnd.github_url(wrong, 'me/r'), wrong
     assert rnd.fork_repo({'headRepository': None, 'headRepositoryOwner': None}) is None  # a deleted fork
 
     # A bot that replaces its comment after the push is only a note. A person who withdraws one stops the post.
@@ -1454,6 +1516,13 @@ with tempfile.TemporaryDirectory() as tmp:
     polls.clear()
     assert '0 started, 1 not started' in approved('post', state, draft)[1]
     assert polls == ['mergeable,statusCheckRollup'] * 10
+    pr['statusCheckRollup'] = []
+    before = rnd.load(state)
+    for had, count in ([], 3), ([{'name': 'ci'}], 10):  # no CI, or checks that did not start yet
+        rnd.save(state, {**before, 'pr': {**before['pr'], 'statusCheckRollup': had}})
+        polls.clear()
+        assert approved('post', state, draft)[0] == 0 and len(polls) == count
+    rnd.save(state, before)
     pr['statusCheckRollup'] = [{'name': 'a', 'status': 'IN_PROGRESS'}, {'context': 'b', 'state': 'PENDING'}, {'context': 'c', 'state': 'SUCCESS'},
                                {'name': 'd', 'status': 'COMPLETED', 'conclusion': 'FAILURE'}]
     assert '4 started, 0 not started, 2 running, failing: d' in approved('post', state, draft)[1]
@@ -1542,8 +1611,13 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile)' in blocks(built)
-    for path in ('lefthook.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
+    for path in ('lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
+                 'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
+    for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml')):
+        os.makedirs(os.path.dirname(runner) or '.', exist_ok=True)
+        commit(runner, f'run_{i}\n')
+        assert rnd.ci_scripts([f'run_{i}', 'other']) == {f'run_{i}'}, runner
     assert rnd.ci_scripts(['app.py'], 'no-such-ref') == {'app.py'}  # a failed search rules nothing out
     g('reset', '-q', '--hard', fixed)
 
@@ -1682,6 +1756,11 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd, 'default_branch', return_value='main') as lookup:
         assert not rnd.auto_push_blocks(rnd.load(state), head, ([], [], []))
         lookup.assert_called_once_with('https://github.com/me/fork.git')
+    g('config', 'branch.fix/a.remote', 'https://me:s3cret@github.com/me/fork.git')
+    with patch.object(rnd, 'default_branch', return_value='main'):
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            assert not rnd.auto_push_blocks(rnd.load(state), head, ([], [], []))
+    assert 'https://github.com/me/fork.git' in printed.getvalue() and 's3cret' not in printed.getvalue()
     g('config', 'branch.fix/a.remote', 'https://github.com/other/fork.git')
     assert go('gather', url, dest)[0] == 5
     g('config', 'branch.fix/a.remote', 'fork')

@@ -73,7 +73,8 @@ SENSITIVE = re.compile(
     r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
     r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
     r'(?i:(?:gnu)?makefile|\.?justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
-    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|lefthook\.ya?ml$|tox\.ini$|noxfile\.py$|Taskfile\.ya?ml$)'
+    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook(?:-local)?\.ya?ml$|tox\.ini$|noxfile\.py$|[Tt]askfile(?:\.dist)?\.ya?ml$|'
+    r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
@@ -237,7 +238,7 @@ def remote_url(remote, *opts):
 
 
 def github_url(url, repo):
-    return re.fullmatch(rf'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo)}(?:\.git)?/?', url, re.IGNORECASE)
+    return re.fullmatch(rf'(?:https://(?:[^/@\s]+@)?github\.com/|git@github\.com:|ssh://git@(?:ssh\.)?github\.com(?::\d+)?/){re.escape(repo)}(?:\.git)?/?', url, re.IGNORECASE)
 
 
 def fork_repo(pr):
@@ -268,7 +269,8 @@ def sync_branch(pr, remote, n):
         fork = fork_repo(pr)
         name, ref = upstream(branch)
         if not fork or ref != f'refs/heads/{branch}' or not github_url(remote_url(name), fork):
-            print(f'STOP: cannot verify that {branch} tracks this fork PR. Check its upstream repository and branch first.')
+            print(f'STOP: cannot verify that {branch} tracks this fork PR. Check its upstream repository and branch first. '
+                  'Its URL must name github.com itself, over https or ssh: an SSH host alias is not recognised.')
             return None
     new = [x[3:] for x in out('status', '--porcelain', '--untracked-files=normal').splitlines() if x.startswith('??')]
     if new:
@@ -462,7 +464,7 @@ def gather(arg, dest):
     path = os.path.join(dest, f'pr-{n}.json')
     me = gh_json('api', 'user')['login']
     checkpoint = checkpoint_path(repo, n, me)
-    existing = os.path.lexists(path)
+    existing = os.path.exists(path)  # not a link whose checkpoint is gone
     fresh = not existing
     old = load(path) if existing else {}
 
@@ -537,9 +539,12 @@ def gather(arg, dest):
         print(f'{len(ahead) - len(held)} local commits from this round are not on the PR yet: its range is START..HEAD. If you did not make one of these, ask before you push it:\n'
               + '\n'.join('  ' + line for _, back, _, line in ahead if not back))
     unfinished = ('its review is not sent yet' if old.get('pending') or old.get('creating')
-                  else 'its review is out, but post did not get to the description and the log' if old.get('submitted')
+                  else 'its review is out, but post did not finish the round' if old.get('submitted')
                   else 'you submitted a different review by hand. If you want to keep what you published, run accept first' if old.get('by_hand') else '')
-    if unfinished:
+    lost = lost_review(old, reviews)
+    if lost:
+        print(f'UNFINISHED: {lost_problem(lost)}')
+    elif unfinished:
         print(f'UNFINISHED: the last post stopped half way: {unfinished}. Draft what is left and run check and post again')
         if old.get('submitted') and not (old.get('pending') or old.get('creating')):
             print('Its replies are out, so leave them out of the draft, and '
@@ -584,14 +589,14 @@ def gather(arg, dest):
     save(checkpoint, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(said_by_others(threads, reviews, comments, None)), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
                 'round_id': round_id or os.urandom(16).hex(),
-                'marker': old.get('marker', marker) if old.get('creating') else marker, 'held': [sha for sha, _ in held],
+                'marker': marker, 'held': [sha for sha, _ in held],
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
-                **{k: old.get(k) for k in ('pending', 'creating', 'text', 'logged', 'by_hand')}})
+                **{k: old.get(k) for k in ('pending', 'creating', 'text', 'by_hand')}})
     # All sessions must see the same atomic replacements, not independent copies of pending IDs.
     if os.path.realpath(path) != checkpoint:
-        if existing:  # replace a validated legacy checkpoint or a completed round only after the link is ready
+        if os.path.lexists(path):  # replace a validated legacy checkpoint or a completed round only after the link is ready
             link = path + '.new'
             os.symlink(checkpoint, link)
             os.replace(link, path)
@@ -775,6 +780,10 @@ def lost_review(state, reviews):
     return [r for r in reviews if r['state'] != 'PENDING' and login(r['user']) == state['me'] and r['node_id'] not in known]
 
 
+def lost_problem(lost):
+    return f"you submitted {', '.join(r['html_url'] for r in lost)} after post lost GitHub's answer. If that is this round's review, run accept; if not, run discard"
+
+
 def unsent_problems(state, reviews):
     """Only resume an identified pending review containing our confirmed writes."""
     for r in reviews:
@@ -847,8 +856,8 @@ def check(state, replies, rest, posting=False, planned=None):
         bad.insert(0, by_hand_problem(by_hand))
     lost = lost_review(state, now[1])
     if lost:
-        bad.append(f"you submitted {', '.join(r['html_url'] for r in lost)} after post lost GitHub's answer. If that is this round's review, run accept; if not, run discard")
-    if state.get('by_hand') and not (state.get('pending') or state.get('submitted')):
+        bad.append(lost_problem(lost))
+    if state.get('by_hand') and not (posting or state.get('pending') or state.get('submitted')):
         notes.append('a review from this round is already out, submitted by hand: this prepares another one. To keep only that one, run accept')
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
@@ -916,7 +925,7 @@ def prepare_review(path, state, replies, rest, approved_head):
         body = f"{rest['summary']}\n\n<!-- round-seen: {state['marker']} -->"
         text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body, 'known': [r['node_id'] for r in now[1]]}
         before = dict(state)
-        state.update(creating=True, submitted=None, text=text, logged=False, done=False)
+        state.update(creating=True, submitted=None, text=text, done=False)
         save(path, state)
         try:
             data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
@@ -992,7 +1001,7 @@ def post(path, draft, approved):
     for line in newer(state):
         print(f'note: {line}')
     # Before the description, which can wait for the author until a new round has replaced this draft
-    if not state.get('logged') and (rows or os.path.isfile(LOG)):
+    if rows or os.path.isfile(LOG):
         # The append can succeed before the checkpoint. Include one extra slot to detect a shortened retry.
         slots = {hashlib.sha256(f"{sent['url']}:{i}".encode()).hexdigest(): i for i in range(len(rows) + 1)}
         with open(LOG, 'a+') as f:
@@ -1021,8 +1030,6 @@ def post(path, draft, approved):
             for key, i in slots.items():
                 if i < len(rows) and key not in recorded:
                     f.write(json.dumps({**rows[i], 'decision_id': key}) + '\n')
-        state['logged'] = bool(rows)
-        save(path, state)
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
@@ -1047,15 +1054,16 @@ def post(path, draft, approved):
             return 1
         # A read followed by an unconditional PATCH can silently erase an intervening edit.
         print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
-              'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the log.')
+              'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the round.')
         return 1
     state['done'] = True
     save(path, state)
-    for _ in range(10):  # GitHub works out mergeability and starts checks after the push
+    for attempt in range(10):  # GitHub works out mergeability and starts checks after the push
         pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'mergeable,statusCheckRollup')
         checks = pr.get('statusCheckRollup') or []
         expected = sum(c.get('state') == 'EXPECTED' for c in checks)
-        if pr['mergeable'] != 'UNKNOWN' and len(checks) > expected:
+        no_ci = attempt > 1 and not checks and not state['pr']['statusCheckRollup']  # none before the round either
+        if pr['mergeable'] != 'UNKNOWN' and (len(checks) > expected or no_ci):
             break
         time.sleep(3)
     running = sum((c.get('status') or 'COMPLETED') != 'COMPLETED' or c.get('state') == 'PENDING' for c in checks)
@@ -1078,13 +1086,16 @@ def accept(path):
         sys.exit('no review of this round was submitted by hand')
     r = next((r for r in reviews if r['node_id'] == rid), None) or review_node(rid, state['me'])
     if not r or r['state'] == 'PENDING':
-        sys.exit(f'review {rid} is not submitted: there is nothing to accept')
+        sys.exit(f'review {rid} is not submitted: there is nothing to accept'
+                 + ('. To keep only the one submitted by hand, the author discards this one on GitHub, then run discard and accept' if by_hand else ''))
     replies = {t['id']: same(c['body']) for t in snapshot.fetch_threads(state['repo'], state['n'])[1] for c in t['comments']['nodes']
                if (c.get('pullRequestReview') or {}).get('databaseId') == r['id']}
     marker = SEEN.search((state.get('text') or {}).get('review_body') or '')
-    state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED}, 'accepted': True,
+    # discard leaves no round_id. A new one still blocks every old approval.
+    state.update(round_id=state.get('round_id') or os.urandom(16).hex(),
+                 submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED}, 'accepted': True,
                             'stale': bool(old.get('stale')) or rid in by_hand},
-                 pending=None, creating=False, text=None, by_hand=[x for x in by_hand if x != rid] or None, logged=False, done=False)
+                 pending=None, creating=False, text=None, by_hand=[x for x in by_hand if x != rid] or None, done=False)
     save(path, state)
     print(f"Accepted {r['html_url']} with {len(replies)} replies.")
     for line in newer(state):
@@ -1109,7 +1120,8 @@ def discard(path):
         sys.exit(f"the review is still on GitHub ({left['state']}): {left['html_url']}. The author discards it there first; if it is submitted, run post or accept")
     state.update(pending=None, creating=False, text=None, round_id=None)  # no round_id: an old approval must not stage it again
     save(path, state)
-    print('Forgot the unfinished review. Run gather, then check, and ask again before post.')
+    print('Forgot the unfinished review. Run gather, then check, and ask again before post.'
+          + (' Or run accept to keep only the one submitted by hand.' if state.get('by_hand') else ''))
     return 0
 
 
@@ -1121,7 +1133,8 @@ def ci_scripts(touched, base='HEAD'):
         return set()
     patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]
     refs = git('grep', '-IhF', *patterns, 'HEAD', base, '--', ':/.github/workflows', ':/.github/actions', ':/.circleci', ':/.buildkite',
-               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':(top,icase)*makefile', ':(top,icase)*justfile', ':/package.json', ':/*.sh', check=False)
+               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':(top,icase)*makefile', ':(top,icase)*justfile', ':(top,icase)*taskfile*.y*ml',
+               ':/*lefthook*.y*ml', ':/*tox.ini', ':/*noxfile.py', ':/.pre-commit-config.y*ml', ':/package.json', ':/*.sh', check=False)
     if refs.returncode not in (0, 1):
         return set(candidates)  # can't rule out a CI invocation
     return {p for p in candidates if os.path.basename(p) in refs.stdout or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
@@ -1142,7 +1155,8 @@ def auto_push_blocks(state, head, now):
     if not default:
         reasons.append('cannot verify the push destination and its default branch')
     else:
-        print(f'Checked push remote: {remote} ({repo}, default {default})')
+        shown = re.sub(r'^https://[^/@]+@', 'https://', remote)  # a URL can hold a token
+        print(f'Checked push remote: {shown} ({repo}, default {default})')
     if (branch == pr['baseRefName'] or branch == default
             or branch in PROTECTED_BRANCHES or branch.startswith(('release/', 'prod/', 'hotfix/'))):
         reasons.append(f'protected or shared branch ({branch})')
@@ -1175,7 +1189,7 @@ def main(argv):
         if ready:
             pr, now, target = ready
             if already_sent(state, replies, rest):
-                print('The review is already out: post only verifies the manual description edit and finishes the log')
+                print('The review is already out: post only checks the log and the manual description edit, and finishes the round')
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')
