@@ -37,7 +37,8 @@ elif a[:2] in (["pr", "view"], ["pr", "list"]):
 elif a[:2] == ["repo", "view"]: out = {"owner": {"login": "acme"}, "name": "shop", "nameWithOwner": "acme/shop", "defaultBranchRef": {"name": "main"}}
 elif a[:2] == ["label", "list"]: print("enhancement\nbug"); sys.exit()
 elif a[:1] == ["api"] and "graphql" in a:
-    if "mutation" in s: out = {"data": {"addPullRequestReview": {"pullRequestReview": {"id": "PRR_2"}}, "submitPullRequestReview": {"pullRequestReview": {"url": pr["url"] + "#pullrequestreview-2"}}}}
+    if "mutation" in s: out = {"data": {"addPullRequestReview": {"pullRequestReview": {"id": "PRR_2"}},
+        "addPullRequestReviewThreadReply": {"comment": {"id": "PRRC_2"}}, "submitPullRequestReview": {"pullRequestReview": {"url": pr["url"] + "#pullrequestreview-2"}}}}
     else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
         "timelineItems": {"nodes": []}, "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
 elif a[:1] == ["api"]:

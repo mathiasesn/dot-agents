@@ -13,7 +13,7 @@ PR discussion in the review context file. Exit 3: not your PR. Exit 4: closed or
 check: lints the draft and fails if anyone wrote on the PR since gather. post: one review holding every reply, then the
 description, then the review log. It never pushes, resolves threads or requests reviewers. If it fails, run it again: an
 unsent review is thrown away and rebuilt from the draft, and a sent one is never sent again. The summary gets one hidden
-line, the time of the newest comment gather saw, so that the next gather lists everything after it.
+line with the latest timestamp and the comment keys seen at that time, so a later comment in the same second isn't lost.
 hold: marks every unpushed commit as held back, so that gather and check say to ask first, and post can send the replies
 without them, as long as the draft names no such commit.
 
@@ -39,7 +39,6 @@ import snapshot
 from snapshot import (
     failing,
     git,
-    last_review,
     out,
     parse_pr,
     quote,
@@ -57,7 +56,8 @@ pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage 
 # and go test print: "=== FAILURES ===", "=== warnings summary ===", "=== RUN   TestFoo". Nor indented code: "    == replies)".
 WORD = r'(?:repl(?:y|ies)|summary|description|logs?)'
 TYPO = re.compile(rf'^[ \t]*(?:(?:^==|===+)[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
-SEEN = re.compile(r'(?:\r?\n){2}<!-- round-seen: (|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) -->\s*\Z')
+SEEN = re.compile(r'(?:\r?\n){2}<!-- round-seen: (|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))'
+                  r'(?: keys:((?: (?:comment|review|thread)-\d+-[0-9a-f]{12})*))? -->\s*\Z')
 SENSITIVE = re.compile(
     r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
     r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
@@ -195,7 +195,7 @@ def sync_branch(pr, remote, n):
     if not snapshot.have(head, remote):
         sys.exit(f'the head {head} was not in the fetch: the PR was just pushed, run this again')
     if snapshot.is_ancestor('HEAD', head):
-        git('merge', '-q', '--ff-only', head)
+        git('merge', '-q', '--ff-only', '--no-overwrite-ignore', head)
     elif not snapshot.is_ancestor(head, 'HEAD'):
         print(f'STOP: the local branch and the PR head {head[:9]} have diverged. Ask before rebasing, merging or force-pushing.')
         return None
@@ -262,11 +262,11 @@ def unread(t, since, me):
 
 
 def last_seen(reviews, me):
-    """The time up to which my last round saw everything. Not when it was posted: people write while a draft waits. A
-    round from before this mark existed counts from when it was posted."""
-    marks = [m[1] for r in reviews if login(r['user']) == me and r['state'] != 'PENDING' and (m := SEEN.search(r.get('body') or ''))]
-    last = last_review(reviews, me)
-    return max(marks) if marks else last['submitted_at'] if last else ''
+    """Only a round marker proves what I saw. Ordinary reviews don't acknowledge earlier comments."""
+    marks = [m for r in reviews if login(r['user']) == me and r['state'] != 'PENDING' and (m := SEEN.search(r.get('body') or ''))]
+    since = max((m[1] for m in marks), default='')
+    keys = [m[2] for m in marks if m[1] == since and m[2] is not None]
+    return since, set(' '.join(keys).split()) if keys else None  # legacy timestamp-only marker
 
 
 def gather(arg, dest):
@@ -307,14 +307,25 @@ def gather(arg, dest):
     merge_base = out('merge-base', base, 'HEAD')
     touched = set(out('-c', 'core.quotePath=false', 'diff', '--name-only', merge_base, 'HEAD').splitlines())
     merge = snapshot.merge_tree(base, 'HEAD', '--name-only')
-    since = last_seen([r for r in reviews if r['node_id'] not in (old.get('by_hand') or [])], me)
-    focus = re.search(r'#(?:pullrequestreview-|issuecomment-)(\d+)', arg or '')
+    since, boundary = last_seen([r for r in reviews if r['node_id'] not in (old.get('by_hand') or [])], me)
+    unseen = {k for k, v in others.items() if v[0] == since and boundary is not None and k not in boundary}
+    revisit = {others[k][3] for k in unseen}
+    newest = max([since] + [v[0] for v in others.values()])
+    focus = re.search(r'#(pullrequestreview|issuecomment)-(\d+)', arg or '')
+    selected = ''
+    if focus and focus[1] == 'pullrequestreview':
+        selected = f'review-{focus[2]}-'
+        revisit.update(t['id'] for t in threads for c in t['comments']['nodes']
+                       if (c.get('pullRequestReview') or {}).get('databaseId') == int(focus[2]))
+    elif focus:
+        selected = f'comment-{focus[2]}-'
     todo = [t for t in threads if not t['isResolved'] and login(t['comments']['nodes'][-1]['author']) != me]
-    again = [t for t in threads if t not in todo and unread(t, since, me)]  # edited after my answer, or new in a resolved thread
+    again = [t for t in threads if t not in todo and (t['id'] in revisit or unread(t, since, me))]
     waiting = [t for t in threads if not t['isResolved'] and t not in todo + again]
     done = [t for t in threads if t['isResolved'] and t not in again]
     bots = {login(x['user']) for x in reviews + comments if is_bot(x['user'])}
-    loose = sorted((v for k, v in others.items() if v[3] is None and (v[0] > since or focus and k.split('-')[1] == focus[1])), key=lambda v: v[0])
+    loose = sorted((v for k, v in others.items() if v[3] is None and (v[0] > since or k in unseen or selected and k.startswith(selected))),
+                   key=lambda v: v[0])
     older = sum(v[3] is None for v in others.values()) - len(loose)
     ahead = unpushed(old, start)
     held = [(when, line) for when, back, _, line in ahead if back]  # already there when the round began, or a declined push
@@ -350,7 +361,7 @@ def gather(arg, dest):
     for t in todo:
         print(thread_text(t) + ('' if t['path'] in touched else '\n  (file not in this PR\'s diff)') + '\n' + excerpt(t, start))
     if again:
-        print(f'\n## Read again ({len(again)}): edited after your last reply, or a new comment in a resolved thread. Reply only if it needs one')
+        print(f'\n## Read again ({len(again)}): linked review or new feedback in a settled thread. Reply only if it needs one')
         for t in again:
             print(thread_text(t) + '\n' + excerpt(t, start))
     print(f"\n## Review bodies and comments since your last round ({len(loose)}; {older} older in the JSON)")
@@ -370,7 +381,7 @@ def gather(arg, dest):
     context = refresh_context(pr['headRefName'], pr, discussion)
     save(path, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(others), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
-                'newest': max([since] + [v[0] for v in others.values()]), 'held': [when for when, _ in held],
+                'newest': newest, 'boundary': sorted(k for k, v in others.items() if v[0] == newest), 'held': [when for when, _ in held],
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'logged', 'declined', 'by_hand')}})
@@ -413,7 +424,10 @@ def lint(name, text, *flags):
         f.write(text)
         f.flush()
         r = subprocess.run([sys.executable, '-I', GUARD, '--lint', f.name, *flags], capture_output=True, text=True, check=False)
-    return [f'{name}: {line}' for line in (r.stdout or r.stderr).strip().splitlines()] if r.returncode else []
+    if not r.returncode:
+        return []
+    error = r.stdout.strip() or r.stderr.strip() or f'lint guard exited {r.returncode}'
+    return [f'{name}: {line}' for line in error.splitlines()]
 
 
 def log_rows(state, text):
@@ -430,9 +444,14 @@ def problems(state, replies, rest, now, posting):
     bad = []
     sent_already = already_sent(state, replies, rest)
     if not sent_already:
-        live = {t['id'] for t in threads}
-        bad += [f'no such thread: {t}' for t in replies if t not in {x['id'] for x in state['threads']}]
-        bad += [f'{t} is gone from GitHub: run gather again' for t in {*replies, *state['todo']} & {x['id'] for x in state['threads']} - live]
+        saved = {t['id']: t for t in state['threads']}
+        live = {t['id']: t for t in threads}
+        bad += [f'no such thread: {t}' for t in replies if t not in saved]
+        bad += [f'{t} is gone from GitHub: run gather again' for t in ({*replies, *state['todo']} & saved.keys()) - live.keys()]
+        for tid in replies.keys() & saved.keys() & live.keys():
+            remaining = {c['databaseId'] for c in live[tid]['comments']['nodes']}
+            if any(c['databaseId'] not in remaining and login(c['author']) != state['me'] for c in saved[tid]['comments']['nodes']):
+                bad.append(f'a comment in {tid} was deleted: run gather again')
         bad += [f'no reply drafted for {t}' for t in state['todo'] if t not in replies and t in live]
         bad += [f"{t['id']} already ends with this reply: leave it out" for t in threads if t['id'] in replies
                 and login(t['comments']['nodes'][-1]['author']) == state['me'] and same(t['comments']['nodes'][-1]['body']) == same(replies[t['id']])]
@@ -470,8 +489,10 @@ def unsent_problems(state, reviews):
         if r['state'] != 'PENDING':
             continue
         ours = r['node_id'] == state.get('pending')
-        sent = {same(b) for b in state['text']['replies'].values()} if ours else set()
-        written = [b for b in [r.get('body') or '', *r['unsent']] if b.strip() and same(b) not in sent]
+        sent = state['text'] if ours else {}
+        written = [r['body']] if r.get('body') else []
+        written += [body for tid, cid, body in r['unsent']
+                    if not cid or sent.get('ids', {}).get(tid) != cid or same(sent['replies'][tid]) != same(body)]
         if not ours and (written or not state.get('creating')):  # with creating, its id never reached us
             return ['you have an unsubmitted review on this PR that this script did not start. Submit or discard it first.']
         if written:
@@ -501,8 +522,12 @@ def read(path, draft):
     return state, replies, rest, log_rows(state, rest.get('log', ''))
 
 
-def check(path, draft, posting=False):
-    state, replies, rest, _ = read(path, draft)
+def require_account(state):
+    if gh_json('api', 'user')['login'] != state['me']:
+        sys.exit(f"GitHub account changed since gather: switch back to @{state['me']} before continuing")
+
+
+def check(state, replies, rest, posting=False):
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     now = (*talk(state['repo'], state['n']), pr['body'])
     by_hand = find_sent(state, now[1]) if state.get('pending') else None
@@ -531,21 +556,24 @@ def check(path, draft, posting=False):
     if bad:
         print('NOT READY:\n- ' + '\n- '.join(bad))
         return None
-    return state, replies, rest, pr, now
+    require_account(state)
+    return pr, now
 
 
-def send_review(path, draft, replies, rest):
+def send_review(path, state, replies, rest):
     """Post every reply and the summary as one review. Returns it, or None when something is in the way."""
-    state = load(path)
     for _ in range(6):  # GitHub shows a push a few seconds late
         head = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid')['headRefOid']
         if not snapshot.is_ancestor(head, 'HEAD') or not not_pushed(state, replies, rest, head):  # check names the first
             break
         time.sleep(3)
-    ready = check(path, draft, posting=True)
+    ready = check(state, replies, rest, posting=True)
     if not ready:
         return None
-    state, replies, rest, pr, (_, reviews, _, _) = ready
+    pr, (_, reviews, _, _) = ready
+    if already_sent(state, replies, rest):
+        save(path, state)
+        return state['submitted']
     head = pr['headRefOid']
     wait = not_pushed(state, replies, rest, head)
     if wait:
@@ -560,7 +588,7 @@ def send_review(path, draft, replies, rest):
         # check let it through, so it is ours and holds nothing else
         gql('mutation($r:ID!){deletePullRequestReview(input:{pullRequestReviewId:$r}){pullRequestReview{id}}}', r=r['node_id'])
     pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
-    text = {'replies': replies, 'summary': rest['summary']}
+    text = {'replies': replies, 'summary': rest['summary'], 'ids': {}}
     state.update(pending=None, creating=True, submitted=None, by_hand=None)
     save(path, state)
     data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
@@ -568,10 +596,15 @@ def send_review(path, draft, replies, rest):
     state.update(pending=data['addPullRequestReview']['pullRequestReview']['id'], creating=False, text=text, logged=False)
     save(path, state)
     for tid, reply in replies.items():
-        gql('mutation($r:ID!,$t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewId:$r,'
-            'pullRequestReviewThreadId:$t,body:$b}){comment{id}}}', r=state['pending'], t=tid, b=reply)
+        data = gql('mutation($r:ID!,$t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewId:$r,'
+                   'pullRequestReviewThreadId:$t,body:$b}){comment{id}}}', r=state['pending'], t=tid, b=reply)
+        text['ids'][tid] = data['addPullRequestReviewThreadReply']['comment']['id']
+        save(path, state)
+    marker = state['newest']
+    if 'boundary' in state:
+        marker += ' keys:' + ''.join(' ' + key for key in state['boundary'])
     data = gql('mutation($r:ID!,$b:String!){submitPullRequestReview(input:{pullRequestReviewId:$r,event:COMMENT,body:$b}){'
-               'pullRequestReview{url}}}', r=state['pending'], b=f"{rest['summary']}\n\n<!-- round-seen: {state['newest']} -->")
+               'pullRequestReview{url}}}', r=state['pending'], b=f"{rest['summary']}\n\n<!-- round-seen: {marker} -->")
     state.update(submitted={'url': data['submitPullRequestReview']['pullRequestReview']['url'], 'text': text}, pending=None)
     save(path, state)
     return state['submitted']
@@ -591,10 +624,9 @@ def post(path, draft):
         sent = None  # a new round, or check says why not
     # Once sent, a new comment or push can't make it wrong: only the parts after it are left
     if not sent:
-        sent = send_review(path, draft, replies, rest)
+        sent = send_review(path, state, replies, rest)
         if not sent:
             return 1
-        state = load(path)
     print(f"Posted {len(replies)} replies in one review: {sent['url']}")
     for line in newer(state):
         print(f'note: {line}')
@@ -620,6 +652,7 @@ def post(path, draft):
         if bad:
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1
+        require_account(state)  # description-only retries skip send_review and its check
         r = subprocess.run(['gh', 'api', '-X', 'PATCH', f"repos/{state['repo']}/pulls/{state['n']}", '--input', '-'],
                            input=json.dumps({'body': rest['description']}), capture_output=True, text=True, check=False)
         if r.returncode or same(json.loads(r.stdout)['body']) != same(rest['description']):
@@ -644,6 +677,19 @@ def post(path, draft):
     return 0
 
 
+def ci_scripts(touched):
+    """Flag likely entry points even when CI calls them indirectly or builds a path at runtime."""
+    candidates = [p for p in touched if not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
+    if not candidates:
+        return set()
+    patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]
+    refs = git('grep', '-IhF', *patterns, 'HEAD', '--', ':/.github/workflows', ':/.github/actions', ':/.circleci', ':/.buildkite',
+               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':/Makefile', ':/package.json', ':/*.sh', check=False)
+    if refs.returncode not in (0, 1):
+        return set(candidates)  # can't rule out a CI invocation
+    return {p for p in candidates if os.path.basename(p) in refs.stdout or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+
+
 def auto_push_blocks(state, head, now):
     """Reasons not to push without asking, matching SKILL.md step 4's auto-push gates."""
     reasons = []
@@ -652,8 +698,9 @@ def auto_push_blocks(state, head, now):
     if (branch == state['pr']['baseRefName'] or f'{remote}/{branch}' == default
             or branch in PROTECTED_BRANCHES or branch.startswith(('release/', 'prod/', 'hotfix/'))):
         reasons.append(f'protected or shared branch ({branch})')
-    touched = out('-c', 'core.quotePath=false', 'diff', '--name-only', f'{head}..HEAD').splitlines()
-    risky = [p for p in touched if SENSITIVE.search(p)]
+    touched = git('diff', '--no-renames', '--name-only', '-z', f'{head}..HEAD').stdout.split('\0')[:-1]
+    scripts = ci_scripts(touched)
+    risky = [p for p in touched if SENSITIVE.search(p) or p in scripts]
     if risky:
         reasons.append(f"touches CI/hooks/deps ({', '.join(risky[:5])}{' ...' if len(risky) > 5 else ''})")
     strangers = outsiders(*now[:3], state['me'])
@@ -669,9 +716,10 @@ def main(argv):
     if argv[:1] == ['gather'] and len(argv) in (2, 3):
         return gather(argv[1] if len(argv) == 3 else '', argv[-1])
     if argv[:1] == ['check'] and len(argv) == 3:
-        ready = check(*argv[1:])
+        state, replies, rest, _ = read(*argv[1:])
+        ready = check(state, replies, rest)
         if ready:
-            state, replies, rest, pr, now = ready
+            pr, now = ready
             if already_sent(state, replies, rest):
                 print('The review is already out: post only finishes the description and the log')
             loose = git('status', '--porcelain').stdout.rstrip()

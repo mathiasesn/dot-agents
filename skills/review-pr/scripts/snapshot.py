@@ -23,10 +23,10 @@ id isResolved isOutdated path line originalLine diffSide comments(first:100){tot
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 FIELDS = ('number,title,body,url,state,isDraft,author,labels,reviewDecision,baseRefName,headRefName,headRefOid,'
           'statusCheckRollup')
 BAD_CHECKS = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
@@ -186,7 +186,7 @@ def fetch_threads(repo, n):
 
 def drop_unsent(threads, reviews):
     """The threads without the comments of my own unsent review: GitHub shows them to me, and nobody else can see them.
-    Keeps their texts on that review as unsent."""
+    Keeps (thread ID, comment node ID, body) on that review so retries can recognize their own writes."""
     unsent = {r['id']: r for r in reviews if r['state'] == 'PENDING'}
     for r in unsent.values():
         r['unsent'] = []
@@ -195,7 +195,7 @@ def drop_unsent(threads, reviews):
         for c in t['comments']['nodes']:
             mine = unsent.get((c.get('pullRequestReview') or {}).get('databaseId'))
             if mine:
-                mine['unsent'].append(c['body'])
+                mine['unsent'].append((t['id'], c.get('id'), c['body']))
             else:
                 sent.append(c)
         t['comments']['nodes'] = sent

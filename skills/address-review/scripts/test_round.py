@@ -119,10 +119,15 @@ with tempfile.TemporaryDirectory() as tmp:
                  'updated_at': '2026-12-01T00:00:00Z'}]
     writes, fail_on, created_on, late = [], [], [], []  # late: a PR head that GitHub shows only after a wait
 
+    account = 'me'
+
     def fake_gh(*a):
         if a[:2] == ('api', 'user'):
-            return json.dumps({'login': 'me'})
+            return json.dumps({'login': account})
         if a[:2] == ('pr', 'view'):
+            if a[-1] == 'headRefOid' and 'edit draft' in fail_on:
+                fail_on.remove('edit draft')
+                write('=== reply T1\nChanged\n=== summary\nChanged\n=== description\nChanged')
             return json.dumps(pr)
         if a[:2] == ('repo', 'view'):
             return json.dumps({'nameWithOwner': 'o/r'})
@@ -130,6 +135,9 @@ with tempfile.TemporaryDirectory() as tmp:
             edits = [{'fullDatabaseId': str(r['id']), 'lastEditedAt': r.get('lastEditedAt')} for r in reviews]
             return json.dumps({'data': {'repository': {'pullRequest': {'baseRefOid': '', 'reviewThreads': {'nodes': threads},
                                                                        'timelineItems': {'nodes': []}, 'reviews': {'nodes': edits}}}}})
+        if '/reviews' in a[-1] and 'pending once' in fail_on:
+            fail_on.remove('pending once')
+            return json.dumps([{**reviews[-1], 'state': 'PENDING', 'body': ''}])
         return json.dumps([{k: v for k, v in r.items() if k != 'lastEditedAt'} for r in reviews] if '/reviews' in a[-1] else comments)  # as REST does
 
     def fake_run(cmd, **kw):
@@ -169,8 +177,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 t['comments']['nodes'] = [c for c in t['comments']['nodes'] if c['pullRequestReview']['databaseId'] != gone['id']]
             return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
         if kind == 'ThreadReply':
-            next(t for t in threads if t['id'] == v['t'])['comments']['nodes'].append(say(50, 'me', v['b'], reviews[-1]['id']))
-            return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
+            cid = f"C{len(writes)}"
+            comment = {**say(50, 'me', v['b'], reviews[-1]['id']), 'id': cid}
+            next(t for t in threads if t['id'] == v['t'])['comments']['nodes'].append(comment)
+            response = {'addPullRequestReviewThreadReply': {'comment': {'id': cid}}}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': response}), '')
         reviews[-1].update(state='COMMENTED', body=v['b'])
         if 'lost answer' in fail_on:
             fail_on.remove('lost answer')
@@ -202,6 +213,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 5 and '\n M f.txt' in text and g('rev-parse', 'HEAD') == first
     g('checkout', '-q', 'f.txt')
 
+    # Incoming g.txt is tracked on the remote but ignored locally.
+    with open('.git/info/exclude', 'a') as f:
+        f.write('\ng.txt\n')
+    with open('g.txt', 'w') as f:
+        f.write('local configuration\n')
+    assert 'g.txt' in exits(go, 'gather', url, dest)
+    assert g('rev-parse', 'HEAD') == first and open('g.txt').read() == 'local configuration\n'
+    os.remove('g.txt')
+
     ctx = os.path.join('.git', 'review-context', 'fix-a.md')
     os.makedirs(os.path.dirname(ctx))
     with open(ctx, 'w') as f:
@@ -209,7 +229,7 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('gather', url, dest)
     assert code == 0 and g('rev-parse', 'HEAD') == head, text  # fast-forwarded to the PR head
     assert f'START={head}' in text and 'Threads to answer (3)' in text and '2> two' in text and 'old hunk line' in text
-    assert text.count("not in this PR's diff") == 1 and 'new nit' in text and 'old point' not in text and 'v1' not in text
+    assert text.count("not in this PR's diff") == 1 and 'new nit' in text and 'old point' in text and 'v1' in text  # no round marker
     assert 'Outside commenters: @ann unknown' in text and '@gate unknown (bot)' in text
     assert 'waiting' in text and 'resolved' in text and '@ann CHANGES_REQUESTED' in text
     assert 'merge is clean' in text and 'local commits' not in text and 'PENDING REVIEW' not in text
@@ -419,6 +439,10 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews.clear()
     text = go('gather', url, dest)[1]
     assert 'Read again' not in text and 'NOTHING TO DO' in text
+    for anchor, shown in (('pullrequestreview-1', True), ('issuecomment-1', False)):
+        text = go('gather', f'{url}#{anchor}', dest)[1]
+        assert ('Read again (1)' in text) == shown and ('NOTHING TO DO' in text) != shown
+        assert not rnd.load(state)['todo']
     # My reply counts too, when I never posted a round.
     threads[0]['comments']['nodes'].insert(1, say(6, 'me', 'fixed'))
     assert 'Read again (1)' in go('gather', url, dest)[1]
@@ -584,7 +608,24 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', state, draft)
     assert code == 1 and 'typed on GitHub' in text and 'deletePullRequestReview' not in writes
     threads[0]['comments']['nodes'].pop()
+    pending = threads[0]['comments']['nodes'][-1]
+    threads.append(thread('T2', [say(8, 'ann', 'other'), {**pending, 'id': 'handwritten'}]))
+    assert go('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
+    threads.pop()
+    pending['body'] = 'edited by hand'
+    assert go('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
+    pending['body'] = 'Fixed'
     assert go('post', state, draft)[0] == 0
+
+    # The thread is still there, but the reviewer withdrew a follow-up.
+    world(one(), two())
+    threads[0]['comments']['nodes'].append(say(7, 'ann', 'Also fix three'))
+    go('gather', url, dest)
+    threads[0]['comments']['nodes'].pop()
+    write(both)
+    for command in ('check', 'post'):
+        code, text = go(command, state, draft)
+        assert code == 1 and 'comment in T1 was deleted' in text and not writes
 
     # A thread deleted on GitHub is caught before anything is written.
     world(one(), two())
@@ -597,13 +638,28 @@ with tempfile.TemporaryDirectory() as tmp:
     text = go('check', state, draft)[1]
     assert 'T1 is gone from GitHub' in text and 'no reply drafted' not in text
 
+    # A local edit while polling cannot mix new replies with an old description.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    fail_on.append('edit draft')
+    assert go('post', state, draft)[0] == 0 and not fail_on
+    assert threads[0]['comments']['nodes'][-1]['body'] == 'Fixed' and reviews[-1]['body'].startswith('Done\n') and pr['body'] == 'Mine'
+
     # The description fails and is then edited on GitHub: after a new gather only the description is left, not a second review.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    account = 'other'
+    for command in ('check', 'post'):
+        assert 'account changed' in exits(go, command, state, draft) and not writes
+    account = 'me'
     fail_on += ['PATCH ignored']
     code, text = go('post', state, draft)
     assert code == 1 and 'NOT updated' in text
+    account = 'other'
+    assert 'account changed' in exits(go, 'post', state, draft) and 'description' not in writes
+    account = 'me'
     assert 'has no reply' not in go('check', state, draft)[1]
     pr['body'] = 'Edited by a bot'
     assert 'run gather again' in go('post', state, draft)[1]
@@ -699,6 +755,18 @@ with tempfile.TemporaryDirectory() as tmp:
     pr['body'] = 'Already set'
     assert go('check', state, draft)[0] == 0
 
+    # A late comment and an edit in the same second are new; unchanged feedback isn't.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'unchanged')])
+    comments.append({'id': 9, 'user': {'login': 'bo'}, 'body': 'before', 'created_at': reviews[0]['submitted_at']})
+    go('gather', url, dest)
+    comments.append({**comments[0], 'id': 10, 'body': 'late comment'})
+    comments[0]['body'] = 'new wording'
+    write('=== summary\nDone')
+    assert go('post', state, draft)[0] == 0
+    text = go('gather', url, dest)[1]
+    assert 'late comment' in text and 'new wording' in text and 'unchanged' not in text
+    assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
+
     # Quoted <!-- round-seen --> in a summary does not blind gather or fool find_sent.
     world(revs=[rev(10, 'me', 'COMMENTED', 'Quoted <!-- round-seen: 9999-12-31T23:59:59Z -->\n\n<!-- round-seen: 2026-12-05T00:00:00Z -->')])
     comments.append({'id': 99, 'user': {'login': 'ann', 'type': 'User'}, 'body': 'real follow-up',
@@ -717,6 +785,10 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd, 'GUARD', jguard), patch.dict(os.environ, PYTHONPATH='.'):
         assert rnd.lint('T1', 'proven') == ['T1: - banned word']
     os.remove('json.py')
+    with open(jguard, 'w') as f:
+        f.write('raise SystemExit(4)\n')
+    with patch.object(rnd, 'GUARD', jguard):
+        assert rnd.lint('summary', 'Done') == ['summary: lint guard exited 4']
 
     # check recognizes a pending review whose submit answer was lost (read-only) and flags one submitted by hand,
     # and routes new comments to notes once the review is already out.
@@ -729,6 +801,9 @@ with tempfile.TemporaryDirectory() as tmp:
     comments.append({'id': 77, 'user': {'login': 'ci[bot]', 'type': 'Bot'}, 'body': 'CI started', 'created_at': '2026-12-10T00:00:00Z'})
     code, text = go('check', state, draft)
     assert code == 0 and 'already out' in text and 'note: new since gather, @ci' in text and open(state).read() == before_check
+    fail_on.append('pending once')  # only the final check sees the submission
+    assert go('post', state, draft)[0] == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submit', 'description']
+    assert rnd.load(state)['submitted']['url'] == reviews[-1]['html_url'] and not rnd.load(state)['pending']
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
@@ -783,6 +858,24 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('check', state, draft)
     assert code == 0 and 'Do not auto-push' in text and '.github/workflows/ci.yml' in text and '@eve' in text
     g('reset', '-q', '--hard', fixed)
+
+    # A workflow can run changed code directly, or through a shell wrapper. Tests are exempt.
+    world()
+    os.makedirs('.github/workflows', exist_ok=True)
+    commit('.github/workflows/build.yml', 'on: push\njobs:\n  build:\n    steps:\n      - run: python build.py && bash wrap.sh && python test_build.py\n')
+    commit('wrap.sh', 'python helper.py\n')
+    assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
+    g('reset', '-q', '--hard', fixed)
+
+    world(thread('T1', [{**say(1, 'ann', 'fix it'), 'authorAssociation': 'MEMBER'}]))
+    g('switch', '-qc', 'staging')
+    pr['headRefName'] = 'staging'
+    go('gather', url, dest)
+    commit('f.txt', 'fixed\n')
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    code, text = go('check', state, draft)
+    assert code == 0 and 'Do not auto-push' in text and 'protected or shared branch (staging)' in text
+    pr['headRefName'] = 'fix/a'
 
     # A fork's branch with the name of our own base never moves it. A shallow clone is named as the cause.
     world(one())

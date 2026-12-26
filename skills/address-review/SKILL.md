@@ -107,7 +107,7 @@ Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds thre
 
 - Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
 - The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds is one you made in this round or the reviewed base merge. Ask about any other, including those `gather` and `check` list as from before this round or held back.
-- Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them.
+- Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them. Treat `check`'s warnings as a minimum. Trace workflow commands through the scripts they call, including generated paths. If you cannot rule out CI running a changed script, ask.
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
