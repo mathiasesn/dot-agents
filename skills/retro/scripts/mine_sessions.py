@@ -26,13 +26,14 @@ NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do 
 YES = re.compile(r"^(y|yes|ok|okay|go|go ahead|continue|do it|sure|post|push|commit|open|clean up)\b", re.IGNORECASE)
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|AKIA|AIza)[A-Za-z0-9_-]{10,}"
+    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|AKIA|AIza)[A-Za-z0-9_-]{10,}"
+    r"|\bnpm_[A-Za-z0-9]{36}"
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
-    # A label (DB_PASSWORD=, "token": , the secret is) or a flag (--api-key x), then a quoted or bare value.
-    r"|(?i:(?:(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_-]key)[A-Za-z0-9_]*\\?[\"']?\s*(?:[:=]|\bis\b)"
+    # A label (DB_PASSWORD=, "token": , **Password:**, the secret is) or a flag (--api-key x), then a quoted or bare value.
+    r"|(?i:(?:(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_-]key)[A-Za-z0-9_]*\\?[\"'*`]*\s*(?:[:=]|\bis\b)[*`]*"
     r"|--[\w-]*(?:password|passwd|secret|token|api-?key)\s)\s*)(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
@@ -49,7 +50,10 @@ KINDS = [
 
 def parse_since(value: str, now: datetime) -> datetime:
     if m := re.fullmatch(r"(\d+)d", value):
-        return now - timedelta(days=int(m[1]))
+        try:
+            return now - timedelta(days=int(m[1]))
+        except OverflowError:
+            raise argparse.ArgumentTypeError(f"{value} is too far back") from None
     try:
         return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc)
     except ValueError:

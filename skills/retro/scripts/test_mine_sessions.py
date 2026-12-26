@@ -95,6 +95,9 @@ class MineSessionsTests(unittest.TestCase):
         now = datetime(2026, 6, 30, 12, tzinfo=timezone.utc)
         self.assertEqual(m.parse_since("30d", now), now - timedelta(days=30))
         self.assertEqual(m.parse_since("2026-06-01", now), datetime(2026, 6, 1, tzinfo=timezone.utc))
+        for value in ("99999999d", "9999999999999d", "1w"):
+            with self.subTest(value), self.assertRaises(m.argparse.ArgumentTypeError):
+                m.parse_since(value, now)
 
     def test_posting_outranks_pushing(self):
         _, out, _ = self.run_main({"a": [row("1", "yes, push and post")]})
@@ -125,6 +128,11 @@ class MineSessionsTests(unittest.TestCase):
     def test_masks_secrets(self):
         for text, secret in [
             ("use password: hunter2hunter2", "hunter2hunter2"),
+            ("**Password:** fakevalue1", "fakevalue1"),
+            ("**password**: fakevalue1", "fakevalue1"),
+            ("`DB_PASSWORD`: fakevalue1", "fakevalue1"),
+            ("the key " + "sk_" + "live_" + "a" * 24, "a" * 24),
+            ("publish with " + "npm_" + "a" * 36, "a" * 36),
             ("the token is abc123xyz", "abc123xyz"),
             ("log in with ghp_" + "a" * 24, "a" * 24),
             ("clone https://me:s3cret@host/x", "s3cret"),
