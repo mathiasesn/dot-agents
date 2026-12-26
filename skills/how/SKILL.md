@@ -13,9 +13,9 @@ If the scope is ambiguous, state your interpretation and explore. The user can r
 
 ## 1. Explain
 
-Start one read-only subagent (`Explore` in Claude Code) that explores and explains in one pass. Without subagents, do it yourself. Leave the exploring to it: don't read the same code in parallel. Give it the user's question word for word, the repo path, what the conversation already settled, and this brief:
+Start one read-only subagent (`Explore` in Claude Code) that explores and explains in one pass. Without subagents, do it yourself. Leave the exploring to it: don't read the same code in parallel. Where the harness can't make a subagent read-only, as in Codex, run `git status --short` before and after it, and tell the user about any difference. Give it the user's question word for word, the repo path, what the conversation already settled, and this brief:
 
-> You are explaining code to a senior engineer who does not know this area and is about to work in it. Do not edit anything. Read whole files where the flow runs through them, and follow it past the obvious file: who calls this, who else writes the same state, and what happens on failure.
+> You are explaining code to a senior engineer who does not know this area and is about to work in it. Do not edit anything. Read whole files, not excerpts, where the flow runs through them, and follow it past the obvious file: who calls this, who else writes the same state, and what happens on failure.
 >
 > Answer the question in the first sentence or two. Then add only what the question needs:
 > - **How does it work:** follow one concrete case from entry point to effect, then the state it changes and who owns it.
