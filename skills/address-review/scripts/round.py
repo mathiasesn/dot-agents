@@ -70,7 +70,7 @@ POINT = rf'(?:{STAMP})?(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{{12}}
 SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \| ({POINT}))? -->\s*\Z')
 SENSITIVE = re.compile(
     r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
-    r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
+    r'action\.ya?ml$|\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
     r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
     r'(?i:(?:gnu)?makefile|\.?justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
     r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook(?:-local)?\.ya?ml$|tox\.ini$|noxfile\.py$|[Tt]askfile(?:\.dist)?\.ya?ml$|'
@@ -500,7 +500,7 @@ def gather(arg, dest):
     others = said_by_others(threads, reviews, comments, me)
     by_hand = find_sent(old, reviews, threads)
     if by_hand:  # its replies are out, and what is missing goes into a new review
-        old.update(pending=None, by_hand=[*(old.get('by_hand') or []), by_hand['node_id']])
+        old.update(pending=None, by_hand={**(old.get('by_hand') or {}), by_hand['node_id']: old['text']})
 
     base = f"{remote}/{pr['baseRefName']}"
     merge_base = out('merge-base', base, start)
@@ -538,18 +538,25 @@ def gather(arg, dest):
     if len(ahead) > len(held):
         print(f'{len(ahead) - len(held)} local commits from this round are not on the PR yet: its range is START..HEAD. If you did not make one of these, ask before you push it:\n'
               + '\n'.join('  ' + line for _, back, _, line in ahead if not back))
-    unfinished = ('its review is not sent yet' if old.get('pending') or old.get('creating')
-                  else 'its review is out, but post did not finish the round' if old.get('submitted')
-                  else 'you submitted a different review by hand. If you want to keep what you published, run accept first' if old.get('by_hand') else '')
+    unfinished = any(old.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand'))
     lost = lost_review(old, reviews)
     if lost:
         print(f'UNFINISHED: {lost_problem(lost)}')
+    elif old.get('pending') or old.get('creating'):
+        text = old['text']
+        if old.get('pending') and all(text['ids'].get(t) for t in text['replies']):
+            print('UNFINISHED: the review is staged on GitHub, and the author has not submitted it. Ask them to check it there and submit it as Comment '
+                  f"with exactly this body, including the hidden line:\n{quote(text['review_body'])}\nThen run check and post", end='')
+        else:
+            print('UNFINISHED: the last post stopped half way: its review is not sent yet. Run check and post', end='')
+        print(f' again with its draft, without the quote marks:\n{saved_draft(text)}')
+    elif old.get('submitted'):
+        print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but without the '
+              f"quote marks. Only a description the user settled themselves can go:\n{saved_draft(old['submitted']['text'], replies=False)}\n"
+              'A new reply needs a real summary instead, and posts a second review.')
     elif unfinished:
-        print(f'UNFINISHED: the last post stopped half way: {unfinished}. Draft what is left and run check and post again')
-        if old.get('submitted') and not (old.get('pending') or old.get('creating')):
-            print('Its replies are out, so leave them out of the draft, and '
-                  + (f'make its summary exactly {ACCEPTED} to finish it. A new reply needs a real summary, and posts a second review.' if old['submitted'].get('accepted')
-                     else f"use its summary word for word: another one posts a second review.\n{quote(old['submitted']['text']['summary'])}"))
+        print('UNFINISHED: you submitted a different review by hand. If you want to keep what you published, run accept first. '
+              'Otherwise draft what is left and run check and post again')
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
             print(f"PENDING REVIEW: you have an unsent review here with {len(r['unsent'])} comments. Its replies don't count as answers")
@@ -653,7 +660,8 @@ def parse_draft(text):
             sections[head] = []
             continue
         elif TYPO.fullmatch(line):
-            sys.exit(f'draft: "{line.strip()}" under "=== {head}" is not a marker, and would be posted as text')
+            under = f' under "=== {head}"' if head else ''
+            sys.exit(f'draft: "{line.strip()}"{under} is not a marker, and would be posted as text')
         sections.setdefault(head, []).append(line)
     if fence:
         sys.exit('draft: unclosed code fence; close it before the next section')
@@ -780,6 +788,12 @@ def lost_review(state, reviews):
     return [r for r in reviews if r['state'] != 'PENDING' and login(r['user']) == state['me'] and r['node_id'] not in known]
 
 
+def saved_draft(text, replies=True):
+    """The draft as it was approved, quoted, for a session that no longer has the file."""
+    parts = [f'=== reply {tid}\n{body}' for tid, body in text['replies'].items()] if replies else []
+    return quote('\n'.join(parts + [f'=== {k}\n{text[k]}' for k in ('summary', 'description', 'log') if k in text]))
+
+
 def lost_problem(lost):
     return f"you submitted {', '.join(r['html_url'] for r in lost)} after post lost GitHub's answer. If that is this round's review, run accept; if not, run discard"
 
@@ -860,6 +874,8 @@ def check(state, replies, rest, posting=False, planned=None):
     if state.get('by_hand') and not (posting or state.get('pending') or state.get('submitted')):
         notes.append('a review from this round is already out, submitted by hand: this prepares another one. To keep only that one, run accept')
     sent = state.get('submitted')
+    if sent and already_sent(state, replies, rest) and sent['text'].get('log') and not rest.get('log'):
+        bad.append('the review that is out has decisions to log, and this draft has no "=== log": gather prints them')
     if sent and not already_sent(state, replies, rest):
         if sent.get('stale'):
             notes.append(f"this prepares another review after {sent['url']}. To only finish that one, use its summary word for word and none but its replies")
@@ -1030,6 +1046,9 @@ def post(path, draft, approved):
             for key, i in slots.items():
                 if i < len(rows) and key not in recorded:
                     f.write(json.dumps({**rows[i], 'decision_id': key}) + '\n')
+    # A later session resumes from this draft, not from an older one.
+    sent['text'] = {**{k: v for k, v in sent['text'].items() if k not in ('description', 'log')}, **{k: rest[k] for k in ('description', 'log') if k in rest}}
+    save(path, state)
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
@@ -1080,8 +1099,8 @@ def accept(path):
     lost = lost_review(state, reviews)
     if len(lost) > 1:
         sys.exit(f"cannot tell which review is this round's: {', '.join(r['html_url'] for r in lost)}. Run discard, then gather")
-    old, by_hand = state.get('submitted') or {}, state.get('by_hand') or []
-    rid = state.get('pending') or (lost[0]['node_id'] if lost else None) or old.get('node_id') or (by_hand or [None])[-1]
+    old, by_hand = state.get('submitted') or {}, state.get('by_hand') or {}
+    rid = state.get('pending') or (lost[0]['node_id'] if lost else None) or old.get('node_id') or next(reversed(by_hand), None)
     if not rid:
         sys.exit('no review of this round was submitted by hand')
     r = next((r for r in reviews if r['node_id'] == rid), None) or review_node(rid, state['me'])
@@ -1090,12 +1109,15 @@ def accept(path):
                  + ('. To keep only the one submitted by hand, the author discards this one on GitHub, then run discard and accept' if by_hand else ''))
     replies = {t['id']: same(c['body']) for t in snapshot.fetch_threads(state['repo'], state['n'])[1] for c in t['comments']['nodes']
                if (c.get('pullRequestReview') or {}).get('databaseId') == r['id']}
-    marker = SEEN.search((state.get('text') or {}).get('review_body') or '')
+    # A review staged after this one has replaced state['text'].
+    text = by_hand.get(rid) or old.get('text') or state.get('text') or {}
+    marker = SEEN.search(text.get('review_body') or '')
+    kept = {k: text[k] for k in ('description', 'log') if k in text}
     # discard leaves no round_id. A new one still blocks every old approval.
     state.update(round_id=state.get('round_id') or os.urandom(16).hex(),
-                 submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED}, 'accepted': True,
+                 submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED, **kept}, 'accepted': True,
                             'stale': bool(old.get('stale')) or rid in by_hand},
-                 pending=None, creating=False, text=None, by_hand=[x for x in by_hand if x != rid] or None, done=False)
+                 pending=None, creating=False, text=None, by_hand={k: v for k, v in by_hand.items() if k != rid} or None, done=False)
     save(path, state)
     print(f"Accepted {r['html_url']} with {len(replies)} replies.")
     for line in newer(state):
@@ -1103,7 +1125,7 @@ def accept(path):
     if marker and not SEEN.search(r.get('body') or ''):
         print('Its hidden checkpoint line is gone, so the next round would list what this one handled again. Ask the author to add it as the last '
               f'line of that review on GitHub, after an empty line:\n{marker[0].strip()}')
-    print(f'To finish the description and log, take the replies out of the draft, make its summary exactly this, then run check and post:\n{ACCEPTED}')
+    print(f"To finish the round, run check and post with this draft, without the quote marks:\n{saved_draft(state['submitted']['text'], replies=False)}")
     return 0
 
 
@@ -1132,12 +1154,16 @@ def ci_scripts(touched, base='HEAD'):
     if not candidates:
         return set()
     patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]
-    refs = git('grep', '-IhF', *patterns, 'HEAD', base, '--', ':/.github/workflows', ':/.github/actions', ':/.circleci', ':/.buildkite',
-               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':(top,icase)*makefile', ':(top,icase)*justfile', ':(top,icase)*taskfile*.y*ml',
-               ':/*lefthook*.y*ml', ':/*tox.ini', ':/*noxfile.py', ':/.pre-commit-config.y*ml', ':/package.json', ':/*.sh', check=False)
+    refs = git('grep', '-IzF', *patterns, 'HEAD', base, '--', ':/', check=False)
     if refs.returncode not in (0, 1):
         return set(candidates)  # can't rule out a CI invocation
-    return {p for p in candidates if os.path.basename(p) in refs.stdout or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+    called = ''
+    for line in refs.stdout.split('\n'):  # <ref>:<path> NUL <text>
+        name, _, text = line.partition('\0')
+        path = name.partition(':')[2]
+        if path.endswith('.sh') or (SENSITIVE.search(path) and not re.search(r'\.(?:md|lock|sum)$|-lock\.', path)):
+            called += text + '\n'
+    return {p for p in candidates if os.path.basename(p) in called or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
 
 
 def auto_push_blocks(state, head, now):

@@ -53,6 +53,7 @@ for typo in ('=== summary ===', '=== reply', '=== replies T1', '=== Description:
 for quoted in ('=== RUN   TestFoo', '=== FAILURES ===', '===== test session starts =====', '=== short test summary info ===', '=== warnings summary ===',
                '=== RUN   TestFoo/summary', '=== logs/app.py ===', 'a == b', '        == replies)'):
     assert quoted in rnd.parse_draft(f'=== summary\nDone\n{quoted}\nx')[1]['summary']
+assert 'draft: "=== replies PRRT_1" is not' in exits(rnd.parse_draft, '=== replies PRRT_1')
 assert rnd.parse_draft('=== summary\nTitle\n=====\na === b')[1]['summary'].endswith('a === b')
 assert 'ambiguous' in exits(rnd.parse_draft, '=== summary\n```example```\n=== log\nprivate\n```')
 for fence in ('```', '~~~~', '````'):
@@ -1256,7 +1257,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if late_gather:
                 assert 'run accept' in go('gather', url, dest)[1] and 'already out, submitted by hand' in go('check', state, draft)[1]
             code, text = go('accept', state)
-            assert code == 0 and text.endswith('\n(accepted)\n') and 'with 1 replies' in text and '\n<!-- round-seen:' in text
+            assert code == 0 and text.endswith('\n> (accepted)\n') and 'with 1 replies' in text and '\n<!-- round-seen:' in text
             write('=== summary\n(accepted)\n=== log\n{"title": "accepted"}')
             pr['state'] = 'MERGED'  # the log can still be finished
             code, text = go('check', state, draft)
@@ -1303,7 +1304,8 @@ with tempfile.TemporaryDirectory() as tmp:
         text = go('accept', state)[1]
         assert 'T1 has no reply' in text and '\n<!-- round-seen:' in text and not rnd.load(state)['by_hand']
         # Its placeholder is never the summary of a new review.
-        assert 'exactly (accepted)' in go('gather', url, dest)[1]
+        text = go('gather', url, dest)[1]
+        assert '\n> (accepted)\n> === description\n> Mine\n' in text and '> Done' not in text
         write('=== reply T1\nNow it is\n=== summary\n(accepted)')
         assert 'write a real summary' in go('check', state, draft)[1]
 
@@ -1363,6 +1365,8 @@ with tempfile.TemporaryDirectory() as tmp:
         reviews[-1].update(state='COMMENTED', body='Mine')
         first_url = reviews[-1]['html_url']
         go('gather', url, dest)
+        saved = rnd.load(state)
+        rnd.save(state, {**saved, 'by_hand': {'older': {}, **saved['by_hand']}})  # accept takes the last one
         write('=== summary\nMore')
         assert 'keep only that one, run accept' in go('check', state, draft)[1]
         fail_on.append('pause')
@@ -1372,7 +1376,8 @@ with tempfile.TemporaryDirectory() as tmp:
         reviews.pop()
         pr['state'] = 'MERGED' if merged else 'OPEN'
         assert 'run accept to keep' in go('discard', state)[1]
-        assert go('accept', state)[0] == 0 and rnd.load(state)['submitted']['url'] == first_url
+        code, text = go('accept', state)  # with the checkpoint line and the log of the first, not of the second
+        assert code == 0 and rnd.load(state)['submitted']['url'] == first_url and '\n<!-- round-seen:' in text and text.endswith('> (accepted)\n')
         write('=== summary\n(accepted)')
         assert approved('post', state, draft)[0] == 0 and rnd.load(state)['done']
 
@@ -1401,6 +1406,60 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Log conflict' in approved('post', state, draft)[1]
     write(plan + '=== log\n{"title": "a"}\n{"title": "c"}')
     assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a', 'c']
+    open(log, 'w').close()
+
+    # A new session without the draft file finishes with what gather prints, at each stop.
+    def printed():
+        lines = go('gather', url, dest)[1].partition('UNFINISHED')[2].split('\n')
+        lines = lines[next(i for i, x in enumerate(lines) if x.startswith('> ===')):]
+        return '\n'.join(x[2:] for x in lines[:next(i for i, x in enumerate(lines) if not x.startswith('>'))])
+    full = plan + '=== description\nMine\n=== log\n{"title": "a"}'
+    for stop in ('staged', 'lost reply', 'submitted', 'described', 'accepted'):
+        world(one())
+        go('gather', url, dest)
+        write(full)
+        fail_on += {'staged': ['pause'], 'submitted': ['interrupt'], 'accepted': ['pause']}.get(stop, [])
+        if stop == 'lost reply':
+            fail_on[:] = ['denied']
+            threads[0]['id'] = 'T4'
+            go('gather', url, dest)
+            write(full.replace('T1', 'T4'))
+        try:
+            approved('post', state, draft)
+        except SystemExit:
+            pass
+        if stop == 'accepted':
+            reviews[-1].update(state='COMMENTED', body='Other')
+            assert go('accept', state)[1].endswith('> (accepted)\n> === description\n> Mine\n> === log\n> {"title": "a"}\n')
+        text = go('gather', url, dest)[1]
+        assert ('submit it as Comment' in text and '\n> <!-- round-seen:' in text) == (stop == 'staged'), stop
+        again = printed()
+        assert ('=== reply' in again) == (stop in ('staged', 'lost reply')) and 'Mine' in again, stop
+        write(again.partition('=== log')[0])
+        if stop in ('submitted', 'described', 'accepted'):
+            assert 'has no "=== log"' in go('check', state, draft)[1], stop
+        write(again)
+        assert go('check', state, draft)[0] == 0, stop
+        approved('post', state, draft)
+        pr['body'] = 'Mine'
+        assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a'], stop
+        open(log, 'w').close()
+
+    # What the last draft changed counts for the next session, not what was staged.
+    world(one())
+    go('gather', url, dest)
+    write(full)
+    assert approved('post', state, draft)[0] == 1
+    write(plan + '=== description\nYours\n=== log\n{"title": "a"}\n{"title": "b"}')
+    assert approved('post', state, draft)[0] == 1
+    assert 'Yours' in printed() and '"b"' in printed() and 'Mine' not in printed()
+    before = rnd.load(state)
+    text = go('accept', state)[1]
+    assert 'Yours' in text and 'Mine' not in text
+    rnd.save(state, before)
+    pr['body'] = 'Settled by hand'
+    write(plan + '=== log\n{"title": "a"}\n{"title": "b"}')
+    assert approved('post', state, draft)[0] == 0 and 'description' not in rnd.load(state)['submitted']['text']
     open(log, 'w').close()
 
     # The saved checkpoint is gone, so the link to it dangles: gather starts over.
@@ -1516,6 +1575,10 @@ with tempfile.TemporaryDirectory() as tmp:
     polls.clear()
     assert '0 started, 1 not started' in approved('post', state, draft)[1]
     assert polls == ['mergeable,statusCheckRollup'] * 10
+    pr.update(statusCheckRollup=[{'name': 'ci', 'status': 'COMPLETED', 'conclusion': 'SUCCESS'}], mergeable='UNKNOWN')
+    polls.clear()
+    assert 'mergeable: UNKNOWN' in approved('post', state, draft)[1] and len(polls) == 10
+    pr['mergeable'] = 'MERGEABLE'
     pr['statusCheckRollup'] = []
     before = rnd.load(state)
     for had, count in ([], 3), ([{'name': 'ci'}], 10):  # no CI, or checks that did not start yet
@@ -1611,13 +1674,21 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile)' in blocks(built)
-    for path in ('lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
+    for path in ('action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
-    for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml')):
+    for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml', 'actions/setup/action.yml',
+                                'composer.json', 'sub/build.gradle', 'pom.xml', 'setup.py', 'sub/package.json', 'sub/run.sh')):
         os.makedirs(os.path.dirname(runner) or '.', exist_ok=True)
         commit(runner, f'run_{i}\n')
         assert rnd.ci_scripts([f'run_{i}', 'other']) == {f'run_{i}'}, runner
+    for i, other in enumerate(('notes.txt', '.claude/notes.md', 'package-lock.json')):  # these run nothing
+        os.makedirs(os.path.dirname(other) or '.', exist_ok=True)
+        commit(other, f'idle_{i}\n')
+        assert not rnd.ci_scripts([f'idle_{i}']), other
+    os.chdir('actions')  # the whole repository counts, wherever this runs
+    assert rnd.ci_scripts(['run_0']) == {'run_0'}
+    os.chdir('..')
     assert rnd.ci_scripts(['app.py'], 'no-such-ref') == {'app.py'}  # a failed search rules nothing out
     g('reset', '-q', '--hard', fixed)
 
