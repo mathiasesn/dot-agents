@@ -33,11 +33,11 @@ Turns one round of review comments on the user's own PR into fixes, push-backs w
 python3 -I ~/.claude/skills/address-review/scripts/round.py gather '<PR, or empty for the current branch>' <scratchpad>/address-review
 ```
 
-Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, local commits made before this round, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
+Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, unpushed local commits, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
 - **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork's branch named like the base. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
-- **`NOTHING TO DO`:** say so and stop.
-- The work list is every thread it prints, plus each separate point in the review bodies and comments. Ignore bot quota and status messages. A failing check or a conflict is work too.
+- **`NOTHING TO DO`:** say so and stop. **`UNFINISHED`:** the last `post` stopped half way. Finish what it names in this round, even if nothing else is new.
+- The work list is every thread it prints, plus each separate point in the review bodies and comments. A thread under `Read again` needs a reply only if the new text asks for one. Ignore bot quota and status messages. A failing check or a conflict is work too.
 
 ## 2. Decide
 
@@ -103,15 +103,15 @@ the whole new description; leave this part out if nothing changed
 
 Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if the PR was merged or closed, or if anyone has written on it since step 1. A new comment goes through step 2 first: run `gather` again.
 
-**Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments.
+**Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments. The one exception is a rebase the user approved: `check` can't pass until it is on the PR, so ask for that push by name (`--force-with-lease`), then run `gather` again.
 
 - Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
-- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds belongs to this round or the reviewed base merge, not one that `gather` and `check` list as from before this round or held back.
+- The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds is one you made in this round or the reviewed base merge. Ask about any other, including those `gather` and `check` list as from before this round or held back.
 - Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them.
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
-Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed.
+Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed, show the new replies and summary, and ask again before `post`.
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
