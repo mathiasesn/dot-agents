@@ -15,7 +15,7 @@ description, then the review log. It never pushes, resolves threads or requests 
 unsent review is thrown away and rebuilt from the draft, and a sent one is never sent again. The summary gets one hidden
 line, the time of the newest comment gather saw, so that the next gather lists everything after it.
 hold: marks every unpushed commit as held back, so that gather and check say to ask first, and post can send the replies
-without them, as long as none names such a commit.
+without them, as long as the draft names no such commit.
 
 The draft holds what will be posted, each part under its own marker line:
 
@@ -54,9 +54,9 @@ AROUND = 8
 EDITS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
 pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{fullDatabaseId lastEditedAt}}}}}"""
 # A mistyped marker: starts or ends with a real marker's word, names a thread, or is one bare word. Not the headers pytest
-# and go test print: "=== FAILURES ===", "=== warnings summary ===", "=== RUN   TestFoo".
+# and go test print: "=== FAILURES ===", "=== warnings summary ===", "=== RUN   TestFoo". Nor indented code: "    == replies)".
 WORD = r'(?:repl(?:y|ies)|summary|description|logs?)'
-TYPO = re.compile(rf'^[ \t]*(?:==+[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
+TYPO = re.compile(rf'^[ \t]*(?:(?:^==|===+)[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
 SEEN = re.compile(r'<!-- round-seen: (\S*) -->')
 
 
@@ -218,15 +218,28 @@ def unpushed(state, start):
     return found
 
 
-def not_pushed(state, text, head):
-    """Why the replies have to wait for a push, or None. Without one they can go out only after a no to it (hold), and
-    only when they don't name a commit that nobody else can see."""
-    left = unpushed(state, head)
-    shas = re.findall(r'\b[0-9a-f]{7,40}\b', '\n'.join([*text['replies'].values(), text['summary']]).lower())
-    named = [line for _, _, sha, line in left if any(sha.startswith(x) for x in shas)]
+def names_unpushed(state, texts, head):
+    """[problem] when one of the texts names a local commit that nobody else can see, one from a merged side branch included."""
+    shas = re.findall(r'\b[0-9a-f]{7,40}\b', '\n'.join(texts).lower())
+    base = f"{remote_for(state['repo'])}/{state['pr']['baseRefName']}"
+    local = [x.split(' ', 1) for x in out('log', '--format=%H %h %an %s', f'{head}..HEAD', f'^{base}').splitlines()]
+    named = [line for sha, line in local if any(sha.startswith(x) for x in shas)]
+    return ['the draft names commits that are not on the PR: push first, or take them out:\n' + '\n'.join('  ' + x for x in named)] if named else []
+
+
+def all_held(state, left):
+    """True when the user said no to pushing every one of these commits."""
+    return bool(state.get('declined')) and all(back for _, back, _, _ in left)
+
+
+def not_pushed(state, replies, rest, head):
+    """Why the draft has to wait for a push, or None. Without one it can go out only after a no to it (hold), and only
+    when it doesn't name a commit that nobody else can see."""
+    named = names_unpushed(state, [*replies.values(), rest['summary'], rest.get('description', '')], head)
     if named:
-        return 'the draft names commits that are not on the PR: push first, or take them out:\n' + '\n'.join('  ' + x for x in named)
-    if left and not (state.get('declined') and all(back for _, back, _, _ in left)):
+        return named[0]
+    left = unpushed(state, head)
+    if left and not all_held(state, left):
         return f"{len(left)} commits are not on the PR, whose head is {head[:9]}: push first. Only if the user said no to that, run hold"
     return None
 
@@ -253,6 +266,12 @@ def gather(arg, dest):
     else:
         repo, n = None, gh_json('pr', 'view', '--json', 'number')['number']
     repo = repo or gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
+    path = os.path.join(dest, f'pr-{n}.json')
+    old = load(path) if os.path.exists(path) else {}
+    if old.get('done'):  # that round is over
+        old = {}
+    if old and old['repo'].lower() != repo.lower():
+        sys.exit(f"{path} holds an unfinished round of {old['repo']}#{n}: use another output directory for {repo}")
     remote = remote_for(repo)
     me = gh_json('api', 'user')['login']
     pr = gh_json('pr', 'view', str(n), '--repo', repo, '--json', FIELDS)
@@ -268,10 +287,6 @@ def gather(arg, dest):
         return 5
     threads, reviews, comments = talk(repo, n)
     others = said_by_others(threads, reviews, comments, me)
-    path = os.path.join(dest, f'pr-{n}.json')
-    old = load(path) if os.path.exists(path) else {}
-    if old.get('done'):  # that round is over
-        old = {}
     by_hand = find_sent(old, reviews)
     if by_hand:  # its replies are out, and what is missing goes into a new review
         old.update(pending=None, text=None, by_hand=[*(old.get('by_hand') or []), by_hand['node_id']])
@@ -306,6 +321,8 @@ def gather(arg, dest):
                   else 'you submitted its review by hand, so the summary, the description and the log were never sent' if old.get('by_hand') else '')
     if unfinished:
         print(f'UNFINISHED: the last post stopped half way: {unfinished}. Draft what is left and run check and post again')
+        if old.get('submitted'):
+            print(f"Its replies are out, so leave them out of the draft, and use its summary word for word: another one posts a second review.\n{quote(old['submitted']['text']['summary'])}")
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
             print(f"PENDING REVIEW: you have an unsent review here with {len(r['unsent'])} comments. Its replies don't count as answers")
@@ -476,6 +493,13 @@ def check(path, draft, posting=False):
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     now = (*talk(state['repo'], state['n']), pr['body'])
     bad, notes = problems(state, replies, rest, now, posting)
+    sent = state.get('submitted')
+    if sent and not already_sent(state, replies, rest):
+        if sent.get('stale'):
+            notes.append(f"this posts another review after {sent['url']}. To only finish that one, use its summary word for word and none but its replies")
+        else:  # no gather since: this is an edit of what is already out, not a new round
+            bad.append(f"this round is already posted with other replies or another summary: {sent['url']}\n"
+                       '  Put that text back to finish the description and log, or run gather for a new round.')
     if pr['state'] != 'OPEN':
         bad.insert(0, f"the PR is {pr['state'].lower()} now: ask before going on")
     if out('branch', '--show-current') != state['pr']['headRefName']:
@@ -483,6 +507,8 @@ def check(path, draft, posting=False):
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
         bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
                       'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
+    elif all_held(state, unpushed(state, pr['headRefOid'])):  # no push is coming, so what post refuses is wrong now
+        bad += filter(None, [not_pushed(state, replies, rest, pr['headRefOid'])])
     for line in notes:
         print(f'note: {line}')
     if bad:
@@ -491,12 +517,12 @@ def check(path, draft, posting=False):
     return state, replies, rest, pr, now
 
 
-def send_review(path, draft, text):
+def send_review(path, draft, replies, rest):
     """Post every reply and the summary as one review. Returns it, or None when something is in the way."""
     state = load(path)
     for _ in range(6):  # GitHub shows a push a few seconds late
         head = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid')['headRefOid']
-        if not snapshot.is_ancestor(head, 'HEAD') or not not_pushed(state, text, head):  # check names the first
+        if not snapshot.is_ancestor(head, 'HEAD') or not not_pushed(state, replies, rest, head):  # check names the first
             break
         time.sleep(3)
     ready = check(path, draft, posting=True)
@@ -504,7 +530,7 @@ def send_review(path, draft, text):
         return None
     state, replies, rest, pr, (_, reviews, _, _) = ready
     head = pr['headRefOid']
-    wait = not_pushed(state, text, head)
+    wait = not_pushed(state, replies, rest, head)
     if wait:
         print(f'NOT READY: {wait}')
         return None
@@ -517,6 +543,7 @@ def send_review(path, draft, text):
         # check let it through, so it is ours and holds nothing else
         gql('mutation($r:ID!){deletePullRequestReview(input:{pullRequestReviewId:$r}){pullRequestReview{id}}}', r=r['node_id'])
     pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
+    text = {'replies': replies, 'summary': rest['summary']}
     state.update(pending=None, creating=True)
     save(path, state)
     data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
@@ -535,7 +562,6 @@ def send_review(path, draft, text):
 
 def post(path, draft):
     state, replies, rest, rows = read(path, draft)
-    text = {'replies': replies, 'summary': rest['summary']}
     if state.get('pending'):
         by_hand = find_sent(state, snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews"))
         if by_hand:
@@ -545,23 +571,21 @@ def post(path, draft):
         save(path, state)
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
-        if not sent.get('stale'):  # no gather since: this is an edit of what is already out, not a new round
-            print(f"NOT READY: this round is already posted with other replies or another summary: {sent['url']}\n"
-                  'Put that text back to finish the description and log, or run gather for a new round.')
-            return 1
-        sent = None
+        sent = None  # a new round, or check says why not
     # Once sent, a new comment or push can't make it wrong: only the parts after it are left
     if not sent:
-        sent = send_review(path, draft, text)
+        sent = send_review(path, draft, replies, rest)
         if not sent:
             return 1
         state = load(path)
     print(f"Posted {len(replies)} replies in one review: {sent['url']}")
     for line in newer(state):
         print(f'note: {line}')
-    body = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body')['body']
+    pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid')
+    body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
-        bad = description_problems(state, rest, body)
+        snapshot.have(head, remote_for(state['repo']))  # it may have moved since the review went out
+        bad = description_problems(state, rest, body) + names_unpushed(state, [rest['description']], head)
         if bad:
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1

@@ -111,7 +111,7 @@ Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds thre
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
-Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed, show the new replies and summary, and ask again before `post`.
+Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed, from the replies, the summary and the description, show all three again, and ask again before `post`.
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
@@ -121,7 +121,7 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 On yes, in this order:
 
 1. `git push`, as its own command, if it was held back.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the replies and summary, and redo only the description.
+2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the summary word for word (another one posts a second review), and redo only the description.
 3. On `CONFLICTING`, or if no checks started although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 

@@ -49,7 +49,7 @@ for typo in ('=== summary ===', '=== reply', '=== replies T1', '=== Description:
              '=== log (optional)', '=== repy PRRT_abc', '=== reply_PRRT_abc', '=== PRRT_abc', '=== new description', '== reply PRRT_abc', '== summary', '== PRRT_abc'):
     assert 'not a marker' in exits(rnd.parse_draft, f'=== summary\nDone\n{typo}\nx')
 for quoted in ('=== RUN   TestFoo', '=== FAILURES ===', '===== test session starts =====', '=== short test summary info ===', '=== warnings summary ===',
-               '=== RUN   TestFoo/summary', '=== logs/app.py ===', 'a == b'):
+               '=== RUN   TestFoo/summary', '=== logs/app.py ===', 'a == b', '        == replies)'):
     assert quoted in rnd.parse_draft(f'=== summary\nDone\n{quoted}\nx')[1]['summary']
 assert rnd.parse_draft('=== summary\nTitle\n=====\na === b')[1]['summary'].endswith('a === b')
 assert 'output directory is missing' in exits(rnd.main, ['gather', '7']) and 'missing' in exits(rnd.main, ['gather', 'https://github.com/o/r/pull/7'])
@@ -418,6 +418,9 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('experiment.txt', 'mine\n')
     threads.append(one())
     assert '1 local commits from before this round' in go('gather', url, dest)[1]
+    world()
+    commit('experiment.txt', 'mine\n')  # unpushed work alone is something to do
+    assert 'NOTHING TO DO' not in go('gather', url, dest)[1]
     # In a round that was left half way they can't be told apart, so they are named.
     world(one())
     go('gather', url, dest)
@@ -468,11 +471,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go('hold', state) == (0, 'Held back: 2 commits\n')
     text = go('gather', url, dest)[1]
     assert '2 local commits from before this round' in text and 'local commits from this round' not in text
-    # After the no, a reply can't name a commit nobody sees, and a newer commit needs its own answer.
-    for named in (f'=== reply T1\nFixed in {sha[:7]}\n=== summary\nDone', f'=== reply T1\nFixed\n=== summary\nDone in {sha}'):
+    # After the no, the draft can't name a commit nobody sees, and check says so too. A newer commit needs its own answer.
+    for named in (f'=== reply T1\nFixed in {sha[:7].upper()}\n=== summary\nDone', f'=== reply T1\nFixed\n=== summary\nDone in {sha}',
+                  f'=== reply T1\nLater\n=== summary\nDone\n=== description\nFixed in {sha[:7]}'):
         write(named)
-        code, text = go('post', state, draft)
-        assert code == 1 and 'names commits that are not on the PR' in text and 't fix.txt' in text and not writes
+        for command in ('check', 'post'):
+            code, text = go(command, state, draft)
+            assert code == 1 and 'names commits that are not on the PR' in text and 't fix.txt' in text and not writes, text
     write('=== reply T1\nLater\n=== summary\nDone')
     commit('more.txt', 'x\n')
     assert 'push first' in go('post', state, draft)[1] and not writes
@@ -481,6 +486,31 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', state, draft)
     assert code == 0 and len(sent_reviews()) == 1 and created_on[-1] == fixed
     assert '2 commits stay local' in text and text.count('new since gather') == 1  # and no waiting for a push that won't come
+
+    # Nor a commit from a side branch that was merged in. What the base has is no secret.
+    world(one())
+    go('gather', url, dest)
+    g('switch', '-qc', 'side')
+    side = commit('side.txt', 'x\n')
+    g('switch', '-q', 'fix/a')
+    g('merge', '-q', '--no-ff', '-m', 'merge side', 'side')
+    go('hold', state)
+    write(f'=== reply T1\nFixed in {side[:7]}\n=== summary\nDone')
+    for command in ('check', 'post'):
+        code, text = go(command, state, draft)
+        assert code == 1 and 't side.txt' in text and not writes, text
+    g('update-ref', 'refs/remotes/origin/main', side)
+    assert go('check', state, draft)[0] == 0
+    g('fetch', '-q', 'origin', '+main:refs/remotes/origin/main')
+    # Nor when the review is out and only the description is left, also after someone else pushed.
+    write('=== reply T1\nLater\n=== summary\nDone\n=== description\nMine')
+    fail_on += ['PATCH']
+    assert go('post', state, draft)[0] == 1 and len(sent_reviews()) == 1
+    write(f'=== reply T1\nLater\n=== summary\nDone\n=== description\nFixed in {side[:7]}')
+    pr['headRefOid'] = g('-C', '../o/r', 'commit-tree', f'{head}^{{tree}}', '-p', head, '-m', 'theirs')  # not fetched yet
+    g('-C', '../o/r', 'update-ref', 'refs/heads/theirs', pr['headRefOid'])
+    code, text = go('post', state, draft)
+    assert code == 1 and 'NOT updated' in text and 't side.txt' in text and pr['body'] == 'Body', text
 
     # What is on the PR is no longer to push or to hold. GitHub shows a push late, and post waits for it.
     world(one())
@@ -561,7 +591,12 @@ with tempfile.TemporaryDirectory() as tmp:
     pr['body'] = 'Edited by a bot'
     assert 'run gather again' in go('post', state, draft)[1]
     text = go('gather', url, dest)[1]
-    assert 'UNFINISHED' in text and 'NOTHING TO DO' not in text
+    assert 'UNFINISHED' in text and 'NOTHING TO DO' not in text and 'word for word' in text and '\n> Done\n' in text
+    write('=== summary\nThe description\n=== description\nMine')
+    code, text = go('check', state, draft)
+    assert code == 0 and f"another review after {sent_reviews()[0]['html_url']}" in text
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    assert 'another review' not in go('check', state, draft)[1]
     # A thread opened since then is not answered by that review, and is named.
     threads.append(two())
     go('gather', url, dest)
@@ -572,17 +607,38 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== summary\nDone\n=== description\nMine, redone')
     code, text = go('post', state, draft)
     assert code == 0 and 'T4 has no reply' in text and len(sent_reviews()) == 1 and pr['body'] == 'Mine, redone'
-    # With a new point to answer it is a new round.
+    # With a new point to answer it is a new round. Without a gather it is not, and check says so like post.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
     fail_on += ['PATCH']
     go('post', state, draft)
+    write('=== reply T1\nFixed\n=== summary\nOther')
+    for command in ('check', 'post'):
+        code, text = go(command, state, draft)
+        assert code == 1 and 'already posted' in text and len(sent_reviews()) == 1
     threads[0]['comments']['nodes'].append(say(61, 'ann', 'not quite'))
     go('gather', url, dest)
     write('=== reply T1\nNow it is\n=== summary\nSecond')
     code, text = go('post', state, draft)
     assert code == 0 and len(sent_reviews()) == 2, text
+
+    # The id of the new review is lost: the round is not over.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on += ['lost id']
+    exits(go, 'post', state, draft)
+    assert 'UNFINISHED' in go('gather', url, dest)[1]
+    # The same PR number in another repository: its unfinished round is kept, a finished one is ignored.
+    with open(state) as f:
+        kept = f.read()
+    rnd.save(state, {**rnd.load(state), 'repo': 'o/other'})
+    assert 'unfinished round of o/other#7' in exits(go, 'gather', url, dest) and rnd.load(state)['repo'] == 'o/other'
+    rnd.save(state, {**rnd.load(state), 'done': True})
+    assert 'UNFINISHED' not in go('gather', url, dest)[1] and rnd.load(state)['repo'] == 'o/r'
+    rnd.save(state, {**json.loads(kept), 'repo': 'O/R'})
+    assert 'UNFINISHED' in go('gather', url, dest)[1]
 
     # Another branch, or a head this branch doesn't have: pushing is not the answer.
     world(one())
@@ -596,6 +652,8 @@ with tempfile.TemporaryDirectory() as tmp:
     for command in ('check', 'post'):
         code, text = go(command, state, draft)
         assert code == 1 and 'someone else pushed' in text and '--force-with-lease' in text and 'push first' not in text and not writes
+    pr['headRefOid'] = 'f' * 40  # never fetched
+    assert 'someone else pushed' in go('post', state, draft)[1] and not writes
 
     # A file name git would escape is still in the diff.
     world(thread('T1', [say(1, 'ann', 'x')], path='café.txt', line=1))
