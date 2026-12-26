@@ -11,9 +11,9 @@ Not `uv run`: this runs inside the PR's checkout, and uv would use a uv.toml and
 gather: fast-forwards the checked-out PR branch, prints the work list with the code at each thread, and refreshes the
 PR discussion in the review context file. Exit 3: not your PR. Exit 4: closed or merged. Exit 5: wrong or dirty worktree.
 check: lints the draft and fails if anyone wrote on the PR since gather. post: one review holding every reply, then the
-description, then the review log. It never pushes, resolves threads or requests reviewers. On retry, only confirmed script
+manual description check, then the review log. It never edits the description, pushes, resolves threads or requests reviewers. On retry, only confirmed script
 writes can be discarded and rebuilt from the draft. A sent review is never sent again. The summary gets one hidden
-line with a timestamp and same-second comment keys for each of the thread, review and issue-comment feeds.
+line with a timestamp and the versions seen during each paginated read of threads, reviews and issue comments.
 hold: marks every unpushed commit as held back, so that gather and check say to ask first, and post can send the replies
 without them, as long as the draft names no such commit.
 
@@ -47,7 +47,7 @@ from snapshot import (
     thread_text,
 )
 
-FIELDS = snapshot.FIELDS + ',reviewRequests,mergeable,isCrossRepository'
+FIELDS = snapshot.FIELDS + ',reviewRequests,mergeable,isCrossRepository,headRepository,updatedAt'
 GUARD = os.path.expanduser('~/.claude/hooks/pr_post_guard.py')
 LOG = os.path.expanduser('~/.claude/review-log.jsonl')
 AROUND = 8
@@ -58,8 +58,8 @@ pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage 
 WORD = r'(?:repl(?:y|ies)|summary|description|logs?)'
 TYPO = re.compile(rf'^[ \t]*(?:(?:^==|===+)[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
 FEEDS = ('thread', 'review', 'comment')
-POINT = (r'(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?'
-         r'(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{12})*)?')
+STAMP = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
+POINT = rf'(?:{STAMP})?(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{{12}})*(?: from: {STAMP})?)?'
 SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \| ({POINT}))? -->\s*\Z')
 SENSITIVE = re.compile(
     r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
@@ -85,7 +85,9 @@ def gql(query, **variables):
 
 
 def login(x):
-    return ((x or {}).get('login') or 'ghost').removesuffix('[bot]')
+    name = (x or {}).get('login') or 'ghost'
+    # GraphQL can omit the suffix that REST uses to distinguish an app from a user.
+    return name + '[bot]' if is_bot(x) and not name.endswith('[bot]') else name
 
 
 def is_bot(user):
@@ -120,7 +122,8 @@ def said_by_others(threads, reviews, comments, me):
                 found[key('thread', c['databaseId'], c['body'])] = (feedback_time(c), login(c['author']), c['body'], t['id'])
     for r in reviews:
         if r['state'] != 'PENDING' and login(r['user']) != me and (r.get('body') or '').strip() and r.get('submitted_at'):
-            found[key('review', r['id'], r['body'])] = (r.get('lastEditedAt') or r['submitted_at'], login(r['user']), r['body'], None)
+            when = max(r['submitted_at'], r.get('lastEditedAt') or '')
+            found[key('review', r['id'], r['body'])] = (when, login(r['user']), r['body'], None)
     for c in comments:
         if login(c['user']) != me:
             when = c.get('updated_at') or c['created_at']
@@ -134,7 +137,7 @@ def outsiders(threads, reviews, comments, me, repo):
     said += [(x['user'], x.get('author_association')) for x in reviews + comments]
     outside, checked = {}, set()
     for who, role in said:
-        name = (who or {}).get('login')
+        name = login(who) if (who or {}).get('login') else None
         if name == me:
             continue
         if not name or role not in ('OWNER', 'MEMBER', 'COLLABORATOR') or name.endswith('[bot]'):
@@ -212,6 +215,15 @@ def sync_branch(pr, remote, n):
         print(f'STOP: this is not {branch}. ' + (f'It is checked out in {where}: run this again from there.' if where
                                                 else 'No worktree has it: ask before creating one.'))
         return None
+    if pr['isCrossRepository']:
+        fork = (pr.get('headRepository') or {}).get('nameWithOwner')
+        upstream = out('for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', f'refs/heads/{branch}')
+        name, _, ref = upstream.partition(' ')
+        url = out('remote', 'get-url', '--all', name) if name and name != '.' else ''
+        if not fork or ref != f'refs/heads/{branch}' or not re.fullmatch(
+                rf'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(fork)}(?:\.git)?/?', url, re.IGNORECASE):
+            print(f'STOP: cannot verify that {branch} tracks this fork PR. Check its upstream repository and branch first.')
+            return None
     new = [x[3:] for x in out('status', '--porcelain', '--untracked-files=normal').splitlines() if x.startswith('??')]
     if new:
         print(f"UNTRACKED, so not in any commit or push. Is one of them part of the change? {', '.join(new[:20])}{' ...' if len(new) > 20 else ''}")
@@ -300,22 +312,27 @@ def unread(t, since, me):
                                          for i, c in enumerate(said))
 
 
-def checkpoints(reviews, me, others):
-    """One checkpoint per independent read. Legacy markers had one timestamp for all three."""
-    marks = [m for r in reviews if login(r['user']) == me and r['state'] != 'PENDING' and (m := SEEN.search(r.get('body') or ''))]
+def checkpoints(reviews, me, others, before=None):
+    """Record versions seen during pagination, not just those on the last page."""
+    marks = [m for r in sorted(reviews, key=lambda r: r.get('submitted_at') or '', reverse=True)
+             if login(r['user']) == me and r['state'] != 'PENDING' and (m := SEEN.search(r.get('body') or ''))]
     since, unseen, points = {}, set(), []
     for i, feed in enumerate(FEEDS, 1):
         saved = [(m[i] if m[i] is not None else m[1]).partition(' keys:') for m in marks]
-        cutoff = since[feed] = max((stamp for stamp, _, _ in saved), default='')
-        keys = [keys for stamp, sep, keys in saved if stamp == cutoff and sep]
-        seen = set(' '.join(keys).split())
+        cutoff, keyed, versions = max(saved, key=lambda p: p[0], default=('', '', ''))
+        since[feed] = cutoff
         times = {k: v[0] for k, v in others.items() if k.startswith(feed + '-')}
-        if marks and not cutoff:  # the previous round saw an empty feed, not a first-ever gather
+        if keyed:
+            keys, _, floor = versions.partition(' from: ')
+            seen = set(keys.split())
+            unseen.update(k for k, at in times.items() if (floor or cutoff) <= at <= cutoff and k not in seen)
+        if marks and not cutoff:  # an empty feed, not a first-ever gather
             unseen.update(times)
-        elif keys:
-            unseen.update(k for k, at in times.items() if at == cutoff and k not in seen)
         newest = max([cutoff, *times.values()])
-        points.append(newest + ' keys:' + ''.join(' ' + k for k in sorted(times) if times[k] == newest))
+        # The PR's updatedAt was read before any page. No edit during the read can predate it.
+        floor = min(newest, before or '1970-01-01T00:00:00Z')
+        versions = ''.join(' ' + k for k in sorted(times) if times[k] >= floor)
+        points.append(newest + ' keys:' + versions + (f' from: {floor}' if floor < newest else ''))
     return since, unseen, ' | '.join(points)
 
 
@@ -331,8 +348,11 @@ def gather(arg, dest):
     repo = repo or gh_json('repo', 'view', '--json', 'nameWithOwner')['nameWithOwner']
     path = os.path.join(dest, f'pr-{n}.json')
     old = load(path) if os.path.exists(path) else {}
-    if old.get('done'):  # that round is over
-        old = {}
+    confirmed = set()
+    if old.get('declined') and old.get('n') == n and old.get('repo', '').lower() == repo.lower():
+        confirmed = set(old.get('held', []))
+    if old.get('done'):
+        old = {}  # every local commit now predates this round, even one made after the last post
     old_repo = old.get('repo')
     if old and (not old_repo or old_repo.lower() != repo.lower()):
         what = f'an unfinished round of {old_repo}#{n}' if old_repo else 'data from another tool'
@@ -360,11 +380,13 @@ def gather(arg, dest):
     merge_base = out('merge-base', base, start)
     touched = set(git('diff', '--name-only', '-z', merge_base, start).stdout.split('\0')[:-1])
     merge = snapshot.merge_tree(base, 'HEAD', '--name-only')
-    since, unseen, marker = checkpoints([r for r in reviews if r['node_id'] not in (old.get('by_hand') or [])], me, others)
+    since, unseen, marker = checkpoints([r for r in reviews if r['node_id'] not in (old.get('by_hand') or [])], me, others, pr.get('updatedAt'))
     revisit = {others[k][3] for k in unseen}
-    focus = re.search(r'#(pullrequestreview|issuecomment)-(\d+)', arg or '')
+    focus = re.search(r'#(pullrequestreview-|issuecomment-|discussion_r)(\d+)\b', arg or '')
     selected = ''
-    if focus and focus[1] == 'pullrequestreview':
+    if focus and focus[1] == 'discussion_r':
+        revisit.update(t['id'] for t in threads for c in t['comments']['nodes'] if c['databaseId'] == int(focus[2]))
+    elif focus and focus[1] == 'pullrequestreview-':
         selected = f'review-{focus[2]}-'
         revisit.update(t['id'] for t in threads for c in t['comments']['nodes']
                        if (c.get('pullRequestReview') or {}).get('databaseId') == int(focus[2]))
@@ -435,7 +457,7 @@ def gather(arg, dest):
                 'marker': marker, 'held': [sha for sha, _ in held],
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
-                'declined': bool(old.get('declined')) and not any(ask and not confirmed for confirmed, ask, _, _ in ahead),
+                'declined': bool(held) and all(sha in confirmed for sha, _ in held),
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'logged', 'by_hand')}})
     print(f'\nContext file: {context}\nEverything, untruncated: {path}')
     return 0
@@ -464,20 +486,39 @@ def save(path, state):
 
 def parse_draft(text):
     """(replies {thread id: body}, {'summary'|'description'|'log': text})"""
-    parts = re.split(r'^=== (reply \S+|summary|description|log)[ \t]*$', text, flags=re.MULTILINE)
-    if parts[0].strip() or len(parts) < 3:
+    sections = {}
+    fence = head = ''
+    for line in text.split('\n'):
+        if fence:
+            if re.fullmatch(r' {0,3}' + fence + fence[0] + r'*[ \t]*', line):
+                fence = ''
+        elif match := re.match(r' {0,3}(`{3,}|~{3,})', line):
+            fence = match[1]
+            if fence[0] == '`' and '`' in line[match.end():]:
+                sys.exit('draft: ambiguous code fence; put the closing backticks on their own line')
+        elif match := re.fullmatch(r'=== (reply \S+|summary|description|log)[ \t]*', line):
+            head = match[1]
+            if head in sections:
+                sys.exit(f'draft: "=== {head}" is there twice')
+            sections[head] = []
+            continue
+        elif TYPO.fullmatch(line):
+            sys.exit(f'draft: "{line.strip()}" under "=== {head}" is not a marker, and would be posted as text')
+        sections.setdefault(head, []).append(line)
+    if fence:
+        sys.exit('draft: unclosed code fence; close it before the next section')
+    if any(line.strip() for line in sections.pop('', [])) or not sections:
         sys.exit('draft: every line must sit under "=== reply <thread id>", "=== summary", "=== description" or "=== log"')
     replies, rest = {}, {}
-    for i in range(1, len(parts), 2):
-        head, body = parts[i:i + 2]
+    for head, lines in sections.items():
         kind, _, tid = head.partition(' ')
-        into, key = (replies, tid) if kind == 'reply' else (rest, kind)
-        if key in into or not body.strip():
-            sys.exit(f'draft: "=== {head}" is {"there twice" if key in into else "empty"}')
-        typo = TYPO.search(body)
-        if typo:
-            sys.exit(f'draft: "{typo[0].strip()}" under "=== {head}" is not a marker, and would be posted as text')
-        into[key] = body.strip()
+        body = '\n'.join(lines).strip()
+        if not body:
+            sys.exit(f'draft: "=== {head}" is empty')
+        if tid:
+            replies[tid] = body
+        else:
+            rest[kind] = body
     if 'summary' not in rest:
         sys.exit('draft: "=== summary" is missing')
     return replies, rest
@@ -527,7 +568,15 @@ def problems(state, replies, rest, now, posting):
     bad += description_problems(state, rest, body)
     notes = newer(state) if sent_already else []
     seen = set(state['seen'])
-    for k, (_, who, text, tid) in said_by_others(threads, reviews, comments, state['me'] if sent_already else None).items():
+    current = said_by_others(threads, reviews, comments, state['me'] if sent_already else None)
+    if not sent_already:
+        # Compare identities, not body hashes: an edit is new feedback, not a withdrawal.
+        remaining = {k.rsplit('-', 1)[0] for k in current}
+        for k in seen:
+            identity = k.rsplit('-', 1)[0]
+            if k.startswith(('comment-', 'review-')) and identity not in remaining:
+                bad.append(f'{identity} was deleted or cleared: run gather again')
+    for k, (_, who, text, tid) in current.items():
         if k not in seen:
             # Once pushed, bots answer the push itself. Only a new comment in a thread I'm replying to can make a reply wrong
             (notes if sent_already or (posting and tid not in replies) else bad).append(
@@ -561,7 +610,7 @@ def unsent_problems(state, reviews):
                         'Review the pending text on GitHub before retrying. Nothing was deleted.']
         written = [r['body']] if r.get('body') else []
         written += [body for tid, cid, body in r['unsent']
-                    if not cid or sent.get('ids', {}).get(tid) != cid or same(sent['replies'][tid]) != same(body)]
+                    if not cid or sent.get('ids', {}).get(tid) != cid or sent['replies'][tid] != body.replace('\r\n', '\n')]
         if not ours and (written or not state.get('creating')):  # with creating, its id never reached us
             return ['you have an unsubmitted review on this PR that this script did not start. Submit or discard it first.']
         if written:
@@ -671,16 +720,22 @@ def send_review(path, state, replies, rest):
                    'pullRequestReviewThreadId:$t,body:$b}){comment{id}}}', r=state['pending'], t=tid, b=reply)
         text['ids'][tid] = data['addPullRequestReviewThreadReply']['comment']['id']
         save(path, state)
-    if replies:
-        # A correction can arrive while we write the pending replies. Ignore only our own confirmed writes.
-        def answered(threads):
-            return {t['id']: [(c['databaseId'], c['body']) for c in t['comments']['nodes']
-                              if not c.get('id') or c['id'] != text['ids'][t['id']] or c['body'] != replies[t['id']]]
-                    for t in threads if t['id'] in replies}
-        current = snapshot.fetch_threads(state['repo'], state['n'])[1]
-        if answered(current) != answered(state['threads']):
-            print('NOT READY: an answered thread changed during posting. Review left pending: run gather again')
-            return None
+    # Submission publishes the entire pending review, even when our draft is summary-only.
+    reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
+    pending = next((r for r in reviews if r['node_id'] == state['pending'] and r['state'] == 'PENDING'), None)
+    current = snapshot.drop_unsent(snapshot.fetch_threads(state['repo'], state['n'])[1], reviews)
+    expected = {(tid, text['ids'][tid], body) for tid, body in replies.items()}
+    if (not pending or login(pending['user']) != state['me'] or pending.get('body') or not all(text['ids'].values())
+            or len(pending['unsent']) != len(expected)
+            or {(tid, cid, body.replace('\r\n', '\n')) for tid, cid, body in pending['unsent']} != expected):
+        print('NOT READY: pending review does not match the approved replies. Nothing submitted; inspect it on GitHub.')
+        return None
+
+    def answered(threads):
+        return {t['id']: [(c['databaseId'], c['body']) for c in t['comments']['nodes']] for t in threads if t['id'] in replies}
+    if answered(current) != answered(state['threads']):
+        print('NOT READY: an answered thread changed during posting. Review left pending: run gather again')
+        return None
     marker = state['marker'] if 'marker' in state else state['newest']  # unfinished legacy round
     if 'boundary' in state:
         marker += ' keys:' + ''.join(' ' + key for key in state['boundary'])
@@ -734,14 +789,13 @@ def post(path, draft):
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1
         require_account(state)  # description-only retries skip send_review and its check
-        r = subprocess.run(['gh', 'api', '-X', 'PATCH', f"repos/{state['repo']}/pulls/{state['n']}", '--input', '-'],
-                           input=json.dumps({'body': rest['description']}), capture_output=True, text=True, check=False)
-        if r.returncode or same(json.loads(r.stdout)['body']) != same(rest['description']):
-            print(f'The review is posted, but the description is NOT updated: {r.stderr.strip()[:300]}\nRun this again.')
-            return 1
-        print('Description updated')
-    if rows and not state.get('logged'):
-        # The log append can succeed even when saving logged=True fails. Each review owns one slot per draft row.
+        # A read followed by an unconditional PATCH can silently erase an intervening edit.
+        print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
+              'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the log.')
+        return 1
+    if not state.get('logged') and (rows or os.path.isfile(LOG)):
+        # The append can succeed before the checkpoint. Include one extra slot to detect a shortened retry.
+        slots = {hashlib.sha256(f"{sent['url']}:{i}".encode()).hexdigest(): i for i in range(len(rows) + 1)}
         with open(LOG, 'a+') as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             f.seek(0)
@@ -752,15 +806,23 @@ def post(path, draft):
                     row = json.loads(line)
                 except ValueError:  # unrelated malformed or interrupted log entry
                     continue
-                if isinstance(row, dict) and isinstance(row.get('decision_id'), str):
-                    recorded.add(row['decision_id'])
-            if line and not line.endswith('\n'):
+                if not isinstance(row, dict) or not isinstance(row.get('decision_id'), str):
+                    continue
+                key = row.pop('decision_id')
+                if key not in slots:
+                    continue
+                i = slots[key]
+                # An identical retry tomorrow still belongs to the original log date.
+                if i == len(rows) or row != {**rows[i], 'date': row.get('date')}:
+                    print(f'Log conflict: decision {i + 1} for {sent["url"]} already differs. Reconcile the draft with {LOG} and retry.')
+                    return 1
+                recorded.add(key)
+            if rows and line and not line.endswith('\n'):
                 f.write('\n')
-            for i, row in enumerate(rows):
-                key = hashlib.sha256(f"{sent['url']}:{i}".encode()).hexdigest()
-                if key not in recorded:
-                    f.write(json.dumps({**row, 'decision_id': key}) + '\n')
-        state['logged'] = True
+            for key, i in slots.items():
+                if i < len(rows) and key not in recorded:
+                    f.write(json.dumps({**rows[i], 'decision_id': key}) + '\n')
+        state['logged'] = bool(rows)
     state['done'] = True
     save(path, state)
     for _ in range(10):  # GitHub works out mergeability and starts checks after the push
@@ -823,7 +885,7 @@ def main(argv):
         if ready:
             pr, now = ready
             if already_sent(state, replies, rest):
-                print('The review is already out: post only finishes the description and the log')
+                print('The review is already out: post only verifies the manual description edit and finishes the log')
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')
@@ -834,7 +896,7 @@ def main(argv):
             print(f'Checked SHA: {checked}')
             if blocks:
                 print('Do not auto-push (ask before pushing): ' + '; '.join(blocks))
-            print(f"Ready: {len(replies)} replies, summary{', description' if 'description' in rest else ''}. Commits to push:\n"
+            print(f"Ready: {len(replies)} replies, summary{', manual description edit' if 'description' in rest else ''}. Commits to push:\n"
                   + ('\n'.join(line + (' (from before this round or held back: ask first)' if back else '') for _, back, _, line in left)
                      or 'none'))
         return 0 if ready else 1

@@ -35,7 +35,7 @@ python3 -I ~/.claude/skills/address-review/scripts/round.py gather '<PR, or empt
 
 Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, unpushed local commits, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
-- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork branch matching the base or default branch (including an unknown default). Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
+- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork branch matching the base or default branch, with an unknown default, or without a verified upstream matching the fork and ref. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
 - **`NOTHING TO DO`:** say so and stop. **`UNFINISHED`:** the last `post` stopped half way. Finish what it names in this round, even if nothing else is new.
 - The work list is every thread it prints, plus each separate point in the review bodies and comments. A thread under `Read again` needs a reply only if the new text asks for one. Ignore bot quota and status messages. A failing check or a conflict is work too.
 
@@ -85,7 +85,7 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
 
 ## 4. Reply
 
-Write one file, `<scratchpad>/address-review/draft.md`. It is what the user reads and exactly what gets posted (`post` adds one hidden line to the summary, which tells the next `gather` where this round stopped reading):
+Write one file, `<scratchpad>/address-review/draft.md`. The replies and summary are posted as shown, plus one hidden checkpoint line on the summary. Keep section markers outside code fences. The description is a proposal for the user to apply manually, and the log stays local:
 
 ```text
 === reply PRRT_abc
@@ -117,13 +117,15 @@ Otherwise leave the commits local and put the push in the question below, with t
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
-- **Post?** Name everything a yes does: the push if it was held back, the number of replies, the description.
+- **Post?** Name everything a yes does: the push if it was held back, the number of replies and the summary. Flag any manual description edit separately.
 - **Whom to re-request?** (`~/.claude/AGENTS.md`, Pull requests) Offer the people who left threads without approving, the code-owner teams, or nobody. Leave this question out, and say why in one line, when the round has no new commits or when nobody is left after removing bots, approvers and anyone already requested.
 
 On yes, in this order:
 
 1. If the push was held back, push only the approved SHA with the explicit remote and refspec above.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names. A pending review is rebuilt only when its contents are confirmed as the script's; never discard unconfirmed replies. A submitted review is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the summary word for word (another one posts a second review), and redo only the description. Before retrying `post`, show any revised public text (including a description-only edit) and get a fresh yes for it.
+2. `round.py post <the JSON> <draft.md>`: all replies as one review, then verify the description, write the log and report merge state and checks. Never discard unconfirmed replies. If the review is out, keep the summary word for word (another one posts a second review).
+   - If the proposed description isn't on GitHub yet, stop and ask the user to merge it manually in GitHub. Never overwrite the description by API or CLI: an intervening edit could be lost. Retry `post` once the text matches, or omit `=== description` if the user confirms they handled it separately.
+   - If the description changed meanwhile, run `gather` again and redo only the proposal on the current text. Show any revised public text and get a fresh yes before retrying.
 3. On `CONFLICTING`, or if `post` reports `0 started` (including `EXPECTED` checks only) although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 

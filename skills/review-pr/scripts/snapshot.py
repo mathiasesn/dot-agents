@@ -23,10 +23,10 @@ id isResolved isOutdated path line originalLine diffSide comments(first:100){tot
 timelineItems(last:20,itemTypes:[BASE_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){
 nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEvent{createdAt}
 ...on AutomaticBaseChangeSucceededEvent{createdAt}}}}}}
-fragment C on PullRequestReviewComment{id databaseId author{login} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id databaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
-fragment C on PullRequestReviewComment{id databaseId author{login} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{id databaseId author{login type:__typename} authorAssociation body createdAt publishedAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 FIELDS = ('number,title,body,url,state,isDraft,author,labels,reviewDecision,baseRefName,headRefName,headRefOid,'
           'statusCheckRollup')
 BAD_CHECKS = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}
