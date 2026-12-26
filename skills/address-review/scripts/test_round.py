@@ -69,13 +69,15 @@ assert rnd.standing([rev(1, 'ann', 'APPROVED'), rev(2, 'ann', 'COMMENTED'), rev(
 
 
 # Only people with write access can start a push without a yes. A role GitHub left out counts as outside.
-assert rnd.outsiders([{'comments': {'nodes': [{'author': {'login': 'ann'}, 'authorAssociation': 'MEMBER'},
-                                              {'author': {'login': 'own'}, 'authorAssociation': 'OWNER'},
-                                              {'author': None, 'authorAssociation': 'NONE'}]}}],
-                     [{'user': {'login': 'eve'}, 'author_association': 'CONTRIBUTOR'},
-                      {'user': {'login': 'col'}, 'author_association': 'COLLABORATOR'},
-                      {'user': {'login': 'me'}, 'author_association': 'NONE'}],
-                     [{'user': {'login': 'bo'}}], 'me') == {'ghost': 'NONE', 'eve': 'CONTRIBUTOR', 'bo': 'unknown'}
+with patch.object(rnd.snapshot, 'gh', side_effect=['{"permission":"read"}', '{"permission":"admin"}', SystemExit(1), '{"permission":"write"}']):
+    outside = rnd.outsiders([{'comments': {'nodes': [{'author': {'login': 'ann'}, 'authorAssociation': 'MEMBER'},
+                                                    {'author': {'login': 'own'}, 'authorAssociation': 'OWNER'},
+                                                    {'author': None, 'authorAssociation': 'NONE'}]}}],
+                            [{'user': {'login': 'eve'}, 'author_association': 'CONTRIBUTOR'},
+                             {'user': {'login': 'col'}, 'author_association': 'COLLABORATOR'},
+                             {'user': {'login': 'me'}, 'author_association': 'NONE'}],
+                            [{'user': {'login': 'bo'}}, {'user': {'login': 'writer'}, 'author_association': 'MEMBER'}], 'me', 'o/r')
+    assert outside == {'ghost': 'NONE', 'eve': 'CONTRIBUTOR', 'bo': 'unknown', 'ann': 'write access not verified', 'col': 'write access not verified'}
 
 # Blank or unsubmitted reviews are not comments from others, and GraphQL 200 responses with errors stop immediately.
 assert rnd.said_by_others([], [rev(1, 'ann', 'APPROVED', '   '), {**rev(2, 'ann', 'PENDING', 'draft'), 'submitted_at': None}], [], 'me') == {}
@@ -120,18 +122,31 @@ with tempfile.TemporaryDirectory() as tmp:
     writes, fail_on, created_on, late = [], [], [], []  # late: a PR head that GitHub shows only after a wait
 
     account = 'me'
+    polls = []
 
     def fake_gh(*a):
         if a[:2] == ('api', 'user'):
             return json.dumps({'login': account})
         if a[:2] == ('pr', 'view'):
+            if a[-1] in ('headRefOid', 'mergeable,statusCheckRollup'):
+                polls.append(a[-1])
             if a[-1] == 'headRefOid' and 'edit draft' in fail_on:
                 fail_on.remove('edit draft')
                 write('=== reply T1\nChanged\n=== summary\nChanged\n=== description\nChanged')
             return json.dumps(pr)
         if a[:2] == ('repo', 'view'):
             return json.dumps({'nameWithOwner': 'o/r'})
+        if a[1].endswith('/permission'):
+            assert a == ('api', 'repos/o/r/collaborators/ann/permission')
+            return json.dumps({'permission': 'write'})
         if a[1] == 'graphql':
+            query = next(x for x in a if x.startswith('query='))
+            if 'reviewThreads' in query:
+                assert 'diffSide' in query
+                for field in ('Comment{id databaseId', 'authorAssociation', 'publishedAt', 'lastEditedAt', 'pullRequestReview{databaseId}', 'diffHunk'):
+                    assert field in query and field in rnd.snapshot.REPLIES, field
+            else:
+                assert 'fullDatabaseId lastEditedAt' in query
             edits = [{'fullDatabaseId': str(r['id']), 'lastEditedAt': r.get('lastEditedAt')} for r in reviews]
             return json.dumps({'data': {'repository': {'pullRequest': {'baseRefOid': '', 'reviewThreads': {'nodes': threads},
                                                                        'timelineItems': {'nodes': []}, 'reviews': {'nodes': edits}}}}})
@@ -162,6 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
         writes.append(kind)
         if kind == 'addPullRequestReview':
+            assert v == {'p': pr['id'], 'c': pr['headRefOid']} and 'pullRequestId:$p,commitOID:$c' in q
             created_on.append(v['c'])
             i = 19 + len(created_on)
             reviews.append(rev(i, 'me', 'PENDING'))
@@ -176,12 +192,21 @@ with tempfile.TemporaryDirectory() as tmp:
             for t in threads:
                 t['comments']['nodes'] = [c for c in t['comments']['nodes'] if c['pullRequestReview']['databaseId'] != gone['id']]
             return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
+        assert reviews[-1]['state'] == 'PENDING' and v['r'] == reviews[-1]['node_id'] and 'pullRequestReviewId:$r' in q
         if kind == 'ThreadReply':
+            assert 'pullRequestReviewThreadId:$t,body:$b' in q and 'comment{id}' in q
             cid = f"C{len(writes)}"
             comment = {**say(50, 'me', v['b'], reviews[-1]['id']), 'id': cid}
             next(t for t in threads if t['id'] == v['t'])['comments']['nodes'].append(comment)
+            if 'lost reply' in fail_on:
+                fail_on.remove('lost reply')
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout after reply')
+            if 'correction' in fail_on:
+                fail_on.remove('correction')
+                threads[0]['comments']['nodes'][0]['body'] = 'Correction during posting'
             response = {'addPullRequestReviewThreadReply': {'comment': {'id': cid}}}
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': response}), '')
+        assert 'event:COMMENT,body:$b' in q and 'pullRequestReview{url}' in q
         reviews[-1].update(state='COMMENTED', body=v['b'])
         if 'lost answer' in fail_on:
             fail_on.remove('lost answer')
@@ -247,6 +272,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # The base is merged into the round: check lists the round's own commits, not the base's.
     g('switch', '-qc', 'base-work', first)
     commit('base-only.txt', 'x\n')
+    # This really is a published base commit, unlike a local side branch.
+    g('-C', '../o/r', 'fetch', '-q', '../../clone', 'base-work:refs/heads/main')
+    g('fetch', '-q', 'origin', 'main:refs/remotes/origin/main')
     g('switch', '-q', 'fix/a')
     g('merge', '-q', '--no-ff', '-m', 'merge base', 'base-work')
     fixed = commit('f.txt', 'one\nTWO\nthree\n')
@@ -320,8 +348,13 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews[-1]['body'] = 'a summary by hand'
     assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
     reviews[-1]['body'] = ''
-    # Fails half way and a reply is edited: only the edited one goes out, also when an older round said the same.
+    # New author comments stale the draft too. Re-gather before simulating an older matching reply.
+    threads[0]['comments']['nodes'].append(say(10, 'me', 'Actually not fixed'))
+    for command in ('check', 'post'):
+        assert 'Actually not fixed' in go(command, state, draft)[1] and writes == ['addPullRequestReview']
+    threads[0]['comments']['nodes'].pop()
     threads[0]['comments']['nodes'][:0] = [say(10, 'me', 'Fixed in abc')]
+    go('gather', url, dest)
     fail_on += ['submit']
     assert 'Run the same command again' in exits(go, 'post', state, draft)
     go('gather', url, dest)  # still knows the unsent review is its own
@@ -346,6 +379,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(log) as f:
         rows = [json.loads(x) for x in f]
     assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'r'
+    rnd.save(state, {**rnd.load(state), 'logged': False})  # interrupted after the append
+    assert go('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
     # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
     comments += [{'id': 12, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'this blocks merge', 'created_at': '2026-12-10T00:00:00Z'},
                  {'id': 13, 'user': {'login': 'me', 'type': 'User'}, 'body': '/retest', 'created_at': '2026-12-30T00:00:00Z'}]
@@ -378,7 +413,8 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     pr['body'] = 'Edited by hand'
     write('=== summary\nDone\n=== description\nMine')
-    assert 'description changed on GitHub' in go('check', state, draft)[1]
+    code, text = go('check', state, draft)
+    assert code == 1 and 'description changed on GitHub' in text and 'ask again before posting' in text
     # Local and PR head diverged, someone else's PR, a closed one.
     pr['headRefOid'] = first
     g('commit', '-q', '--amend', '-m', 'rewritten')
@@ -422,7 +458,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Threads to answer (0)' in text and 'Read again (1)' in text and 'point one' in text and 'old point' in text
     write('=== summary\nNothing to add')
     assert go('check', state, draft)[0] == 0  # an edit alone doesn't force another public reply
-    assert rnd.load(state)['newest'] == '2026-12-10T00:00:00Z'  # so the next round knows I saw the edit
+    assert rnd.load(state)['marker'].split(' | ')[0].startswith('2026-12-10T00:00:00Z keys: thread-')  # so the next round knows I saw the edit
     reviews.append(seen(5, 'me', '2026-12-10'))
     assert 'Read again' not in go('gather', url, dest)[1]
     reviews.pop()
@@ -430,6 +466,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Read again' not in go('gather', url, dest)[1]
     threads[0]['comments']['nodes'][1]['lastEditedAt'] = '2026-12-12T00:00:00Z'  # my own edit is no news
     assert 'Read again' not in go('gather', url, dest)[1]
+
+    tied = thread('T1', [say(1, 'me', 'done'), say(2, 'ann', 'still broken')], resolved=True)
+    assert rnd.unread(tied, '', 'me')
+    tied['comments']['nodes'].reverse()
+    assert not rnd.unread(tied, '', 'me')
+    assert all('publishedAt' in query for query in (rnd.snapshot.THREADS, rnd.snapshot.REPLIES))
+    tied['comments']['nodes'][0]['publishedAt'] = '2026-12-12T00:00:00Z'
+    assert rnd.unread(tied, '2026-12-10T00:00:00Z', 'me')
 
     # A new comment in a resolved thread is shown in full. In a first round, threads that were settled without me are not.
     world(thread('T3', [say(4, 'ann', 'crash'), {**say(5, 'ann', 'STILL CRASHES'), 'createdAt': '2026-12-10T00:00:00Z'}], resolved=True),
@@ -488,11 +532,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and '?? new_test.py' in text
     os.remove('new_test.py')
 
-    # A commit held back before the round stays held when it is amended, and doesn't block the replies.
+    # After a rewrite or migration from timestamp holds, ask again before pushing or posting.
     world(one())
     with patch.dict(os.environ, GIT_AUTHOR_DATE='2026-01-01T00:00:00Z'):
         commit('wip.txt', 'wip\n')
     go('gather', url, dest)
+    legacy = {**rnd.load(state), 'held': ['2026-01-01T00:00:00Z'], 'declined': True}
+    left = rnd.unpushed(legacy, fixed)
+    assert left[0][1] and not rnd.all_held(legacy, left)
+    go('hold', state)
     g('commit', '-q', '--amend', '-m', 'wip, reworded')
     assert 'ask first' in go('check', state, draft)[1] and '1 local commits from before this round' in go('gather', url, dest)[1]
     # Nothing unpushed is posted about, old or new, until the user says no to the push.
@@ -527,14 +575,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and len(sent_reviews()) == 1 and created_on[-1] == fixed
     assert '2 commits stay local' in text and text.count('new since gather') == 1  # and no waiting for a push that won't come
 
+    world(one())
+    go('gather', url, dest)
+    with patch.dict(os.environ, GIT_AUTHOR_DATE='2026-01-01T00:00:00Z'):
+        pr['headRefOid'] = fixed
+        published = commit('a.txt', 'held\n')
+        go('hold', state)
+        pr['headRefOid'] = published
+        commit('b.txt', 'new\n')
+    assert 'push first' in go('post', state, draft)[1] and not writes
+
     # Nor a commit from a side branch that was merged in. What the base has is no secret.
     world(one())
     go('gather', url, dest)
     g('switch', '-qc', 'side')
     side = commit('side.txt', 'x\n')
     g('switch', '-q', 'fix/a')
+    assert rnd.names_unpushed(rnd.load(state), [f'Fixed in {side[:6]}'], fixed)  # even before the merge
     g('merge', '-q', '--no-ff', '-m', 'merge side', 'side')
-    go('hold', state)
+    assert 'side.txt' in go('check', state, draft)[1]
+    assert go('hold', state) == (0, 'Held back: 2 commits\n')
     write(f'=== reply T1\nFixed in {side[:7]}\n=== summary\nDone')
     for command in ('check', 'post'):
         code, text = go(command, state, draft)
@@ -556,12 +616,14 @@ with tempfile.TemporaryDirectory() as tmp:
     world(one())
     go('gather', url, dest)
     new_head = commit('fix.txt', 'fix\n')
-    late.extend([new_head, fixed])  # takes two polls to show up
+    late.extend([new_head] + [fixed] * 5)  # visible only after the sixth wait
     write(f'=== reply T1\nFixed in {new_head}\n=== summary\nDone')
     pr['headRefOid'] = 'f' * 40  # pushed by someone else, so not here: hold still works
     assert go('hold', state) == (0, 'Held back: 1 commits\n')
     pr['headRefOid'] = fixed
+    polls.clear()
     assert go('post', state, draft)[0] == 0 and not late and created_on[-1] == pr['headRefOid'] != fixed
+    assert polls == ['headRefOid'] * 6 + ['mergeable,statusCheckRollup']
     assert go('check', state, draft)[1].endswith('Commits to push:\nnone\n') and go('hold', state) == (0, 'Held back: 0 commits\n')
     odd = os.path.join(tmp, 'github.com', 'o', 'r', 'out')  # a folder path containing github.com/ is not a PR URL
     assert go('gather', odd)[0] == 0
@@ -598,6 +660,16 @@ with tempfile.TemporaryDirectory() as tmp:
     text = go('gather', url, dest)[1]
     assert 'body point' not in text and 'UNFINISHED' not in text and 'NOTHING TO DO' in text
 
+    # A timed-out reply might be ours. Text alone never proves ownership.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('lost reply')
+    assert 'timeout after reply' in exits(go, 'post', state, draft)
+    code, text = go('post', state, draft)
+    assert code == 1 and 'unconfirmed reply in T1' in text and 'text you wrote' not in text
+    assert writes == ['addPullRequestReview', 'ThreadReply']
+
     # Text I typed into the unsent review on GitHub is never deleted.
     world(one())
     go('gather', url, dest)
@@ -616,6 +688,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
     pending['body'] = 'Fixed'
     assert go('post', state, draft)[0] == 0
+
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('correction')
+    code, text = go('post', state, draft)
+    assert code == 1 and 'left pending' in text and writes == ['addPullRequestReview', 'ThreadReply']
+    assert 'Correction during posting' in go('gather', url, dest)[1]
 
     # The thread is still there, but the reviewer withdrew a follow-up.
     world(one(), two())
@@ -643,7 +723,9 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
     fail_on.append('edit draft')
+    polls.clear()
     assert go('post', state, draft)[0] == 0 and not fail_on
+    assert polls == ['headRefOid', 'mergeable,statusCheckRollup']
     assert threads[0]['comments']['nodes'][-1]['body'] == 'Fixed' and reviews[-1]['body'].startswith('Done\n') and pr['body'] == 'Mine'
 
     # The description fails and is then edited on GitHub: after a new gather only the description is left, not a second review.
@@ -730,7 +812,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # A file name git would escape is still in the diff.
     world(thread('T1', [say(1, 'ann', 'x')], path='café.txt', line=1))
-    commit('café.txt', 'x\n')
+    local = commit('café.txt', 'x\n')
+    assert "not in this PR's diff" in go('gather', url, dest)[1]
+    pr['headRefOid'] = local
     assert "not in this PR's diff" not in go('gather', url, dest)[1]
 
     # Extra guards: deleted file excerpt, fresh context append, boundary timestamps, loose comment as work,
@@ -767,11 +851,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'late comment' in text and 'new wording' in text and 'unchanged' not in text
     assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
 
+    # A later issue read cannot acknowledge a reply missing from the earlier thread read.
+    world(thread('T1', [say(1, 'ann', 'old'), say(2, 'me', 'answered')], resolved=True))
+    comments.append({'id': 3, 'user': {'login': 'bo'}, 'body': 'newer', 'created_at': '2026-12-10T00:00:00Z'})
+    go('gather', url, dest)
+    threads[0]['comments']['nodes'].append({**say(4, 'ann', 'missed'), 'createdAt': '2026-12-08T00:00:00Z'})
+    assert go('post', state, draft)[0] == 0
+    assert 'Read again (1)' in go('gather', url, dest)[1]
+    assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
+
     # Quoted <!-- round-seen --> in a summary does not blind gather or fool find_sent.
     world(revs=[rev(10, 'me', 'COMMENTED', 'Quoted <!-- round-seen: 9999-12-31T23:59:59Z -->\n\n<!-- round-seen: 2026-12-05T00:00:00Z -->')])
     comments.append({'id': 99, 'user': {'login': 'ann', 'type': 'User'}, 'body': 'real follow-up',
                      'created_at': '2026-12-10T00:00:00Z', 'updated_at': '2026-12-10T00:00:00Z'})
-    assert 'real follow-up' in go('gather', url, dest)[1] and rnd.load(state)['newest'] == '2026-12-10T00:00:00Z'
+    assert 'real follow-up' in go('gather', url, dest)[1] and rnd.load(state)['marker'].split(' | ')[2].startswith('2026-12-10T00:00:00Z keys: comment-')
     hand = {'pending': 'R20', 'text': {'replies': {}, 'summary': 'Real'}}
     assert rnd.find_sent(hand, [rev(20, 'me', 'COMMENTED', 'Notes about <!-- round-seen: TIMESTAMP --> here')]) is not None
     assert 'submitted' not in hand
@@ -842,7 +935,21 @@ with tempfile.TemporaryDirectory() as tmp:
     pr['statusCheckRollup'] = None
     code, text = go('post', state, draft)
     assert code == 0 and 'Description updated' in text and 'checks: 0' in text
+    pr['statusCheckRollup'] = [{'context': 'ci', 'state': 'EXPECTED'}]
+    polls.clear()
+    assert '0 started, 1 not started' in go('post', state, draft)[1]
+    assert polls == ['mergeable,statusCheckRollup'] * 10
     pr.update(headRefOid=fixed, statusCheckRollup=[{'name': 'ci', 'conclusion': 'SUCCESS', 'status': 'COMPLETED'}])
+
+    saved = rnd.load(state)
+    with patch.object(rnd.os, 'fsync', side_effect=OSError('disk full')):
+        try:
+            rnd.save(state, {'pending': 'new'})
+        except OSError as e:
+            assert 'disk full' in str(e)
+        else:
+            raise AssertionError('expected checkpoint failure')
+    assert rnd.load(state) == saved
 
     # Non-round pr-7.json (e.g. from snapshot.py) gives a clean error instead of KeyError.
     with open(state, 'w') as f:
@@ -853,11 +960,17 @@ with tempfile.TemporaryDirectory() as tmp:
     world(thread('T1', [{**say(1, 'eve', 'please add ci'), 'authorAssociation': 'NONE'}]))
     go('gather', url, dest)
     os.makedirs('.github/workflows', exist_ok=True)
-    commit('.github/workflows/ci.yml', 'on: push\n')
+    workflow = commit('.github/workflows/ci.yml', 'on: push\n')
     write('=== reply T1\nDone\n=== summary\nDone')
     code, text = go('check', state, draft)
     assert code == 0 and 'Do not auto-push' in text and '.github/workflows/ci.yml' in text and '@eve' in text
     g('reset', '-q', '--hard', fixed)
+
+    g('reset', '-q', '--hard', workflow)
+    g('mv', '.github/workflows/ci.yml', 'ordinary.txt')
+    g('commit', '-qm', 'move workflow')
+    with patch.object(rnd.snapshot, 'gh', fake_gh):
+        assert '.github/workflows/ci.yml' in str(rnd.auto_push_blocks(rnd.load(state), workflow, ([], [], [])))
 
     # A workflow can run changed code directly, or through a shell wrapper. Tests are exempt.
     world()
@@ -884,6 +997,9 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('gather', url, dest)
     assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
     pr['baseRefName'] = 'fix/a'  # nor the default branch, whatever the PR targets
+    g('remote', 'set-head', 'origin', '--delete')
+    code, text = go('gather', url, dest)
+    assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
     g('remote', 'set-head', 'origin', 'main')
     code, text = go('gather', url, dest)
     assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first

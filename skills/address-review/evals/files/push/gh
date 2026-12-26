@@ -48,6 +48,7 @@ elif a[:1] == ["api"]:
         if text: saved.write_text(text); pr["body"] = text
         out = {**pr, "html_url": pr["url"]}
     elif "user" in a: out = {"login": "sam"}
+    elif "repos/acme/shop/collaborators/dana/permission" in a: out = {"permission": "write"}
     elif "/comments" in s and "issues" not in s and "PATCH" not in a: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
     elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "node_id": "PRR_1", "submitted_at": review["submittedAt"], "commit_id": git("rev-list", "--reverse", "main..feat/batches").split("\n")[0]}]
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}

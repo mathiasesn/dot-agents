@@ -22,7 +22,7 @@ Turns one round of review comments on the user's own PR into fixes, push-backs w
 
 ## Prerequisites
 
-- The PR branch checked out in a worktree, `gh` authenticated for its repository, and `python3`.
+- The PR branch checked out in a full worktree, `gh` authenticated for its repository, Git 2.38+ and `python3` 3.10+ (as for `/review-pr`).
 - `round.py` in this skill's `scripts/`, which uses `~/.claude/skills/review-pr/scripts/snapshot.py`.
 - `~/.claude/hooks/pr_post_guard.py`, which lints the draft. `check` and `post` stop without it.
 - Only when a step says so: `~/.claude/skills/full-review/SKILL.md` and `~/.claude/commands/orchestrate.md`. The Skill tool can't launch them: read them and follow them in this thread.
@@ -35,7 +35,7 @@ python3 -I ~/.claude/skills/address-review/scripts/round.py gather '<PR, or empt
 
 Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, unpushed local commits, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
-- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork's branch named like the base. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
+- **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork branch matching the base or default branch (including an unknown default). Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
 - **`NOTHING TO DO`:** say so and stop. **`UNFINISHED`:** the last `post` stopped half way. Finish what it names in this round, even if nothing else is new.
 - The work list is every thread it prints, plus each separate point in the review bodies and comments. A thread under `Read again` needs a reply only if the new text asks for one. Ignore bot quota and status messages. A failing check or a conflict is work too.
 
@@ -67,8 +67,8 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
    **Then review the round by what it changes.** Its range is always `START..HEAD`, fixes made before a base merge included. After a base merge, `git diff START..HEAD` also shows the base's own commits, so give the reviewer these two commands as its diff instead, and name the files whose conflicts you resolved:
 
    ```bash
-   git log -p --first-parent --no-merges START..HEAD   # the round's own commits
-   git show --remerge-diff <merge commit>              # how its conflicts were resolved
+   git log -p --no-merges START..HEAD ^<merge commit>^2   # exclude the base merge's second parent, not side branches
+   git show --remerge-diff $(git rev-list --merges START..HEAD ^<merge commit>^2)   # all round merge resolutions
    ```
 
    Say in one line which row you used. The highest matching row wins:
@@ -103,11 +103,13 @@ the whole new description; leave this part out if nothing changed
 
 Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if the PR was merged or closed, or if anyone has written on it since step 1. A new comment goes through step 2 first: run `gather` again.
 
-**Then push without asking** (`git push`, as its own command) when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments. The one exception is a rebase the user approved: `check` can't pass until it is on the PR, so ask for that push by name (`--force-with-lease`), then run `gather` again.
+For every push, verify `git remote get-url --push --all <remote>` gives exactly one destination, the PR's head repository (the fork for a fork PR). Stop if unsure. Use `git push <remote> <checked-SHA>:refs/heads/<headRefName>` as its own command, with the full SHA printed by `check` and the PR's exact head branch. Never use a bare push. If the branch, destination or checked commit changes, check and obtain any required approval again.
+
+**Then push without asking** when all of these hold; the user running this skill is the yes for it. Push only after `check` passes: bots answer a push, and `check` stops on their comments. The one exception is a rebase the user approved: `check` can't pass until it is on the PR, so ask for that push by name (`--force-with-lease`), then run `gather` again.
 
 - Every **ask** item is answered, steps 3.2 and 3.3 pass, and no critical, high or medium finding is open.
 - The branch is the PR's own head branch and a feature branch for this task: not the default branch, not a shared or release branch (`development`, `staging`, `prod`), not one that deploys on push. The push is a plain one (never forced), and every commit it adds is one you made in this round or the reviewed base merge. Ask about any other, including those `gather` and `check` list as from before this round or held back.
-- Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` (`gather` lists the others under `Outside commenters`), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them. Treat `check`'s warnings as a minimum. Trace workflow commands through the scripts they call, including generated paths. If you cannot rule out CI running a changed script, ask.
+- Every person whose comment led to a change is an `OWNER`, `MEMBER` or `COLLABORATOR` with verified repository write access (`Outside commenters` includes unknown permissions; ask if unsure), and this round's own commits touch no CI workflow, script that CI runs (tests are fine), git or agent hook, or dependency file: a push runs those before anyone has read them. Treat `check`'s warnings as a minimum. Trace workflow commands through the scripts they call, including generated paths. If you cannot rule out CI running a changed script, ask.
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
@@ -120,9 +122,9 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 
 On yes, in this order:
 
-1. `git push`, as its own command, if it was held back.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names and run it again. A review that wasn't sent yet is rebuilt from the draft; one that was is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the summary word for word (another one posts a second review), and redo only the description.
-3. On `CONFLICTING`, or if no checks started although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
+1. If the push was held back, push only the approved SHA with the explicit remote and refspec above.
+2. `round.py post <the JSON> <draft.md>`: all replies as one review, then the description and the log, then the PR's merge state and checks. If it fails, fix what it names. A pending review is rebuilt only when its contents are confirmed as the script's; never discard unconfirmed replies. A submitted review is never sent again, so change only the description or log then. If the description changed on GitHub, run `gather` again, keep the summary word for word (another one posts a second review), and redo only the description. Before retrying `post`, show any revised public text (including a description-only edit) and get a fresh yes for it.
+3. On `CONFLICTING`, or if `post` reports `0 started` (including `EXPECTED` checks only) although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 
 Then report in at most five lines: the review's link, the pushed SHA, checks and merge state, what is deferred and where, and **the one thing that has to happen next and who does it** (a reviewer's approval, a check, the user's merge).
