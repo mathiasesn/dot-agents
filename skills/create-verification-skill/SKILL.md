@@ -33,13 +33,17 @@ If a missing asset that the app never uses blocks startup, such as a static dir 
 
 ## 2. Write the skill
 
-`<app>` is the repo or app name in kebab-case. Link the skill for Claude Code from the repo root:
+`<app>` is the repo or app name in kebab-case. Create `.agents/skills/verify-<app>/`, then link it for Claude Code from the repo root:
 
 ```bash
-[ -e .claude/skills/verify-<app> ] || { mkdir -p .claude/skills && ln -s ../../.agents/skills/verify-<app> .claude/skills/verify-<app>; }
+p=.claude/skills/verify-<app>
+[ -e "$p" ] && [ ! -L "$p" ] || { mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> "$p"; }
+[ "$p" -ef .agents/skills/verify-<app> ] || echo "$p does not lead to the new skill"
 ```
 
-If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team.
+The command replaces an old link but leaves a real folder alone. If it prints a line, either that real folder holds an older version of this skill, so update the skill there instead, or `.claude/skills` leads to another folder: remove the link the command just made there and tell the user that Claude Code won't load the skill.
+
+If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team. If `.claude` or `.claude/skills` is a link, git can't look behind it: check that link instead.
 
 `SKILL.md` needs frontmatter, or it never registers: `name: verify-<app>`, and a `description` with the app, the surface and when to use it. Then these sections, with real commands from this repo. The only placeholders left are values that launch prints and the arguments of a helper you document:
 
