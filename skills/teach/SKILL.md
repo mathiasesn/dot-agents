@@ -13,8 +13,8 @@ Explain what a thing is, how it works and why it is built that way, in one plain
 
 1. Decide the few things they should walk away understanding. Take them from why they are asking (about to change it, reviewing it, debugging it, new to it) and what they already know. Read both from the conversation; don't quiz them. Skip what they plainly know, and put the depth where their question is.
 2. Read enough code to get your bearings, then let the sibling skills do the digging: `../how/SKILL.md` for how it works, `../why/SKILL.md` for why it is that way. They are manual-only, so the Skill tool can't start them: read each file and use it to gather and check the facts. Section 2 below replaces how they present their answers.
-   - **When the flow runs through more than two or three files**, stop reading once you know which files they are. Start two read-only subagents in the same turn, one with the brief from `how` and one told to follow `why`, and don't trace the code yourself meanwhile.
-   - **When it is smaller, or there are no subagents**, do both yourself. For a small change one of the two may be enough.
+   - **When the flow runs through, or the PR changes, more than two or three files**, stop reading once you know which files they are. For a PR, list its files before you open its diff. This holds for "convince me" too: check the subagents' findings instead of tracing it all yourself. Start two read-only subagents in the same turn, one with the brief from `how` minus its word limit and one told to follow `why`, and don't trace the code yourself meanwhile.
+   - **When it is smaller, or there are no subagents**, do both yourself. For a small change either half can be a sentence.
    - Read the PR discussions as well as the commits before you say the record is silent.
 3. Keep `why`'s confidence wording when you blend the two. "The author wrote", "I infer" and "the record doesn't say" are findings, not style. Reword everything else freely.
 
