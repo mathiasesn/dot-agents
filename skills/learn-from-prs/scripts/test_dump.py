@@ -87,7 +87,8 @@ class DumpShTests(unittest.TestCase):
         bindir.mkdir()
         outdir.mkdir()
         if pre_create_index:
-            (outdir / "index.tsv").write_text("stale/repo\t9\tauthored\tme\tOPEN\tStale\n")
+            (outdir / "index.tsv").write_text("prev/repo\t9\tauthored\tme\tOPEN\tPrev\n")
+            (outdir / "failed.txt").write_text("prev/repo#9\n")
         fake_gh = bindir / "gh"
         fake_gh.write_text(FAKE_GH)
         fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
@@ -106,13 +107,23 @@ class DumpShTests(unittest.TestCase):
         )
         return proc, outdir
 
-    def test_failed_pagination_does_not_publish_index(self):
-        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=True)
+    def test_failed_fresh_dump_does_not_publish_index(self):
+        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=False)
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(
             (outdir / "index.tsv").exists(),
-            "failed dump.sh must not leave a stale or partial index.tsv behind",
+            "failed dump.sh must not publish a partial index.tsv",
         )
+        self.assertFalse((outdir / "failed.txt").exists())
+
+    def test_failed_refresh_preserves_existing_index(self):
+        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(
+            (outdir / "index.tsv").read_text(),
+            "prev/repo\t9\tauthored\tme\tOPEN\tPrev\n",
+        )
+        self.assertEqual((outdir / "failed.txt").read_text(), "prev/repo#9\n")
 
     def test_null_and_empty_author_preserve_index_columns(self):
         proc, outdir = self._run_dump("null_author", ["acme/widget"])
@@ -127,7 +138,9 @@ class DumpShTests(unittest.TestCase):
         )
 
     def test_multi_repo_happy_path_and_limit_1000(self):
-        proc, outdir = self._run_dump("multi_repo", ["acme/one", "acme/two"], expect_limit="1000")
+        proc, outdir = self._run_dump(
+            "multi_repo", ["acme/one", "acme/two"], expect_limit="1000", pre_create_index=True
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = [line.split("\t") for line in (outdir / "index.tsv").read_text().splitlines()]
         self.assertEqual(
@@ -137,6 +150,9 @@ class DumpShTests(unittest.TestCase):
                 ["acme/two", "2", "authored", "alice", "OPEN", "Two"],
             ],
         )
+        self.assertEqual((outdir / "failed.txt").read_text(), "")
+        self.assertFalse((outdir / "index.tsv.tmp").exists())
+        self.assertFalse((outdir / "failed.txt.tmp").exists())
         self.assertTrue((outdir / "acme_one-1.txt").is_file())
         self.assertTrue((outdir / "acme_two-2.txt").is_file())
 
