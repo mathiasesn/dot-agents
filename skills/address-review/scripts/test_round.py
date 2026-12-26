@@ -871,6 +871,18 @@ with tempfile.TemporaryDirectory() as tmp:
     write(f'=== summary\nNo action\n=== log\n{json.dumps(row)}\n{json.dumps(row)}')
     assert 'invalid status skip' in go('check', state, draft)[1]  # twice
     write(skip)
+    # Once the review is staged, the bot may change its status: that is for the next round.
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    quota['body'] = 'Review finished: fix the crash'
+    go('gather', url, dest)
+    code, text = go('check', state, draft)
+    assert code == 0 and 'T1 has no reply in the staged review' in text
+    reviews.clear()
+    writes.clear()
+    quota['body'] = 'Rate limit reached, retry later'
+    go('discard', state)
+    go('gather', url, dest)
     quota['body'] = 'Review pending'
     assert 'invalid status skip' in approved('post', state, draft)[1] and not writes
     for item in (say(2, 'ann', 'Review pending'), {**quota, 'body': 'Review pending. Fix the crash'}):
@@ -1454,6 +1466,57 @@ with tempfile.TemporaryDirectory() as tmp:
         assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a'], stop
         open(log, 'w').close()
 
+    # What comes after staging belongs to the next round: a new thread, a status that changed, a comment, a merge. Only the
+    # exact staged draft may go on, and post still hands out the body.
+    for event in ('gather', 'no gather', 'MERGED', 'CLOSED'):
+        world(one())
+        go('gather', url, dest)
+        write(plan)
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6
+        threads.append(two())
+        comments.append({'id': 9, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'what about four?', 'created_at': '2026-12-31T00:00:00Z'})
+        if event in ('MERGED', 'CLOSED'):
+            pr['state'] = event
+        if event != 'no gather':
+            assert 'UNFINISHED' in go('gather', url, dest)[1]
+            write(printed())
+        code, text = go('check', state, draft)
+        assert code == 0 and (event in ('MERGED', 'CLOSED')) == (event.lower() + ' now' in text), text
+        assert event != 'gather' or 'T4 has no reply in the staged review' in text
+        write(plan + 'more')
+        assert go('check', state, draft)[0] == 1
+        write(plan)
+        fail_on.append('pause')
+        code, text = approved('post', state, draft)
+        assert code == 6 and 'submit as Comment' in text and '<!-- round-seen:' in text
+        assert approved('post', state, draft)[0] == 0
+        pr['state'] = 'OPEN'
+        text = go('gather', url, dest)[1]
+        assert 'Threads to answer (1)' in text and 'what about four?' in text
+
+    # Partly staged, then merged: nothing more is written, and check names the way out.
+    world(one(), two())
+    go('gather', url, dest)
+    write(both)
+    fail_on.append('denied')
+    exits(approved, 'post', state, draft)
+    pr['state'] = 'MERGED'
+    assert 'partly staged; to start over' in go('check', state, draft)[1] and approved('post', state, draft)[0] == 1
+
+    # accept keeps knowing that the decisions of the same review are logged.
+    world(one())
+    go('gather', url, dest)
+    write(full)
+    assert approved('post', state, draft)[0] == 1
+    threads[0]['comments']['nodes'][-1]['body'] = 'Reworded'
+    go('accept', state)
+    threads[0]['comments']['nodes'].append(say(70, 'ann', 'still broken', 2))
+    go('gather', url, dest)
+    write('=== reply T1\nNow it is\n=== summary\nSecond')
+    assert go('check', state, draft)[0] == 0
+    open(log, 'w').close()
+
     # The PR was merged before the round was finished: the draft and the JSON are still named, and they work.
     world(one())
     go('gather', url, dest)
@@ -1767,7 +1830,9 @@ with tempfile.TemporaryDirectory() as tmp:
         os.makedirs(os.path.dirname(runner) or '.', exist_ok=True)
         commit(runner, f'run_{i}\n')
         assert rnd.ci_scripts([f'run_{i}', 'other']) == {f'run_{i}'}, runner
-    for i, other in enumerate(('notes.txt', '.claude/notes.md', 'package-lock.json')):  # these run nothing
+    commit('names.sh', 'test -f SKILL.md && test -f logo.PNG\n')
+    assert not rnd.ci_scripts(['x/SKILL.md', 'logo.PNG'])
+    for i, other in enumerate(('.github/CODEOWNERS', 'LICENSE', 'notes.txt', '.claude/notes.md', 'package-lock.json')):  # these run nothing
         os.makedirs(os.path.dirname(other) or '.', exist_ok=True)
         commit(other, f'idle_{i}\n')
         assert not rnd.ci_scripts([f'idle_{i}']), other

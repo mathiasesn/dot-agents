@@ -78,7 +78,9 @@ SENSITIVE = re.compile(
 )
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
 CONFIG = re.compile(r'\.(?:ya?ml|toml|json|ini|cfg|conf|mk|just|gradle|kts|xml|sh|bash)$|(?:^|/)[^/.]+$')
-NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml)$')
+NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|CODEOWNERS|LICENSE)$')
+# Changed files that nothing can run, wherever they are named.
+DOC = re.compile(r'\.(?:md|rst|png|jpe?g|gif|svg|ico|webp|pdf)$', re.IGNORECASE)
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
 
@@ -718,11 +720,15 @@ def bot_status(thread):
         c['body'].strip(), re.IGNORECASE) for c in nodes)
 
 
+def all_staged(state):
+    return bool(state.get('pending')) and all(state['text']['ids'].get(t) for t in state['text']['replies'])
+
+
 def problems(state, replies, rest, now, posting):
     """What is wrong with the draft, and what is only worth knowing."""
     threads, reviews, comments, body = now
-    bad = []
-    sent_already = already_sent(state, replies, rest)
+    bad, notes = [], []
+    sent_already, resumed = already_sent(state, replies, rest), bool(state.get('pending'))  # a staged draft is frozen: what came later is for the next round
     if not sent_already:
         saved = {t['id']: t for t in state['threads']}
         live = {t['id']: t for t in threads}
@@ -733,7 +739,7 @@ def problems(state, replies, rest, now, posting):
             if any(c['databaseId'] not in remaining for c in saved[tid]['comments']['nodes']):
                 bad.append(f'a comment in {tid} was deleted: run gather again')
         skipped = set()
-        for row in log_rows(state, rest.get('log', '')):
+        for row in [] if resumed else log_rows(state, rest.get('log', '')):
             tid = row.get('thread_id')
             if row.get('decision') != 'skipped' or row.get('category') != 'status':
                 continue
@@ -743,7 +749,11 @@ def problems(state, replies, rest, now, posting):
                 bad.append(f'invalid status skip for {tid}: name one unchanged bot status thread and a reason')
             else:
                 skipped.add(tid)
-        bad += [f'no reply drafted for {t}' for t in state['todo'] if t not in replies and t not in skipped and t in live]
+        open_threads = [t for t in state['todo'] if t not in replies and t not in skipped and t in live]
+        if resumed:
+            notes += [f'{t} has no reply in the staged review: answer it in the next round, unless its status was skipped' for t in open_threads]
+        else:
+            bad += [f'no reply drafted for {t}' for t in open_threads]
         bad += [f"{t['id']} already ends with this reply: leave it out" for t in threads if t['id'] in replies
                 and login(t['comments']['nodes'][-1]['author']) == state['me'] and same(t['comments']['nodes'][-1]['body']) == same(replies[t['id']])]
         bad += unsent_problems(state, reviews)
@@ -754,7 +764,7 @@ def problems(state, replies, rest, now, posting):
     for name, text in [*replies.items(), ('summary', rest['summary'])]:
         bad += lint(name, text)
     bad += description_problems(state, rest, body)
-    notes = newer(state) if sent_already else []
+    notes += newer(state) if sent_already else []
     seen = set(state['seen'])
     current = said_by_others(threads, reviews, comments, state['me'] if sent_already else None)
     if not sent_already:
@@ -771,7 +781,7 @@ def problems(state, replies, rest, now, posting):
     for k, (_, who, text, tid) in current.items():
         if k not in seen:
             # Once pushed, bots answer the push itself. Only a new comment in a thread I'm replying to can make a reply wrong
-            (notes if sent_already or (posting and tid not in replies) else bad).append(
+            (notes if sent_already or ((posting or resumed) and tid not in replies) else bad).append(
                 f"new since gather, @{who}{' in ' + tid if tid else ''}: {' '.join(text.split())[:300]}")
     return bad, notes
 
@@ -904,7 +914,11 @@ def check(state, replies, rest, posting=False, planned=None):
                        '  Put that text back to finish the description and log, or run gather for a new round.')
     target = pr['headRefOid']
     if pr['state'] != 'OPEN':  # once the review is out, the log can still be finished
-        (notes if already_sent(state, replies, rest) else bad).insert(0, f"the PR is {pr['state'].lower()} now: ask before going on")
+        closed = f"the PR is {pr['state'].lower()} now: ask before going on"
+        if already_sent(state, replies, rest) or all_staged(state):  # nothing more to write
+            notes.insert(0, closed)
+        else:
+            bad.insert(0, closed + (f'. Its review was only partly staged; {WAY_OUT}' if state.get('pending') or state.get('creating') else ''))
     if out('branch', '--show-current') != state['pr']['headRefName']:
         bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
@@ -955,6 +969,7 @@ def prepare_review(path, state, replies, rest, approved_head):
     left = unpushed(state, head)
     if left:
         print(f'note: {len(left)} commits stay local, held back after a no to the push')
+    complete = all_staged(state)
     if state.get('pending'):
         text = state['text']  # check compared it with the draft and the head
     else:
@@ -999,7 +1014,7 @@ def prepare_review(path, state, replies, rest, approved_head):
         print('NOT READY: an answered thread changed during posting. Review left pending: run check')
         return None
     latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid,state')
-    if latest['state'] != 'OPEN' or latest['headRefOid'] != head:
+    if latest['headRefOid'] != head or (latest['state'] != 'OPEN' and not complete):
         print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
         return None
     # GitHub submits every pending comment, with no compare-and-submit condition. Only the author can finish safely.
@@ -1137,6 +1152,7 @@ def accept(path):
     # discard leaves no round_id. A new one still blocks every old approval.
     state.update(round_id=state.get('round_id') or os.urandom(16).hex(),
                  submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED, **kept}, 'accepted': True,
+                            'logged': bool(old.get('logged')),
                             'stale': bool(old.get('stale')) or rid in by_hand},
                  pending=None, creating=False, text=None, by_hand={k: v for k, v in by_hand.items() if k != rid} or None, done=False)
     save(path, state)
@@ -1171,7 +1187,7 @@ def discard(path):
 def ci_scripts(touched, base='HEAD'):
     """Flag likely entry points even when CI calls them indirectly or builds a path at runtime. CI runs the merge with
     the base, so what the base calls counts too."""
-    candidates = [p for p in touched if not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
+    candidates = [p for p in touched if not DOC.search(p) and not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
     if not candidates:
         return set()
     patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]

@@ -148,7 +148,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`implementer`](agents/implementer.md) | Implements one scoped subtask delegated by the orchestrator |
 | [`reviewer`](agents/reviewer.md) | Reviews or live-tests a change for `/orchestrate` |
 | [`comment-sicko`](agents/comment-sicko.md) | A deranged comment-hater that savors deletion and condemns workaround code |
-| [`review-worker`](agents/review-worker.md) | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
+| [`review-worker`](agents/review-worker.md) | Slim agent for `/full-review`, `/review-pr` and `/address-review`: context review and proving findings, without the skill listing |
 | [`review-clerk`](agents/review-clerk.md) | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
 | [`pr-miner`](agents/pr-miner.md) | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
