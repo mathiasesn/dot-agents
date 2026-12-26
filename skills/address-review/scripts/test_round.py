@@ -59,7 +59,8 @@ for fence in ('```', '~~~~', '````'):
     example = f'Example:\n  {fence}text\n=== description\n=== Log\n=== reply T1\n{fence[0] * 2}\n{fence}  '
     assert rnd.parse_draft(f'=== reply T1\n{example}\n=== summary\nOK') == ({'T1': example.strip()}, {'summary': 'OK'})
     assert 'unclosed' in exits(rnd.parse_draft, f'=== summary\n{fence}\n=== log\nprivate')
-assert 'output directory is missing' in exits(rnd.main, ['gather', '7']) and 'missing' in exits(rnd.main, ['gather', 'https://github.com/o/r/pull/7'])
+with patch.object(rnd, 'gather', side_effect=AssertionError('gather ran')):  # it would read GitHub and write to the real checkout
+    assert 'output directory is missing' in exits(rnd.main, ['gather', '7']) and 'missing' in exits(rnd.main, ['gather', 'https://github.com/o/r/pull/7'])
 
 
 def rev(i, who, state, body='', at=None):
@@ -92,7 +93,7 @@ with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProces
 for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestReviewThreadReply","comment"]}]}',
                 '{"data":{"addPullRequestReviewThreadReply":{"comment":null}},"errors":[{"type":"FORBIDDEN"}]}'):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, payload, '')):
-        assert 'outcome uncertain' in exits(rnd.gql, 'mutation{}')
+        assert 'outcome uncertain' in exits(rnd.gql, 'mutation{addPullRequestReviewThreadReply(input:{})}')
 
 
 def say(i, who, body, review=1):
@@ -152,12 +153,6 @@ with tempfile.TemporaryDirectory() as tmp:
             return json.dumps({'permission': 'write'})
         if a[1] == 'graphql':
             query = next(x for x in a if x.startswith('query='))
-            if 'node(id:$id)' in query:
-                r = reviews[-1]
-                assert f"id={r['node_id']}" in a
-                assert 'fullDatabaseId' in query
-                node = {'id': r['node_id'], 'fullDatabaseId': str(r['id']), 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
-                return json.dumps({'data': {'node': None if 'unknown' in fail_on else node}})
             if 'reviewThreads' in query:
                 assert 'diffSide' in query
                 for field in ('Comment{id fullDatabaseId', 'authorAssociation', 'publishedAt', 'lastEditedAt', 'pullRequestReview{fullDatabaseId}', 'diffHunk'):
@@ -178,6 +173,14 @@ with tempfile.TemporaryDirectory() as tmp:
         """GitHub's write side: keeps state, so a second run sees what the first one did."""
         if cmd[0] != 'gh':
             return real_run(cmd, **kw)
+        if '--input' not in cmd:
+            query = next(x for x in cmd if x.startswith('query='))
+            assert 'node(id:$id)' in query and 'fullDatabaseId' in query
+            r = next((r for r in reviews if f"id={r['node_id']}" in cmd), None)
+            if not r:  # as gh answers for a deleted review
+                return subprocess.CompletedProcess(cmd, 1, '{"data":{"node":null},"errors":[{"type":"NOT_FOUND","path":["node"]}]}', 'gh: Could not resolve')
+            node = {'id': r['node_id'], 'fullDatabaseId': str(r['id']), 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'node': None if 'unknown' in fail_on else node}}), '')
         sent = json.loads(kw['input'])
         assert 'PATCH' not in cmd, 'a concurrent description edit would be lost'
         q, v = sent['query'], sent['variables']
@@ -186,6 +189,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if kind == 'ThreadReply' and v['t'] == 'T4' and 'denied' in fail_on:
             fail_on.remove('denied')
             return subprocess.CompletedProcess(cmd, 1, '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestReviewThreadReply"]}]}', 'denied')
+        if kind == 'addPullRequestReview' and 'refused' in fail_on:
+            fail_on.remove('refused')
+            return subprocess.CompletedProcess(cmd, 1, '{"data":{"addPullRequestReview":null},"errors":[{"type":"FORBIDDEN","path":["addPullRequestReview"]}]}', 'denied')
         if kind in fail_on:
             fail_on.remove(kind)
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
@@ -662,14 +668,23 @@ with tempfile.TemporaryDirectory() as tmp:
     side = commit('side.txt', 'x\n')
     g('switch', '-q', 'fix/a')
     write(f'=== reply T1\nFixed in {side[:6]}\n=== summary\nDone')
+    assert go('check', state, draft)[0] == 0  # too short for a commit: it can as well be a number
+    write(f'=== reply T1\nFixed in {side[:7]}\n=== summary\nDone')
     assert go('check', state, draft)[0] == 1  # no push planned
+    g('update-ref', 'refs/remotes/origin/replacement', side)  # a superseded PR points at the new one's commits
+    assert go('check', state, draft)[0] == 0
+    g('update-ref', '-d', 'refs/remotes/origin/replacement')
+    was = g('rev-parse', 'refs/remotes/origin/fix/a')
+    g('update-ref', 'refs/remotes/origin/fix/a', side)  # the PR's own branch, before someone else's force-push
+    assert go('check', state, draft)[0] == 1
+    g('update-ref', 'refs/remotes/origin/fix/a', was)
     planned = commit('planned.txt', 'planned')
     assert 'names commits that are not on the PR' in go('check', state, draft)[1]
     write(f'=== reply T1\nFixed in {planned}\n=== summary\nDone')
     assert go('check', state, draft)[0] == 0
     world(one())
     go('gather', url, dest)
-    write(f'=== reply T1\nFixed in {side[:6]}\n=== summary\nDone')
+    write(f'=== reply T1\nFixed in {side[:7]}\n=== summary\nDone')
     g('merge', '-q', '--no-ff', '-m', 'merge side', 'side')
     assert 'side.txt' in go('check', state, draft)[1]
     assert go('hold', state) == (0, 'Held back: 2 commits\n')
@@ -822,6 +837,16 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     write(skip)
     assert go('check', state, draft)[0] == 0
+    # It needs a reason, a thread on the work list, and no reply to the same thread.
+    row = {'thread_id': 'T1', 'category': 'status', 'decision': 'skipped', 'reason': 'quota'}
+    threads.append(thread('T3', [quota], resolved=True))
+    go('gather', url, dest)
+    for change, reply in (({'reason': ' '}, ''), ({'reason': None}, ''), ({'thread_id': 'T3'}, '=== reply T1\nNoted\n'), ({}, '=== reply T1\nNoted\n')):
+        write(f'{reply}=== summary\nNo action\n=== log\n{json.dumps({**row, **change})}')
+        assert 'invalid status skip' in go('check', state, draft)[1], change
+    threads.pop()
+    go('gather', url, dest)
+    write(skip)
     quota['body'] = 'Review pending'
     assert 'invalid status skip' in approved('post', state, draft)[1] and not writes
     for item in (say(2, 'ann', 'Review pending'), {**quota, 'body': 'Review pending. Fix the crash'}):
@@ -1154,6 +1179,74 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('check', state, draft)
     assert code == 1 and 'submitted by hand' in text
 
+    # A refused creation is definite: nothing is in flight, and the same approval works once access is back.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('refused')
+    assert 'GitHub rejected the write' in exits(approved, 'post', state, draft)
+    assert not rnd.load(state).get('creating') and 'UNFINISHED' not in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 1
+
+    # A staged draft can't change under its review: check says so before anyone approves it. The approval survives a gather.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    token = go('check', state, draft)[1].split('Approval token: ')[1].splitlines()[0]
+    assert go('post', state, draft, token)[0] == 6
+    go('gather', url, dest)
+    assert go('post', state, draft, token)[0] == 6 and writes == ['addPullRequestReview', 'ThreadReply']
+    write('=== reply T1\nReworded\n=== summary\nDone')
+    code, text = go('check', state, draft)
+    assert code == 1 and 'different head or draft' in text and 'discard' in text
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    # The author discards it on GitHub. Only then does discard forget it, and a new round and approval can start.
+    assert 'still on GitHub' in exits(go, 'discard', state) and 'not submitted' in exits(go, 'accept', state)
+    gone = reviews.pop()
+    threads[0]['comments']['nodes'].pop()
+    for command in (['check', state, draft], ['gather', url, dest]):
+        assert f'discard {os.path.realpath(state)}' in exits(go, *command)
+    reviews.append(gone)
+    fail_on += ['omit', 'unknown']
+    assert 'Cannot reconcile' in exits(go, 'discard', state) and rnd.load(state)['pending']  # no answer is not a deletion
+    fail_on.clear()
+    reviews.pop()
+    assert go('discard', state)[0] == 0
+    assert 'no round' in exits(go, 'post', state, draft, token) and 'no pending review' in exits(go, 'discard', state)
+    assert 'UNFINISHED' not in go('gather', url, dest)[1] and approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 1
+    # The same after a lost creation answer: discard waits until no unsent review is left.
+    world(one())
+    go('gather', url, dest)
+    fail_on.append('lost id')
+    exits(approved, 'post', state, draft)
+    assert 'still on GitHub' in exits(go, 'discard', state)
+    reviews.pop()
+    assert go('discard', state)[0] == 0 and 'UNFINISHED' not in go('gather', url, dest)[1]
+
+    # The author submits other text and keeps it: accept finishes the round without a second review, before or after gather.
+    # What is out is not linted again, and a review submitted without a summary can be accepted too.
+    for late_gather in (False, True):
+        for published, summary in (('Mine, proven', 'Mine, proven'), ('', '(no summary)')):
+            world(one())
+            go('gather', url, dest)
+            assert 'no review' in exits(go, 'accept', state)
+            write('=== reply T1\nFixed\n=== summary\nDone')
+            fail_on.append('pause')
+            assert approved('post', state, draft)[0] == 6
+            reviews[-1].update(state='COMMENTED', body=published)
+            threads[0]['comments']['nodes'][-1]['body'] = 'Reworded'
+            assert 'run accept' in approved('post', state, draft)[1]
+            if late_gather:
+                assert 'run accept' in go('gather', url, dest)[1] and 'already out, submitted by hand' in go('check', state, draft)[1]
+            code, text = go('accept', state)
+            assert code == 0 and text.endswith(summary + '\n') and 'with 1 replies' in text
+            write(f'=== summary\n{summary}\n=== log\n{{"title": "accepted"}}')
+            assert go('check', state, draft)[0] == 0
+            code, text = approved('post', state, draft)
+            assert code == 0 and rnd.load(state)['done'] and writes == ['addPullRequestReview', 'ThreadReply'], text
+            assert json.loads(open(log).readlines()[-1])['title'] == 'accepted'
+            open(log, 'w').close()  # the fake reuses review URLs, which key the log
+
     # Starting a second review clears stale submitted state so a mid-round failure never prints contradictory UNFINISHED text.
     world(one())
     go('gather', url, dest)
@@ -1220,12 +1313,55 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd.snapshot, 'gh', fake_gh):
         assert '.github/workflows/ci.yml' in str(rnd.auto_push_blocks(rnd.load(state), workflow, ([], [], [])))
 
+    # Every shared branch asks, and so does a PR whose head is its own base.
+    world()
+    go('gather', url, dest)
+    commit('ordinary.txt', 'change')
+
+    def blocks(since=fixed, **changed):
+        saved = rnd.load(state)
+        with patch.object(rnd.snapshot, 'gh', fake_gh), contextlib.redirect_stdout(io.StringIO()):
+            return '; '.join(rnd.auto_push_blocks({**saved, 'pr': {**saved['pr'], **changed}}, since, ([], [], [])))
+    assert not blocks()
+    for name in ('release/1', 'prod/eu', 'hotfix/x', 'develop'):
+        assert f'protected or shared branch ({name})' in blocks(headRefName=name)
+    assert 'protected or shared branch (fix/a)' in blocks(baseRefName='fix/a')
+
+    # What only the base changed is not this round's: a clean base merge doesn't ask, a resolution in a risky file does.
+    # A script that only a workflow on the base runs asks too.
+    world()
+    go('gather', url, dest)
+    base_was = g('rev-parse', 'refs/remotes/origin/main')
+    g('switch', '-q', '--detach', base_was)
+    os.makedirs('.github/workflows', exist_ok=True)
+    commit('.github/workflows/base.yml', 'on: pull_request\njobs:\n  x:\n    steps:\n      - run: ./run_all\n')
+    g('update-ref', 'refs/remotes/origin/main', commit('uv.lock', 'base\n'))
+    g('switch', '-q', 'fix/a')
+    g('merge', '-q', '--no-ff', '-m', 'merge base', 'refs/remotes/origin/main')
+    commit('ordinary.txt', 'change')
+    assert not blocks()
+    g('reset', '-q', '--hard', fixed)
+    commit('run_all', 'changed\n')
+    assert '(run_all)' in blocks()
+    g('reset', '-q', '--hard', fixed)
+    ours = commit('uv.lock', 'ours\n')
+    real_run(['git', 'merge', '-q', 'refs/remotes/origin/main'], capture_output=True, check=False)
+    commit('uv.lock', 'resolved\n')
+    assert '(uv.lock)' in blocks(ours)
+    g('reset', '-q', '--hard', fixed)
+    g('update-ref', 'refs/remotes/origin/main', base_was)
+
     # A workflow can run changed code directly, or through a shell wrapper. Tests are exempt.
     world()
+    go('gather', url, dest)
     os.makedirs('.github/workflows', exist_ok=True)
     commit('.github/workflows/build.yml', 'on: push\njobs:\n  build:\n    steps:\n      - run: python build.py && bash wrap.sh && python test_build.py\n')
     commit('wrap.sh', 'python helper.py\n')
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
+    built = g('rev-parse', 'HEAD')
+    commit('build.py', 'changed\n')
+    assert '(build.py)' in blocks(built)
+    assert rnd.ci_scripts(['app.py'], 'no-such-ref') == {'app.py'}  # a failed search rules nothing out
     g('reset', '-q', '--hard', fixed)
 
     world(thread('T1', [{**say(1, 'ann', 'fix it'), 'authorAssociation': 'MEMBER'}]))
@@ -1254,7 +1390,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # A fork's branch with the name of our own base never moves it. A shallow clone is named as the cause.
     world(one())
     g('reset', '-q', '--hard', first)
-    pr.update(isCrossRepository=True, headRepository={'nameWithOwner': 'me/fork'}, headRefOid=head)
+    pr.update(isCrossRepository=True, headRepository={'id': 'R', 'name': 'fork'}, headRepositoryOwner={'login': 'me'}, headRefOid=head)  # as gh 2.46
     assert go('gather', url, dest)[0] == 5 and g('rev-parse', 'HEAD') == first  # tracks origin/fix/a
     g('remote', 'add', 'fork', 'https://github.com/me/fork.git')
     for branch in ('other', 'fix/a'):

@@ -86,6 +86,7 @@ def fake_search(cmd, **kwargs):
         result = 'me\n'
     else:
         query = next(arg for arg in cmd if arg.startswith('query='))
+        assert 'comments(last: 20) { nodes { state author { login } } }' in query
         assert 'requestedReviewer { __typename ... on User { login } }' in query
         assert 'reviews(last: 50) { nodes { author { login } submittedAt state } pageInfo { hasPreviousPage } }' in query
         result = json.dumps({'data': {'search': {'issueCount': 1, 'nodes': [node]}}})
@@ -95,6 +96,16 @@ def fake_search(cmd, **kwargs):
 for reviewer, truncated, expected in ((alice, False, 'waiting'), (bob, False, 'fix'), (team, False, 'fix'), (alice, True, 'fix')):
     node['reviews']['pageInfo'] = {'hasPreviousPage': truncated}
     node['timelineItems']['nodes'] = [request(reviewer, 3)]
+    output = io.StringIO()
+    with patch.object(sys, 'argv', ['prs.py', 'mine', '--json']), patch.object(prs.subprocess, 'run', side_effect=fake_search), contextlib.redirect_stdout(output):
+        assert prs.main() == 0
+    assert json.loads(output.getvalue())['prs'][0]['status'] == expected
+
+# A reply in my unsent review is no answer: the reviewer can't see it.
+node['reviewDecision'] = 'REVIEW_REQUIRED'
+for mine, expected in (('PENDING', 'respond'), ('SUBMITTED', 'waiting')):
+    node['reviewThreads']['nodes'] = [{'isResolved': False, 'comments': {'nodes': [
+        {'state': 'SUBMITTED', 'author': {'login': 'alice'}}, {'state': mine, 'author': {'login': 'me'}}]}}]
     output = io.StringIO()
     with patch.object(sys, 'argv', ['prs.py', 'mine', '--json']), patch.object(prs.subprocess, 'run', side_effect=fake_search), contextlib.redirect_stdout(output):
         assert prs.main() == 0

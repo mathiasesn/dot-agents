@@ -45,7 +45,7 @@ query($q: String!, $me: String!) {
         repository { nameWithOwner }
         author { login }
         reviewDecision mergeable
-        reviewThreads(first: 100) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } }
+        reviewThreads(first: 100) { nodes { isResolved comments(last: 20) { nodes { state author { login } } } } }
         reviews(last: 50) { nodes { author { login } submittedAt state } pageInfo { hasPreviousPage } }
         comments(last: 100) { nodes { author { login } authorAssociation body createdAt } }
         timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT]) {
@@ -61,6 +61,12 @@ query($q: String!, $me: String!) {
   }
 }
 """
+
+
+def last_speaker(thread: dict) -> str | None:
+    """Who spoke last where others can see it: GitHub also returns my replies in a review I have not submitted."""
+    seen = [c for c in thread['comments']['nodes'] if c.get('state') != 'PENDING']
+    return ((seen or [{}])[-1].get('author') or {}).get('login')
 
 
 def hours_since(ts: str) -> float:
@@ -250,7 +256,7 @@ def main() -> int:
             'ci': ((commit.get('statusCheckRollup') or {}).get('state') or 'none').lower(),
             # Unresolved threads where someone else spoke last; ones I answered wait on the reviewer.
             'open_threads': sum(
-                not t['isResolved'] and ((t['comments']['nodes'] or [{}])[-1].get('author') or {}).get('login') != me
+                not t['isResolved'] and last_speaker(t) != me
                 for t in n['reviewThreads']['nodes']
             ),
             'rerequested': rerequested,

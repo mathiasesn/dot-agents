@@ -55,10 +55,6 @@ elif a[:1] == ["api"] and "graphql" in a:
             state['reply'] = dict(id='PRRC_2', fullDatabaseId='502', author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
                                   pullRequestReview={'fullDatabaseId': '2'})
             result = {'addPullRequestReviewThreadReply': {'comment': {'id': 'PRRC_2'}}}
-        elif 'submitPullRequestReview(' in query:
-            assert v['r'] == 'PRR_2' and state['review']['state'] == 'PENDING'
-            state['review'].update(state='COMMENTED', body=v['b'], submitted_at='2026-12-22T11:00:00Z')
-            result = {'submitPullRequestReview': {'pullRequestReview': {'url': state['review']['html_url']}}}
         else:
             sys.exit('unexpected review mutation')
         store.write_text(json.dumps(state))
