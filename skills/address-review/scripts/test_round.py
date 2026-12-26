@@ -1178,6 +1178,8 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews[-1].update(state='COMMENTED', body='sent by hand')
     code, text = go('check', state, draft)
     assert code == 1 and 'submitted by hand' in text
+    write('=== reply T1\nOther\n=== summary\nDone')
+    assert 'different head' not in go('check', state, draft)[1]  # it is not pending any more
 
     # A refused creation is definite: nothing is in flight, and the same approval works once access is back.
     world(one())
@@ -1225,8 +1227,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The author submits other text and keeps it: accept finishes the round without a second review, before or after gather.
     # What is out is not linted again, and a review submitted without a summary can be accepted too.
+    # The published text can be anything, also text no draft could hold.
     for late_gather in (False, True):
-        for published, summary in (('Mine, proven', 'Mine, proven'), ('', '(no summary)')):
+        for published in ('Mine, proven', '', 'Mine\n```\nunclosed', 'Mine\n=== log\nabove'):
             world(one())
             go('gather', url, dest)
             assert 'no review' in exits(go, 'accept', state)
@@ -1239,13 +1242,159 @@ with tempfile.TemporaryDirectory() as tmp:
             if late_gather:
                 assert 'run accept' in go('gather', url, dest)[1] and 'already out, submitted by hand' in go('check', state, draft)[1]
             code, text = go('accept', state)
-            assert code == 0 and text.endswith(summary + '\n') and 'with 1 replies' in text
-            write(f'=== summary\n{summary}\n=== log\n{{"title": "accepted"}}')
-            assert go('check', state, draft)[0] == 0
+            assert code == 0 and text.endswith('\n(accepted)\n') and 'with 1 replies' in text and '\n<!-- round-seen:' in text
+            write('=== summary\n(accepted)\n=== log\n{"title": "accepted"}')
+            pr['state'] = 'MERGED'  # the log can still be finished
+            code, text = go('check', state, draft)
+            assert code == 0 and 'merged now' in text
             code, text = approved('post', state, draft)
             assert code == 0 and rnd.load(state)['done'] and writes == ['addPullRequestReview', 'ThreadReply'], text
             assert json.loads(open(log).readlines()[-1])['title'] == 'accepted'
             open(log, 'w').close()  # the fake reuses review URLs, which key the log
+
+    # With the checkpoint line added back, the next round starts after this one. A reply the author removed is named each time.
+    world(one(), two(), revs=[rev(1, 'ann', 'COMMENTED', 'add a test too')])
+    go('gather', url, dest)
+    write(both)
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    reviews[-1].update(state='COMMENTED', body='Mine')
+    threads[1]['comments']['nodes'].pop()
+    threads[0]['comments']['nodes'].append(say(70, 'me', 'from another review', 1))
+    fail_on.append('omit')  # the review list lags, but the review itself can be read
+    text = go('accept', state)[1]
+    fail_on.clear()
+    assert 'T4 has no reply' in text and 'T1 has no reply' not in text
+    assert rnd.load(state)['submitted']['text']['replies'] == {'T1': 'Fixed'}
+    threads[0]['comments']['nodes'].pop()
+    reviews[-1]['body'] += '\n\n' + next(line for line in text.splitlines() if line.startswith('<!-- round-seen:'))
+    write('=== summary\n(accepted)')
+    assert 'T4 has no reply' in go('check', state, draft)[1]
+    code, text = approved('post', state, draft)
+    assert code == 0 and 'T4 has no reply' in text
+    text = go('gather', url, dest)[1]
+    assert 'add a test too' not in text and 'Threads to answer (1)' in text
+
+    # A thread that got a follow-up after the accepted reply still needs an answer, and accept says so.
+    for finished_first in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+        fail_on += [] if finished_first else ['pause']
+        approved('post', state, draft)
+        reviews[-1].update(state='COMMENTED', body='Mine')
+        threads[0]['comments']['nodes'].append(say(71, 'ann', 'not quite', 2))
+        go('gather', url, dest)
+        text = go('accept', state)[1]
+        assert 'T1 has no reply' in text and '\n<!-- round-seen:' in text and not rnd.load(state)['by_hand']
+
+    # GitHub created the review but the answer was lost, and the author finished it by hand.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('lost id')
+    exits(approved, 'post', state, draft)
+    assert 'run accept' not in go('check', state, draft)[1]  # not submitted yet
+    reviews.insert(0, rev(31, 'ann', 'APPROVED'))
+    reviews[-1].update(state='COMMENTED', body='Mine')
+    for _ in range(2):
+        code, text = go('check', state, draft)
+        assert code == 1 and 'run accept' in text  # else post would stage a second review
+        go('gather', url, dest)
+    reviews.append(rev(30, 'me', 'COMMENTED', 'another'))
+    assert 'cannot tell which' in exits(go, 'accept', state)
+    reviews.pop()
+    assert go('accept', state)[0] == 0 and rnd.load(state)['submitted']['url'] == reviews[-1]['html_url']
+    write('=== summary\n(accepted)')
+    assert approved('post', state, draft)[0] == 0 and writes == ['addPullRequestReview']
+
+    # While a round waits for its description, the author edits or deletes a sent reply: a new round can still answer, and
+    # accept can still finish the old one.
+    for change in ('edited', 'deleted'):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+        assert approved('post', state, draft)[0] == 1
+        nodes = threads[0]['comments']['nodes']
+        if change == 'edited':
+            nodes[-1]['body'] = 'Different'
+        else:
+            nodes.pop()
+        assert 'run accept' in approved('post', state, draft)[1]
+        before_accept = rnd.load(state)
+        code, text = go('accept', state)
+        assert code == 0 and 'round-seen' not in text  # its checkpoint line is still there
+        write('=== summary\n(accepted)')
+        assert approved('post', state, draft)[0] == 0
+        rnd.save(state, before_accept)
+        threads.append(two())
+        go('gather', url, dest)
+        write('=== reply T4\nGone\n=== summary\nMore' + ('\n=== reply T1\nFixed again' if change == 'deleted' else ''))
+        assert approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 2
+        open(log, 'w').close()
+
+    # Submitted by hand with the checkpoint line but another reply: it doesn't count as seen, also not once a second review is
+    # staged, or staged and discarded.
+    world(one())
+    comments.append({'id': 9, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'what about four?', 'created_at': '2026-12-01T00:00:00Z'})
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+    threads[0]['comments']['nodes'][-1]['body'] = 'Reworded'
+
+    def listed():
+        return 'what about four?' in go('gather', url, dest)[1].partition('since your last round')[2].partition('## Waiting')[0]
+    assert listed()
+    write('=== summary\nFour is fine')
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6 and listed()
+    assert 'already out' not in go('check', state, draft)[1]  # said before the second one was staged
+    reviews.pop()
+    go('discard', state)
+    assert listed()
+
+    # check compares the summary and the head with the staged review too. Another account can't accept or discard it, and only
+    # a clear answer about this very review counts as deleted.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    assert 'different head' not in go('check', state, draft)[1]
+    fail_on.append('omit')
+    assert 'missing from the review list' in exits(go, 'check', state, draft)
+    fail_on.clear()
+    write('=== reply T1\nFixed\n=== summary\nOther')
+    assert 'different head or draft' in go('check', state, draft)[1]
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    commit('fix.txt', 'fix\n')
+    assert 'different head or draft' in go('check', state, draft)[1]
+    g('reset', '-q', '--hard', fixed)
+    account = 'other'
+    for command in ('accept', 'discard'):
+        assert 'account changed' in exits(go, command, state)
+    account = 'me'
+    for answer in ('{"data":{"node":null},"errors":[{"type":"FORBIDDEN"}]}',
+                   '{"data":{"node":{"id":"R20","fullDatabaseId":"20","state":"COMMENTED","author":{"login":"ann"}}}}',
+                   '{"data":{"node":{"id":"R99","fullDatabaseId":"20","state":"COMMENTED","author":{"login":"me"}}}}'):
+        with patch.object(rnd.snapshot, 'run', return_value=subprocess.CompletedProcess(['gh'], 0, answer, '')):
+            assert 'Cannot reconcile' in exits(rnd.review_node, 'R20', 'me')
+    with patch.object(rnd.snapshot, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, answer.replace('R99', 'R20'), '')):
+        assert 'Cannot reconcile' in exits(rnd.review_node, 'R20', 'me')
+    assert rnd.fork_repo({'headRepository': None, 'headRepositoryOwner': None}) is None  # a deleted fork
+
+    # A bot that replaces its comment after the push is only a note. A person who withdraws one stops the post.
+    for who, kind, expected in (('gate[bot]', 'Bot', 0), ('bo', 'User', 1)):
+        world(one())
+        comments.append({'id': 9, 'user': {'login': who, 'type': kind}, 'body': 'v1', 'created_at': '2026-12-01T00:00:00Z'})
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone')
+        comments.clear()
+        assert go('check', state, draft)[0] == 1
+        code, text = approved('post', state, draft)
+        assert code == expected and 'comment-9' in text and 'was deleted' in text
 
     # Starting a second review clears stale submitted state so a mid-round failure never prints contradictory UNFINISHED text.
     world(one())
@@ -1361,6 +1510,12 @@ with tempfile.TemporaryDirectory() as tmp:
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
     assert '(build.py)' in blocks(built)
+    built = g('rev-parse', 'HEAD')
+    commit('makefile', 'test:\n')
+    commit('sub.justfile', 'test:\n')
+    assert '(makefile)' in blocks(built)
+    for path in ('Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
+        assert rnd.SENSITIVE.search(path), path
     assert rnd.ci_scripts(['app.py'], 'no-such-ref') == {'app.py'}  # a failed search rules nothing out
     g('reset', '-q', '--hard', fixed)
 

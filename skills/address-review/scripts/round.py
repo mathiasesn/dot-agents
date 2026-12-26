@@ -56,6 +56,7 @@ GUARD = os.path.expanduser('~/.claude/hooks/pr_post_guard.py')
 LOG = os.path.expanduser('~/.claude/review-log.jsonl')
 STATE_DIR = os.path.expanduser('~/.local/state/address-review')
 AROUND = 8
+ACCEPTED = '(accepted)'  # stands in for the summary of an accepted review: published text need not be valid in a draft
 WAY_OUT = 'to start over, the author discards the review on GitHub, then run discard'
 EDITS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
 pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{fullDatabaseId lastEditedAt}}}}}"""
@@ -71,8 +72,8 @@ SENSITIVE = re.compile(
     r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
     r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
     r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
-    r'package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
-    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|Makefile$|Taskfile\.ya?ml$|Justfile$)'
+    r'(?i:(?:gnu)?makefile|\.?justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
+    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|Taskfile\.ya?ml$)'
 )
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
@@ -347,7 +348,7 @@ def find_sent(state, reviews, threads=None):
         if changed:
             print(f"Submitted replies differ in {', '.join(changed)}. Reconcile them with the author before continuing.")
             return r
-        state.update(submitted={'url': r['html_url'], 'id': r['id'], 'text': text}, pending=None)
+        state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': text}, pending=None)
     return None
 
 
@@ -488,7 +489,7 @@ def gather(arg, dest):
     others = said_by_others(threads, reviews, comments, me)
     by_hand = find_sent(old, reviews, threads)
     if by_hand:  # its replies are out, and what is missing goes into a new review
-        old.update(pending=None, text=None, by_hand=[*(old.get('by_hand') or []), by_hand['node_id']])
+        old.update(pending=None, by_hand=[*(old.get('by_hand') or []), by_hand['node_id']])
 
     base = f"{remote}/{pr['baseRefName']}"
     merge_base = out('merge-base', base, start)
@@ -712,19 +713,23 @@ def problems(state, replies, rest, now, posting):
         bad += unsent_problems(state, reviews)
     if not os.path.exists(GUARD):
         return [*bad, f'{GUARD} is missing, so the draft was not linted'], []
-    for name, text in [] if sent_already else [*replies.items(), ('summary', rest['summary'])]:  # what is out stays as it is
+    for name, text in [*replies.items(), ('summary', rest['summary'])]:
         bad += lint(name, text)
     bad += description_problems(state, rest, body)
     notes = newer(state) if sent_already else []
     seen = set(state['seen'])
     current = said_by_others(threads, reviews, comments, state['me'] if sent_already else None)
     if not sent_already:
+        bots = {f"comment-{c['id']}" for c in state['comments'] if is_bot(c['user'])}
         # Compare identities, not body hashes: an edit is new feedback, not a withdrawal.
         remaining = {k.rsplit('-', 1)[0] for k in current}
         for k in seen:
             identity = k.rsplit('-', 1)[0]
             if k.startswith(('comment-', 'review-')) and identity not in remaining:
-                bad.append(f'{identity} was deleted or cleared: run gather again')
+                if posting and identity in bots:  # it replaced its status after the push
+                    notes.append(f'{identity}, by a bot, was deleted')
+                else:
+                    bad.append(f'{identity} was deleted or cleared: run gather again')
     for k, (_, who, text, tid) in current.items():
         if k not in seen:
             # Once pushed, bots answer the push itself. Only a new comment in a thread I'm replying to can make a reply wrong
@@ -740,9 +745,18 @@ def already_sent(state, replies, rest):
 
 
 def newer(state):
-    """Notes on the threads that gather listed after the review went out: it can't answer them."""
-    stale = (state.get('submitted') or {}).get('stale')
-    return [f'{t} has no reply in the review that is out: finish this round, then run gather for a new one' for t in state['todo'] if stale]
+    """Notes on the threads that gather listed after the review went out, or whose reply the author removed from it."""
+    sent = state.get('submitted') or {}
+    return [f'{t} has no reply in the review that is out: finish this round, then run gather for a new one' for t in state['todo']
+            if sent.get('stale') or (sent.get('accepted') and t not in sent['text']['replies'])]
+
+
+def lost_review(state, reviews):
+    """My submitted reviews that appeared since a creation whose answer was lost: one can be this round's."""
+    known = (state.get('text') or {}).get('known')
+    if not state.get('creating') or known is None:
+        return []
+    return [r for r in reviews if r['state'] != 'PENDING' and login(r['user']) == state['me'] and r['node_id'] not in known]
 
 
 def unsent_problems(state, reviews):
@@ -815,7 +829,10 @@ def check(state, replies, rest, posting=False, planned=None):
     bad, notes = problems(state, replies, rest, now, posting)
     if by_hand:
         bad.insert(0, by_hand_problem(by_hand))
-    if state.get('by_hand'):
+    lost = lost_review(state, now[1])
+    if lost:
+        bad.append(f"you submitted {', '.join(r['html_url'] for r in lost)} after post lost GitHub's answer. If that is this round's review, run accept; if not, run discard")
+    if state.get('by_hand') and not (state.get('pending') or state.get('submitted')):
         notes.append('a review from this round is already out, submitted by hand: this prepares another one. To keep only that one, run accept')
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
@@ -825,8 +842,8 @@ def check(state, replies, rest, posting=False, planned=None):
             bad.append(f"this round is already posted with other replies or another summary: {sent['url']}\n"
                        '  Put that text back to finish the description and log, or run gather for a new round.')
     target = pr['headRefOid']
-    if pr['state'] != 'OPEN':
-        bad.insert(0, f"the PR is {pr['state'].lower()} now: ask before going on")
+    if pr['state'] != 'OPEN':  # once the review is out, the log can still be finished
+        (notes if already_sent(state, replies, rest) else bad).insert(0, f"the PR is {pr['state'].lower()} now: ask before going on")
     if out('branch', '--show-current') != state['pr']['headRefName']:
         bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
@@ -839,7 +856,7 @@ def check(state, replies, rest, posting=False, planned=None):
         bad += names_unpushed(state, [*replies.values(), rest['summary'], rest.get('description', '')], target)
     if state.get('pending') and not by_hand:
         text = state['text']
-        if not text.get('review_body') or text.get('head') != target or text['replies'] != replies or text['summary'] != rest['summary']:
+        if text['head'] != target or text['replies'] != replies or text['summary'] != rest['summary']:
             bad.append('the pending review targets a different head or draft. Inspect it on GitHub; nothing deleted. '
                        f'Either put its text back in the draft, submit it and rerun post, or, {WAY_OUT}')
     for line in notes:
@@ -861,7 +878,7 @@ def prepare_review(path, state, replies, rest, approved_head):
     ready = check(state, replies, rest, posting=True)
     if not ready:
         return None
-    _, _, head = ready
+    _, now, head = ready
     if already_sent(state, replies, rest):
         save(path, state)
         return True
@@ -881,9 +898,9 @@ def prepare_review(path, state, replies, rest, approved_head):
         pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
         # Freeze the exact summary before the first write. A later gather may see new, unanswered feedback.
         body = f"{rest['summary']}\n\n<!-- round-seen: {state['marker']} -->"
-        text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body}
+        text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body, 'known': [r['node_id'] for r in now[1]]}
         before = dict(state)
-        state.update(creating=True, submitted=None, by_hand=None, text=text, logged=False, done=False)
+        state.update(creating=True, submitted=None, text=text, logged=False, done=False)
         save(path, state)
         try:
             data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
@@ -940,10 +957,10 @@ def post(path, draft, approved):
             print(f'NOT READY: {by_hand_problem(by_hand)}')
             return 1
         save(path, state)
-    elif (sent := state.get('submitted')) and sent.get('id') and not sent.get('accepted') and not state.get('done'):
+    elif (sent := state.get('submitted')) and already_sent(state, replies, rest) and sent.get('id') and not sent.get('accepted') and not state.get('done'):
         changed = submitted_changes(state, sent['id'], sent['text'])
         if changed:
-            print(f"Submitted replies differ in {', '.join(changed)}. Reconcile them with the author before continuing.")
+            print(f"Submitted replies differ in {', '.join(changed)}. The author restores them on GitHub, or, to keep what is there, run accept.")
             return 1
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
@@ -1033,22 +1050,31 @@ def accept(path):
     """Make the review the author submitted by hand this round's review. The draft then only finishes description and log."""
     state = load(path)
     require_account(state)
-    in_flight = state.get('pending')
-    rid = in_flight or (state.get('by_hand') or [None])[-1]
+    reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
+    lost = lost_review(state, reviews)
+    if len(lost) > 1:
+        sys.exit(f"cannot tell which review is this round's: {', '.join(r['html_url'] for r in lost)}. Run discard, then gather")
+    old, by_hand = state.get('submitted') or {}, state.get('by_hand') or []
+    rid = state.get('pending') or (lost[0]['node_id'] if lost else None) or old.get('node_id') or (by_hand or [None])[-1]
     if not rid:
         sys.exit('no review of this round was submitted by hand')
-    reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
     r = next((r for r in reviews if r['node_id'] == rid), None) or review_node(rid, state['me'])
     if not r or r['state'] == 'PENDING':
         sys.exit(f'review {rid} is not submitted: there is nothing to accept')
     replies = {t['id']: same(c['body']) for t in snapshot.fetch_threads(state['repo'], state['n'])[1] for c in t['comments']['nodes']
                if (c.get('pullRequestReview') or {}).get('databaseId') == r['id']}
-    summary = same(SEEN.sub('', same(r.get('body')))) or '(no summary)'
-    state.update(submitted={'url': r['html_url'], 'id': r['id'], 'text': {'replies': replies, 'summary': summary}, 'accepted': True, 'stale': not in_flight},
-                 pending=None, creating=False, text=None, by_hand=None, logged=False, done=False)
+    marker = SEEN.search((state.get('text') or {}).get('review_body') or '')
+    state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': {'replies': replies, 'summary': ACCEPTED}, 'accepted': True,
+                            'stale': bool(old.get('stale')) or rid in by_hand},
+                 pending=None, creating=False, text=None, by_hand=[x for x in by_hand if x != rid] or None, logged=False, done=False)
     save(path, state)
-    print(f"Accepted {r['html_url']} with {len(replies)} replies. To finish the description and log, take the replies out of the draft, "
-          f'use this summary word for word, then run check and post:\n{summary}')
+    print(f"Accepted {r['html_url']} with {len(replies)} replies.")
+    for line in newer(state):
+        print(f'note: {line}')
+    if marker and not SEEN.search(r.get('body') or ''):
+        print('Its hidden checkpoint line is gone, so the next round would list what this one handled again. Ask the author to add it as the last '
+              f'line of that review on GitHub, after an empty line:\n{marker[0].strip()}')
+    print(f'To finish the description and log, take the replies out of the draft, make its summary exactly this, then run check and post:\n{ACCEPTED}')
     return 0
 
 
@@ -1065,7 +1091,7 @@ def discard(path):
         sys.exit(f"the review is still on GitHub ({left['state']}): {left['html_url']}. The author discards it there first; if it is submitted, run post or accept")
     state.update(pending=None, creating=False, text=None, round_id=None)  # no round_id: an old approval must not stage it again
     save(path, state)
-    print('Forgot the discarded review. Run gather, then check, and ask again before post.')
+    print('Forgot the unfinished review. Run gather, then check, and ask again before post.')
     return 0
 
 
@@ -1077,7 +1103,7 @@ def ci_scripts(touched, base='HEAD'):
         return set()
     patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]
     refs = git('grep', '-IhF', *patterns, 'HEAD', base, '--', ':/.github/workflows', ':/.github/actions', ':/.circleci', ':/.buildkite',
-               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':/Makefile', ':/package.json', ':/*.sh', check=False)
+               ':/.gitlab-ci.yml', ':/.travis.yml', ':/Jenkinsfile', ':(top,icase)*makefile', ':(top,icase)*justfile', ':/package.json', ':/*.sh', check=False)
     if refs.returncode not in (0, 1):
         return set(candidates)  # can't rule out a CI invocation
     return {p for p in candidates if os.path.basename(p) in refs.stdout or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
