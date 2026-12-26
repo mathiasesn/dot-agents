@@ -103,9 +103,9 @@ for reviewer, truncated, expected in ((alice, False, 'waiting'), (bob, False, 'f
 
 # A reply in my unsent review is no answer: the reviewer can't see it.
 node['reviewDecision'] = 'REVIEW_REQUIRED'
-for mine, expected in (('PENDING', 'respond'), ('SUBMITTED', 'waiting')):
-    node['reviewThreads']['nodes'] = [{'isResolved': False, 'comments': {'nodes': [
-        {'state': 'SUBMITTED', 'author': {'login': 'alice'}}, {'state': mine, 'author': {'login': 'me'}}]}}]
+alices, ghosts = {'state': 'SUBMITTED', 'author': {'login': 'alice'}}, {'state': 'SUBMITTED', 'author': None}
+for before, mine, expected in (([alices], 'PENDING', 'respond'), ([alices], 'SUBMITTED', 'waiting'), ([], 'PENDING', 'waiting'), ([ghosts], 'PENDING', 'respond')):
+    node['reviewThreads']['nodes'] = [{'isResolved': False, 'comments': {'nodes': [*before, {'state': mine, 'author': {'login': 'me'}}]}}]
     output = io.StringIO()
     with patch.object(sys, 'argv', ['prs.py', 'mine', '--json']), patch.object(prs.subprocess, 'run', side_effect=fake_search), contextlib.redirect_stdout(output):
         assert prs.main() == 0

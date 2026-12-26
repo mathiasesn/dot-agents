@@ -94,6 +94,15 @@ for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestR
                 '{"data":{"addPullRequestReviewThreadReply":{"comment":null}},"errors":[{"type":"FORBIDDEN"}]}'):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{addPullRequestReviewThreadReply(input:{})}')
+for payload, rc in (('{"data":{"x":{"id":"1"}}}', 1), ('{"data":{"x":null}}', 0), ('{"data":{"x":{"id":"1"}},"errors":[{"message":"m"}]}', 0)):
+    with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], rc, payload, '')):
+        assert 'outcome uncertain' in exits(rnd.gql, 'mutation{x(input:{})}')
+assert rnd.said_by_others([], [{**rev(1, 'ann', 'PENDING', 'draft')}], [{'id': 1, 'user': {'login': 'me'}, 'body': 'x', 'created_at': '2026-12-01T00:00:00Z'}], 'me') == {}
+assert rnd.outsiders([], [], [{'user': {'login': 'app[bot]'}, 'author_association': 'MEMBER'}], 'me', 'o/r') == {'app[bot]': 'MEMBER'}
+assert rnd.default_branch('/no/such/repository') is None
+unnamed = {'baseRefOid': '', 'reviewThreads': {'nodes': [{'id': 'T', 'comments': {'totalCount': 1, 'nodes': [{'fullDatabaseId': None, 'pullRequestReview': None}]}}]}}
+with patch.object(rnd.snapshot, 'gh', return_value=json.dumps({'data': {'repository': {'pullRequest': unnamed}}})):
+    assert 'omitted a review or comment ID' in exits(rnd.snapshot.fetch_threads, 'o/r', 7)
 
 
 def say(i, who, body, review=1):
@@ -305,7 +314,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert rnd.login({'login': 'me', 'type': 'Bot'}) == rnd.login({'login': 'me[bot]'}) == 'me[bot]'
     assert all('type:__typename' in query for query in (rnd.snapshot.THREADS, rnd.snapshot.REPLIES))
     assert 'me[bot]' in rnd.standing([rev(1, 'me[bot]', 'COMMENTED')], 'me')
-    assert 'waiting' in text and 'resolved' in text and '@ann CHANGES_REQUESTED' in text
+    assert 'Waiting on the reviewer (1), resolved (1)' in text and '@ann CHANGES_REQUESTED' in text
     assert 'merge is clean' in text and 'local commits' not in text and 'PENDING REVIEW' not in text
     assert 'old point' in go('gather', url + '#pullrequestreview-1', dest)[1]  # the one the URL names is always shown
     with open(ctx) as f:
@@ -846,6 +855,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'invalid status skip' in go('check', state, draft)[1], change
     threads.pop()
     go('gather', url, dest)
+    for other in ({**row, 'decision': 'applied'}, {**row, 'category': 'bug'}):  # not a status skip, so the reply is missing
+        write(f'=== summary\nNo action\n=== log\n{json.dumps(other)}')
+        assert 'no reply drafted for T1' in go('check', state, draft)[1]
+    write(f'=== summary\nNo action\n=== log\n{json.dumps(row)}\n{json.dumps(row)}')
+    assert 'invalid status skip' in go('check', state, draft)[1]  # twice
     write(skip)
     quota['body'] = 'Review pending'
     assert 'invalid status skip' in approved('post', state, draft)[1] and not writes
@@ -1250,7 +1264,8 @@ with tempfile.TemporaryDirectory() as tmp:
             code, text = approved('post', state, draft)
             assert code == 0 and rnd.load(state)['done'] and writes == ['addPullRequestReview', 'ThreadReply'], text
             assert json.loads(open(log).readlines()[-1])['title'] == 'accepted'
-            open(log, 'w').close()  # the fake reuses review URLs, which key the log
+            with open(log, 'w') as f:  # the fake reuses review URLs, which key the log. Other skills write rows without decision_id
+                f.write('[]\n{"mode": "ship"}')
 
     # With the checkpoint line added back, the next round starts after this one. A reply the author removed is named each time.
     world(one(), two(), revs=[rev(1, 'ann', 'COMMENTED', 'add a test too')])
@@ -1287,6 +1302,10 @@ with tempfile.TemporaryDirectory() as tmp:
         go('gather', url, dest)
         text = go('accept', state)[1]
         assert 'T1 has no reply' in text and '\n<!-- round-seen:' in text and not rnd.load(state)['by_hand']
+        # Its placeholder is never the summary of a new review.
+        assert 'exactly (accepted)' in go('gather', url, dest)[1]
+        write('=== reply T1\nNow it is\n=== summary\n(accepted)')
+        assert 'write a real summary' in go('check', state, draft)[1]
 
     # GitHub created the review but the answer was lost, and the author finished it by hand.
     world(one())
@@ -1383,6 +1402,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'Cannot reconcile' in exits(rnd.review_node, 'R20', 'me')
     with patch.object(rnd.snapshot, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, answer.replace('R99', 'R20'), '')):
         assert 'Cannot reconcile' in exits(rnd.review_node, 'R20', 'me')
+    assert 'run gather first' in exits(rnd.load, 'no-such.json')
     assert rnd.fork_repo({'headRepository': None, 'headRepositoryOwner': None}) is None  # a deleted fork
 
     # A bot that replaces its comment after the push is only a note. A person who withdraws one stops the post.
@@ -1414,12 +1434,17 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nPlain new body')
     assert approved('post', state, draft)[0] == 1
     pr['state'] = 'MERGED'
-    assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Body'
+    assert 'merged now' in approved('post', state, draft)[1] and pr['body'] == 'Body'
     pr['state'] = 'OPEN'
     g('switch', '-q', 'base-work')
-    assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Body'
+    assert 'run this from its worktree' in approved('post', state, draft)[1] and pr['body'] == 'Body'
     g('switch', '-q', 'fix/a')
     pr['headRefOid'] = 'f' * 40
+    plain = open(draft).read()
+    for named in (first[:9], 'abcdef012345'):  # known here or not: without the head, nobody can say if it is on the PR
+        write(plain.replace('Plain new body', f'See {named}'))
+        assert 'could not be fetched' in approved('post', state, draft)[1]
+    write(plain)
     pr['statusCheckRollup'] = None
     assert 'manually' in approved('post', state, draft)[1]
     pr['body'] = 'Plain new body'
@@ -1429,6 +1454,9 @@ with tempfile.TemporaryDirectory() as tmp:
     polls.clear()
     assert '0 started, 1 not started' in approved('post', state, draft)[1]
     assert polls == ['mergeable,statusCheckRollup'] * 10
+    pr['statusCheckRollup'] = [{'name': 'a', 'status': 'IN_PROGRESS'}, {'context': 'b', 'state': 'PENDING'}, {'context': 'c', 'state': 'SUCCESS'},
+                               {'name': 'd', 'status': 'COMPLETED', 'conclusion': 'FAILURE'}]
+    assert '4 started, 0 not started, 2 running, failing: d' in approved('post', state, draft)[1]
     pr.update(headRefOid=fixed, statusCheckRollup=[{'name': 'ci', 'conclusion': 'SUCCESS', 'status': 'COMPLETED'}])
 
     saved = rnd.load(state)
@@ -1514,7 +1542,7 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile)' in blocks(built)
-    for path in ('Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
+    for path in ('lefthook.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
     assert rnd.ci_scripts(['app.py'], 'no-such-ref') == {'app.py'}  # a failed search rules nothing out
     g('reset', '-q', '--hard', fixed)
@@ -1532,6 +1560,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Do not auto-push' not in go('check', state, draft)[1]
     g('remote', 'set-url', '--push', 'origin', '/missing/destination')
     assert 'cannot verify the push destination' in go('check', state, draft)[1]
+    g('clone', '-q', '--bare', '../o/r', '../elsewhere/fork.git')  # reachable, but another repository
+    g('remote', 'set-url', '--push', 'origin', os.path.realpath('../elsewhere/fork.git'))
+    assert 'cannot verify the push destination' in go('check', state, draft)[1]
     g('config', '--unset', 'remote.origin.pushurl')
     g('switch', '-qc', 'staging')
     pr['headRefName'] = 'staging'
@@ -1541,6 +1572,96 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('check', state, draft)
     assert code == 0 and 'Do not auto-push' in text and 'protected or shared branch (staging)' in text
     pr['headRefName'] = 'fix/a'
+
+    # The pasted summary was changed, but its hidden line is intact: still another review than the approved one.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    assert 'PENDING REVIEW' not in go('gather', url, dest)[1]  # it knows its own
+    body = rnd.load(state)['text']['review_body']
+    reviews[-1].update(state='COMMENTED', body=body.replace('Done', 'Not done'))
+    assert 'submitted by hand' in approved('post', state, draft)[1]
+
+    # check reads the staged review: a reply edited, removed, replaced or added on GitHub stops it before anyone approves.
+    for change in ('edited', 'removed', 'replaced', 'added', 'body'):
+        world(one(), two())
+        go('gather', url, dest)
+        write(both)
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6 and go('check', state, draft)[0] == 0
+        nodes = threads[0]['comments']['nodes']
+        if change == 'edited':
+            nodes[-1]['body'] = 'Different'
+        elif change == 'removed':
+            nodes.pop()
+        elif change == 'replaced':
+            nodes[-1]['id'] = 'other'
+        elif change == 'added':
+            nodes.append({**nodes[-1], 'id': 'extra', 'body': 'More'})
+        else:
+            reviews[-1]['body'] = 'Typed on GitHub'
+        code, text = go('check', state, draft)
+        assert code == 1 and 'pending re' in text, change
+
+    # Only a round in flight keeps its approval through a gather. A new work list needs a new one.
+    def token():
+        return go('check', state, draft)[1].split('Approval token: ')[1].splitlines()[0]
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    old = token()
+    go('gather', url, dest)
+    assert token() != old and 'changed since approval' in exits(go, 'post', state, draft, old)
+    assert approved('post', state, draft)[0] == 1
+    old = token()
+    go('gather', url, dest)
+    pr['body'] = 'Mine'
+    assert go('post', state, draft, old)[0] == 0
+
+    # Commits from before the round are not declined ones, however often gather runs. A held one that was published is settled.
+    world(one())
+    before_round = commit('early.txt', 'x\n')
+    for _ in range(2):
+        go('gather', url, dest)
+        assert rnd.load(state)['held'] == [before_round] and not rnd.load(state)['declined']
+    after = commit('late.txt', 'x\n')
+    assert rnd.unpushed({**rnd.load(state), 'held': [before_round]}, before_round) == [(False, False, after, rnd.out('log', '-1', '--format=%h %an %s'))]
+    # Only commits count as cited: a file's ID in quoted output is no commit.
+    assert rnd.cited_commits([g('rev-parse', 'HEAD:late.txt'), after[:8]]) == {after}
+
+    # A resolved thread that appeared after a round without any thread is shown.
+    empty = rev(2, 'me', 'COMMENTED', 'Round\n\n<!-- round-seen:  keys: |  keys: |  keys: -->')
+    world(thread('T3', [say(4, 'ann', 'settled elsewhere')], resolved=True), revs=[empty])
+    assert 'Read again (1)' in go('gather', url, dest)[1]
+
+    # State that belongs to another account, or two unfinished copies of a round, are never mixed.
+    world(one())
+    go('gather', url, dest)
+    copy = os.path.join(tmp, 'copy')
+    os.makedirs(copy)
+    for change, message in (({'me': 'other'}, 'use another output directory'), ({}, 'Two round checkpoints')):
+        with open(os.path.join(copy, 'pr-7.json'), 'w') as f:
+            json.dump({**rnd.load(state), **change}, f)
+        assert message in exits(go, 'gather', url, copy)
+    good_state = rnd.load(state)
+    rnd.save(state, {**good_state, 'me': 'other'})
+    assert 'Unexpected repository, PR or account' in exits(go, 'gather', url, os.path.join(tmp, 'third'))
+    rnd.save(state, good_state)
+    stray = os.path.join(tmp, 'stray.json')
+    os.symlink(os.path.join(copy, 'pr-7.json'), stray)
+    assert 'outside the private state directory' in exits(rnd.save, stray, {})
+    with patch.object(rnd, 'out', return_value='git version 2.37.1'):
+        assert 'requires Git 2.38' in exits(rnd.gather, '7', copy)
+
+    # The branch is checked out elsewhere: name that worktree.
+    g('switch', '-q', 'base-work')
+    g('worktree', 'add', '-q', '../elsewhere/wt', 'fix/a')
+    assert f"It is checked out in {os.path.realpath('../elsewhere/wt')}:" in go('gather', url, dest)[1]
+    g('worktree', 'remove', '../elsewhere/wt')
+    assert 'No worktree has it' in go('gather', url, dest)[1]
+    g('switch', '-q', 'fix/a')
 
     # A fork's branch with the name of our own base never moves it. A shallow clone is named as the cause.
     world(one())
@@ -1556,6 +1677,17 @@ with tempfile.TemporaryDirectory() as tmp:
             assert code == 5 and 'upstream' in text and g('rev-parse', 'HEAD') == first
         else:
             assert code == 0 and g('rev-parse', 'HEAD') == head, text
+    g('config', 'branch.fix/a.remote', 'https://github.com/me/fork.git')  # a URL instead of a remote's name
+    assert go('gather', url, dest)[0] == 0
+    with patch.object(rnd, 'default_branch', return_value='main') as lookup:
+        assert not rnd.auto_push_blocks(rnd.load(state), head, ([], [], []))
+        lookup.assert_called_once_with('https://github.com/me/fork.git')
+    g('config', 'branch.fix/a.remote', 'https://github.com/other/fork.git')
+    assert go('gather', url, dest)[0] == 5
+    g('config', 'branch.fix/a.remote', 'fork')
+    with patch.object(rnd, 'default_branch', return_value=None):
+        code, text = go('gather', url, dest)
+        assert code == 5 and 'cannot verify the default branch' in text
     # A fork's push URL, not the base remote, determines the protected branch.
     with patch.object(rnd, 'default_branch', return_value='fix/a') as lookup:
         assert 'protected or shared branch (fix/a)' in rnd.auto_push_blocks(rnd.load(state), head, ([], [], []))
@@ -1568,14 +1700,14 @@ with tempfile.TemporaryDirectory() as tmp:
     g('switch', '-qc', 'main', first)
     pr.update(headRefName='main', isCrossRepository=True)
     code, text = go('gather', url, dest)
-    assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
+    assert code == 5 and "this repository's own" in text and g('rev-parse', 'main') == first
     pr['baseRefName'] = 'fix/a'  # nor the default branch, whatever the PR targets
     g('remote', 'set-head', 'origin', '--delete')
     code, text = go('gather', url, dest)
-    assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
+    assert code == 5 and "this repository's own" in text and g('rev-parse', 'main') == first
     g('remote', 'set-head', 'origin', 'main')
     code, text = go('gather', url, dest)
-    assert code == 5 and 'fork' in text and g('rev-parse', 'main') == first
+    assert code == 5 and "this repository's own" in text and g('rev-parse', 'main') == first
     pr.update(headRefName='fix/a', baseRefName='main', isCrossRepository=False)
     g('clone', '-q', '--depth', '1', '-b', 'fix/a', f'file://{tmp}/o/r', '../shallow')
     os.chdir('../shallow')

@@ -63,10 +63,10 @@ query($q: String!, $me: String!) {
 """
 
 
-def last_speaker(thread: dict) -> str | None:
-    """Who spoke last where others can see it: GitHub also returns my replies in a review I have not submitted."""
+def needs_reply(thread: dict, me: str) -> bool:
+    """Someone else spoke last. GitHub also returns my own comments in a review I have not submitted: nobody saw those."""
     seen = [c for c in thread['comments']['nodes'] if c.get('state') != 'PENDING']
-    return ((seen or [{}])[-1].get('author') or {}).get('login')
+    return bool(seen) and (seen[-1]['author'] or {}).get('login') != me
 
 
 def hours_since(ts: str) -> float:
@@ -256,7 +256,7 @@ def main() -> int:
             'ci': ((commit.get('statusCheckRollup') or {}).get('state') or 'none').lower(),
             # Unresolved threads where someone else spoke last; ones I answered wait on the reviewer.
             'open_threads': sum(
-                not t['isResolved'] and last_speaker(t) != me
+                not t['isResolved'] and needs_reply(t, me)
                 for t in n['reviewThreads']['nodes']
             ),
             'rerequested': rerequested,

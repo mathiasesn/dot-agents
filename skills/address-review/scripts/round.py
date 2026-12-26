@@ -73,7 +73,7 @@ SENSITIVE = re.compile(
     r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
     r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
     r'(?i:(?:gnu)?makefile|\.?justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
-    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|Taskfile\.ya?ml$)'
+    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|lefthook\.ya?ml$|tox\.ini$|noxfile\.py$|Taskfile\.ya?ml$)'
 )
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
@@ -225,6 +225,17 @@ def default_branch(remote):
     return match[1] if not ref.returncode and match else None
 
 
+def upstream(branch):
+    """(remote, ref) the branch tracks. The remote can be a plain URL, for which %(upstream:remotename) is empty."""
+    return [git('config', '--get', f'branch.{branch}.{key}', check=False).stdout.strip() for key in ('remote', 'merge')]
+
+
+def remote_url(remote, *opts):
+    """All its URLs, one per line. What is no remote's name is taken as the URL itself, as git does."""
+    r = git('remote', 'get-url', '--all', *opts, '--', remote, check=False)
+    return remote if r.returncode else r.stdout.rstrip('\n')
+
+
 def github_url(url, repo):
     return re.fullmatch(rf'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/){re.escape(repo)}(?:\.git)?/?', url, re.IGNORECASE)
 
@@ -255,10 +266,8 @@ def sync_branch(pr, remote, n):
         return None
     if pr['isCrossRepository']:
         fork = fork_repo(pr)
-        upstream = out('for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', f'refs/heads/{branch}')
-        name, _, ref = upstream.partition(' ')
-        url = out('remote', 'get-url', '--all', name) if name and name != '.' else ''
-        if not fork or ref != f'refs/heads/{branch}' or not github_url(url, fork):
+        name, ref = upstream(branch)
+        if not fork or ref != f'refs/heads/{branch}' or not github_url(remote_url(name), fork):
             print(f'STOP: cannot verify that {branch} tracks this fork PR. Check its upstream repository and branch first.')
             return None
     new = [x[3:] for x in out('status', '--porcelain', '--untracked-files=normal').splitlines() if x.startswith('??')]
@@ -533,7 +542,9 @@ def gather(arg, dest):
     if unfinished:
         print(f'UNFINISHED: the last post stopped half way: {unfinished}. Draft what is left and run check and post again')
         if old.get('submitted') and not (old.get('pending') or old.get('creating')):
-            print(f"Its replies are out, so leave them out of the draft, and use its summary word for word: another one posts a second review.\n{quote(old['submitted']['text']['summary'])}")
+            print('Its replies are out, so leave them out of the draft, and '
+                  + (f'make its summary exactly {ACCEPTED} to finish it. A new reply needs a real summary, and posts a second review.' if old['submitted'].get('accepted')
+                     else f"use its summary word for word: another one posts a second review.\n{quote(old['submitted']['text']['summary'])}"))
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
             print(f"PENDING REVIEW: you have an unsent review here with {len(r['unsent'])} comments. Its replies don't count as answers")
@@ -591,8 +602,11 @@ def gather(arg, dest):
 
 
 def load(path):
-    with open(path) as f:
-        return json.load(f)
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        sys.exit(f'{path} does not exist: run gather first')
 
 
 def save(path, state):
@@ -711,6 +725,8 @@ def problems(state, replies, rest, now, posting):
         bad += [f"{t['id']} already ends with this reply: leave it out" for t in threads if t['id'] in replies
                 and login(t['comments']['nodes'][-1]['author']) == state['me'] and same(t['comments']['nodes'][-1]['body']) == same(replies[t['id']])]
         bad += unsent_problems(state, reviews)
+        if rest['summary'] == ACCEPTED:
+            bad.append(f'{ACCEPTED} only finishes an accepted review, without replies: write a real summary for a new one')
     if not os.path.exists(GUARD):
         return [*bad, f'{GUARD} is missing, so the draft was not linted'], []
     for name, text in [*replies.items(), ('summary', rest['summary'])]:
@@ -975,32 +991,7 @@ def post(path, draft, approved):
     print(f"Submitted review: {sent['url']}")
     for line in newer(state):
         print(f'note: {line}')
-    pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
-    body, head = pr['body'], pr['headRefOid']
-    if 'description' in rest and same(body) != same(rest['description']):
-        bad = []
-        if pr['state'] != 'OPEN':
-            bad.append(f"the PR is {pr['state'].lower()} now: ask before going on")
-        if out('branch', '--show-current') != state['pr']['headRefName']:
-            bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
-        else:
-            bad += description_problems(state, rest, body)
-            remote = remote_for(state['repo'])
-            have_head = snapshot.have(head, remote)
-            if not have_head:  # it may have moved since the review went out
-                git('fetch', '-q', remote, f"pull/{state['n']}/head", check=False)
-                have_head = snapshot.have(head, remote)
-            if have_head:
-                bad += names_unpushed(state, [rest['description']], head)
-            elif cited_commits([rest['description']]) or re.search(r'\b[0-9a-f]{7,40}\b', rest['description'].lower()):
-                bad.append(f'the PR head {head[:9]} could not be fetched: run this again')
-        if bad:
-            print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
-            return 1
-        # A read followed by an unconditional PATCH can silently erase an intervening edit.
-        print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
-              'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the log.')
-        return 1
+    # Before the description, which can wait for the author until a new round has replaced this draft
     if not state.get('logged') and (rows or os.path.isfile(LOG)):
         # The append can succeed before the checkpoint. Include one extra slot to detect a shortened retry.
         slots = {hashlib.sha256(f"{sent['url']}:{i}".encode()).hexdigest(): i for i in range(len(rows) + 1)}
@@ -1031,6 +1022,33 @@ def post(path, draft, approved):
                 if i < len(rows) and key not in recorded:
                     f.write(json.dumps({**rows[i], 'decision_id': key}) + '\n')
         state['logged'] = bool(rows)
+        save(path, state)
+    pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
+    body, head = pr['body'], pr['headRefOid']
+    if 'description' in rest and same(body) != same(rest['description']):
+        bad = []
+        if pr['state'] != 'OPEN':
+            bad.append(f"the PR is {pr['state'].lower()} now: ask before going on")
+        if out('branch', '--show-current') != state['pr']['headRefName']:
+            bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
+        else:
+            bad += description_problems(state, rest, body)
+            remote = remote_for(state['repo'])
+            have_head = snapshot.have(head, remote)
+            if not have_head:  # it may have moved since the review went out
+                git('fetch', '-q', remote, f"pull/{state['n']}/head", check=False)
+                have_head = snapshot.have(head, remote)
+            if have_head:
+                bad += names_unpushed(state, [rest['description']], head)
+            elif cited_commits([rest['description']]) or re.search(r'\b[0-9a-f]{7,40}\b', rest['description'].lower()):
+                bad.append(f'the PR head {head[:9]} could not be fetched: run this again')
+        if bad:
+            print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
+            return 1
+        # A read followed by an unconditional PATCH can silently erase an intervening edit.
+        print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
+              'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the log.')
+        return 1
     state['done'] = True
     save(path, state)
     for _ in range(10):  # GitHub works out mergeability and starts checks after the push
@@ -1115,11 +1133,10 @@ def auto_push_blocks(state, head, now):
     pr = state['pr']
     branch = pr['headRefName']
     repo = fork_repo(pr) if pr['isCrossRepository'] else state['repo']
-    remote = out('for-each-ref', '--format=%(upstream:remotename)', f'refs/heads/{branch}') if pr['isCrossRepository'] else remote_for(repo)
-    urls = git('remote', 'get-url', '--push', '--all', remote, check=False)
-    url = urls.stdout.rstrip('\n')
+    remote = upstream(branch)[0] if pr['isCrossRepository'] else remote_for(repo)
+    url = remote_url(remote, '--push')
     default = None
-    if repo and not urls.returncode and len(url.splitlines()) == 1 and (github_url(url, repo) or (
+    if repo and len(url.splitlines()) == 1 and (github_url(url, repo) or (
             os.path.isabs(url) and url.removesuffix('.git').endswith('/' + repo) and os.path.isdir(url))):
         default = default_branch(url)
     if not default:
