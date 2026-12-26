@@ -10,6 +10,7 @@ from unittest.mock import patch
 import snapshot
 from snapshot import docs, failing, last_review, parse_pr, pick_start
 
+assert 'diffHunk' in snapshot.THREADS and 'diffHunk' in snapshot.REPLIES
 assert parse_pr('#42') == parse_pr('42') == parse_pr('PR #42') == (None, 42)
 assert parse_pr('https://github.com/o/r/pull/7/files') == ('o/r', 7)
 try:

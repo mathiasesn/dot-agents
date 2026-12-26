@@ -26,7 +26,7 @@ nodes{__typename ...on BaseRefForcePushedEvent{createdAt} ...on BaseRefChangedEv
 fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 REPLIES = """query($id:ID!,$endCursor:String){node(id:$id){...on PullRequestReviewThread{
 comments(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
-fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt pullRequestReview{databaseId}}"""
+fragment C on PullRequestReviewComment{databaseId author{login} authorAssociation body createdAt lastEditedAt diffHunk pullRequestReview{databaseId}}"""
 FIELDS = ('number,title,body,url,state,isDraft,author,labels,reviewDecision,baseRefName,headRefName,headRefOid,'
           'statusCheckRollup')
 BAD_CHECKS = {'FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'}

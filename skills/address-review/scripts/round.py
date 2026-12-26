@@ -57,7 +57,15 @@ pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage 
 # and go test print: "=== FAILURES ===", "=== warnings summary ===", "=== RUN   TestFoo". Nor indented code: "    == replies)".
 WORD = r'(?:repl(?:y|ies)|summary|description|logs?)'
 TYPO = re.compile(rf'^[ \t]*(?:(?:^==|===+)[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
-SEEN = re.compile(r'<!-- round-seen: (\S*) -->')
+SEEN = re.compile(r'(?:\r?\n){2}<!-- round-seen: (|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) -->\s*\Z')
+SENSITIVE = re.compile(
+    r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
+    r'\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
+    r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
+    r'package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
+    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|Makefile$|Taskfile\.ya?ml$|Justfile$)'
+)
+PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
 
 def gh_json(*args):
@@ -179,7 +187,7 @@ def sync_branch(pr, remote, n):
     new = [x[3:] for x in out('status', '--porcelain', '--untracked-files=normal').splitlines() if x.startswith('??')]
     if new:
         print(f"UNTRACKED, so not in any commit or push. Is one of them part of the change? {', '.join(new[:20])}{' ...' if len(new) > 20 else ''}")
-    dirty = out('status', '--porcelain', '--untracked-files=no')
+    dirty = git('status', '--porcelain', '--untracked-files=no').stdout.rstrip()
     if dirty:
         print(f'STOP: uncommitted changes. Ask what to do with them; never stash or reset.\n{dirty}')
         return None
@@ -221,6 +229,8 @@ def unpushed(state, start):
 def names_unpushed(state, texts, head):
     """[problem] when one of the texts names a local commit that nobody else can see, one from a merged side branch included."""
     shas = re.findall(r'\b[0-9a-f]{7,40}\b', '\n'.join(texts).lower())
+    if not shas:
+        return []
     base = f"{remote_for(state['repo'])}/{state['pr']['baseRefName']}"
     local = [x.split(' ', 1) for x in out('log', '--format=%H %h %an %s', f'{head}..HEAD', f'^{base}').splitlines()]
     named = [line for sha, line in local if any(sha.startswith(x) for x in shas)]
@@ -270,8 +280,10 @@ def gather(arg, dest):
     old = load(path) if os.path.exists(path) else {}
     if old.get('done'):  # that round is over
         old = {}
-    if old and old['repo'].lower() != repo.lower():
-        sys.exit(f"{path} holds an unfinished round of {old['repo']}#{n}: use another output directory for {repo}")
+    old_repo = old.get('repo')
+    if old and (not old_repo or old_repo.lower() != repo.lower()):
+        what = f'an unfinished round of {old_repo}#{n}' if old_repo else 'data from another tool'
+        sys.exit(f'{path} holds {what}: use another output directory for {repo}')
     remote = remote_for(repo)
     me = gh_json('api', 'user')['login']
     pr = gh_json('pr', 'view', str(n), '--repo', repo, '--json', FIELDS)
@@ -321,7 +333,7 @@ def gather(arg, dest):
                   else 'you submitted its review by hand, so the summary, the description and the log were never sent' if old.get('by_hand') else '')
     if unfinished:
         print(f'UNFINISHED: the last post stopped half way: {unfinished}. Draft what is left and run check and post again')
-        if old.get('submitted'):
+        if old.get('submitted') and not (old.get('pending') or old.get('creating')):
             print(f"Its replies are out, so leave them out of the draft, and use its summary word for word: another one posts a second review.\n{quote(old['submitted']['text']['summary'])}")
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
@@ -400,7 +412,7 @@ def lint(name, text, *flags):
     with tempfile.NamedTemporaryFile('w', suffix='.md') as f:
         f.write(text)
         f.flush()
-        r = subprocess.run([sys.executable, GUARD, '--lint', f.name, *flags], capture_output=True, text=True, check=False)
+        r = subprocess.run([sys.executable, '-I', GUARD, '--lint', f.name, *flags], capture_output=True, text=True, check=False)
     return [f'{name}: {line}' for line in (r.stdout or r.stderr).strip().splitlines()] if r.returncode else []
 
 
@@ -416,7 +428,8 @@ def problems(state, replies, rest, now, posting):
     """What is wrong with the draft, and what is only worth knowing."""
     threads, reviews, comments, body = now
     bad = []
-    if not already_sent(state, replies, rest):
+    sent_already = already_sent(state, replies, rest)
+    if not sent_already:
         live = {t['id'] for t in threads}
         bad += [f'no such thread: {t}' for t in replies if t not in {x['id'] for x in state['threads']}]
         bad += [f'{t} is gone from GitHub: run gather again' for t in {*replies, *state['todo']} & {x['id'] for x in state['threads']} - live]
@@ -429,11 +442,11 @@ def problems(state, replies, rest, now, posting):
     for name, text in [*replies.items(), ('summary', rest['summary'])]:
         bad += lint(name, text)
     bad += description_problems(state, rest, body)
-    notes = newer(state) if already_sent(state, replies, rest) else []
+    notes = newer(state) if sent_already else []
     for k, (_, who, text, tid) in said_by_others(threads, reviews, comments, state['me']).items():
         if k not in state['seen']:
             # Once pushed, bots answer the push itself. Only a new comment in a thread I'm replying to can make a reply wrong
-            (bad if not posting or tid in replies else notes).append(
+            (notes if sent_already or (posting and tid not in replies) else bad).append(
                 f"new since gather, @{who}{' in ' + tid if tid else ''}: {' '.join(text.split())[:300]}")
     return bad, notes
 
@@ -492,7 +505,11 @@ def check(path, draft, posting=False):
     state, replies, rest, _ = read(path, draft)
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     now = (*talk(state['repo'], state['n']), pr['body'])
+    by_hand = find_sent(state, now[1]) if state.get('pending') else None
     bad, notes = problems(state, replies, rest, now, posting)
+    if by_hand:
+        bad.insert(0, f"the half-finished review was submitted by hand, without the summary and maybe without some replies: {by_hand['html_url']}\n"
+                      '  Run gather again: it lists the threads that still need an answer.')
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
         if sent.get('stale'):
@@ -544,7 +561,7 @@ def send_review(path, draft, replies, rest):
         gql('mutation($r:ID!){deletePullRequestReview(input:{pullRequestReviewId:$r}){pullRequestReview{id}}}', r=r['node_id'])
     pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
     text = {'replies': replies, 'summary': rest['summary']}
-    state.update(pending=None, creating=True)
+    state.update(pending=None, creating=True, submitted=None, by_hand=None)
     save(path, state)
     data = gql('mutation($p:ID!,$c:GitObjectID!){addPullRequestReview(input:{pullRequestId:$p,commitOID:$c}){'
                'pullRequestReview{id}}}', p=pr_id, c=head)
@@ -581,11 +598,25 @@ def post(path, draft):
     print(f"Posted {len(replies)} replies in one review: {sent['url']}")
     for line in newer(state):
         print(f'note: {line}')
-    pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid')
+    pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
-        snapshot.have(head, remote_for(state['repo']))  # it may have moved since the review went out
-        bad = description_problems(state, rest, body) + names_unpushed(state, [rest['description']], head)
+        bad = []
+        if pr['state'] != 'OPEN':
+            bad.append(f"the PR is {pr['state'].lower()} now: ask before going on")
+        if out('branch', '--show-current') != state['pr']['headRefName']:
+            bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
+        else:
+            bad += description_problems(state, rest, body)
+            remote = remote_for(state['repo'])
+            have_head = snapshot.have(head, remote)
+            if not have_head:  # it may have moved since the review went out
+                git('fetch', '-q', remote, f"pull/{state['n']}/head", check=False)
+                have_head = snapshot.have(head, remote)
+            if have_head:
+                bad += names_unpushed(state, [rest['description']], head)
+            elif re.search(r'\b[0-9a-f]{7,40}\b', rest['description'].lower()):
+                bad.append(f'the PR head {head[:9]} could not be fetched: run this again')
         if bad:
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1
@@ -606,28 +637,52 @@ def post(path, draft):
         if pr['mergeable'] != 'UNKNOWN' and pr['statusCheckRollup']:
             break
         time.sleep(3)
-    running = sum((c.get('status') or 'COMPLETED') != 'COMPLETED' or c.get('state') == 'PENDING' for c in pr['statusCheckRollup'])
-    print(f"mergeable: {pr['mergeable']} · checks: {len(pr['statusCheckRollup'])}, {running} running, "
-          f"failing: {', '.join(failing(pr['statusCheckRollup'])) or 'none'}")
+    checks = pr.get('statusCheckRollup') or []
+    running = sum((c.get('status') or 'COMPLETED') != 'COMPLETED' or c.get('state') == 'PENDING' for c in checks)
+    print(f"mergeable: {pr['mergeable']} · checks: {len(checks)}, {running} running, "
+          f"failing: {', '.join(failing(checks)) or 'none'}")
     return 0
 
 
+def auto_push_blocks(state, head, now):
+    """Reasons not to push without asking, matching SKILL.md step 4's auto-push gates."""
+    reasons = []
+    branch, remote = state['pr']['headRefName'], remote_for(state['repo'])
+    default = git('symbolic-ref', '-q', '--short', f'refs/remotes/{remote}/HEAD', check=False).stdout.strip()
+    if (branch == state['pr']['baseRefName'] or f'{remote}/{branch}' == default
+            or branch in PROTECTED_BRANCHES or branch.startswith(('release/', 'prod/', 'hotfix/'))):
+        reasons.append(f'protected or shared branch ({branch})')
+    touched = out('-c', 'core.quotePath=false', 'diff', '--name-only', f'{head}..HEAD').splitlines()
+    risky = [p for p in touched if SENSITIVE.search(p)]
+    if risky:
+        reasons.append(f"touches CI/hooks/deps ({', '.join(risky[:5])}{' ...' if len(risky) > 5 else ''})")
+    strangers = outsiders(*now[:3], state['me'])
+    if strangers:
+        reasons.append(f"outside commenters ({', '.join('@' + w for w in strangers)})")
+    return reasons
+
+
 def main(argv):
-    if argv[:1] == ['gather'] and len(argv) == 2 and re.fullmatch(r'(?:pr\s*)?#?\d+|\S*github\.com/\S+', argv[1], re.IGNORECASE):
+    if argv[:1] == ['gather'] and len(argv) == 2 and re.fullmatch(
+            r'(?:pr\s*)?#?\d+|https?://\S*github\.com/\S+|\S*github\.com/[^/\s]+/[^/\s]+/pull/\d+\S*', argv[1], re.IGNORECASE):
         sys.exit(f'gather: the output directory is missing after {argv[1]}\n\n{__doc__}')
     if argv[:1] == ['gather'] and len(argv) in (2, 3):
         return gather(argv[1] if len(argv) == 3 else '', argv[-1])
     if argv[:1] == ['check'] and len(argv) == 3:
         ready = check(*argv[1:])
         if ready:
-            state, replies, rest, pr = ready[:4]
+            state, replies, rest, pr, now = ready
             if already_sent(state, replies, rest):
                 print('The review is already out: post only finishes the description and the log')
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')
+            left = unpushed(state, pr['headRefOid'])
+            blocks = auto_push_blocks(state, pr['headRefOid'], now) if left else []
+            if blocks:
+                print('Do not auto-push (ask before pushing): ' + '; '.join(blocks))
             print(f"Ready: {len(replies)} replies, summary{', description' if 'description' in rest else ''}. Commits to push:\n"
-                  + ('\n'.join(line + (' (from before this round or held back: ask first)' if back else '') for _, back, _, line in unpushed(state, pr['headRefOid']))
+                  + ('\n'.join(line + (' (from before this round or held back: ask first)' if back else '') for _, back, _, line in left)
                      or 'none'))
         return 0 if ready else 1
     if argv[:1] == ['post'] and len(argv) == 3:
