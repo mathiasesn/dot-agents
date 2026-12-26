@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import subprocess
@@ -421,7 +422,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert approved('post', state, draft)[0] == 6
     go('gather', url, dest)  # still knows the unsent review is its own
     write(good)
-    assert 'different head or draft' in approved('post', state, draft)[1]
+    assert 'other replies or another summary' in approved('post', state, draft)[1]
     write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
     # Then the answer to the submit is lost, the description fails, and a bot answers: still one review.
     fail_on += ['interrupt']
@@ -1215,7 +1216,7 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('check', state, draft)
     assert code == 1 and 'submitted by hand' in text
     write('=== reply T1\nOther\n=== summary\nDone')
-    assert 'different head' not in go('check', state, draft)[1]  # it is not pending any more
+    assert 'other replies' not in go('check', state, draft)[1]  # it is not pending any more
 
     # A refused creation is definite: nothing is in flight, and the same approval works once access is back.
     world(one())
@@ -1236,7 +1237,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go('post', state, draft, token)[0] == 6 and writes == ['addPullRequestReview', 'ThreadReply']
     write('=== reply T1\nReworded\n=== summary\nDone')
     code, text = go('check', state, draft)
-    assert code == 1 and 'different head or draft' in text and 'discard' in text
+    assert code == 1 and 'other replies or another summary' in text and 'discard' in text
     write('=== reply T1\nFixed\n=== summary\nDone')
     # The author discards it on GitHub. Only then does discard forget it, and a new round and approval can start.
     assert 'still on GitHub' in exits(go, 'discard', state) and 'not submitted' in exits(go, 'accept', state)
@@ -1468,6 +1469,50 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # What comes after staging belongs to the next round: a new thread, a status that changed, a comment, a merge. Only the
     # exact staged draft may go on, and post still hands out the body.
+    for event, state_now in itertools.product(('person deleted', 'bot deleted', 'thread gone', 'description'), ('OPEN', 'MERGED')):
+        world(one(), thread('T5', [{**say(9, 'gate', 'Rate limit reached, retry later'), 'author': {'login': 'gate', 'type': 'Bot'}}]))
+        comments.extend({'id': i, 'user': {'login': who, 'type': kind}, 'body': 'hm', 'created_at': '2026-12-01T00:00:00Z'}
+                        for i, who, kind in ((9, 'bo', 'User'), (10, 'gate', 'Bot')))
+        go('gather', url, dest)
+        write(plan + '=== description\nMine\n=== log\n{"thread_id":"T5","category":"status","decision":"skipped","reason":"quota"}')
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6
+        if event == 'description':
+            pr['body'] = 'Edited by someone'
+        elif event == 'thread gone':
+            threads.pop()
+        else:
+            comments.pop(0 if event == 'person deleted' else 1)
+        pr['state'] = state_now
+        code, text = go('check', state, draft)
+        assert code == 0 and ('description changed on GitHub' in text) == (event == 'description'), (event, text)
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6, event
+        pr.update(state='OPEN', body='Body')
+
+    # An approval from before new feedback never survives gather, also not in a round that is already half way.
+    for half, where in itertools.product(('described', 'lost id'), ('comment', 'thread')):
+        world(one())
+        go('gather', url, dest)
+        write(plan + '=== description\nMine')
+        if half == 'lost id':
+            fail_on.append('lost id')
+            exits(approved, 'post', state, draft)
+            reviews.pop()
+        else:
+            assert approved('post', state, draft)[0] == 1
+            threads[0]['comments']['nodes'].append(say(70, 'ann', 'not quite', 2))
+            go('gather', url, dest)
+            write('=== reply T1\nNow it is\n=== summary\nSecond')
+        old = go('check', state, draft)[1].split('Approval token: ')[1].splitlines()[0]
+        if where == 'comment':
+            comments.append({'id': 9, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'STOP', 'created_at': '2026-12-31T00:00:00Z'})
+        else:
+            threads[0]['comments']['nodes'].append(say(71, 'ann', 'STOP', 2))
+        writes.clear()
+        go('gather', url, dest)
+        assert 'changed since approval' in exits(go, 'post', state, draft, old) and not writes, (half, where)
+
     for event in ('gather', 'no gather', 'MERGED', 'CLOSED'):
         world(one())
         go('gather', url, dest)
@@ -1502,7 +1547,15 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('denied')
     exits(approved, 'post', state, draft)
     pr['state'] = 'MERGED'
-    assert 'partly staged; to start over' in go('check', state, draft)[1] and approved('post', state, draft)[0] == 1
+    code, text = go('check', state, draft)
+    assert code == 1 and 'partly staged; to start over' in text and approved('post', state, draft)[0] == 1
+    world(one())
+    go('gather', url, dest)
+    write(plan)
+    fail_on.append('lost id')
+    exits(approved, 'post', state, draft)
+    pr['state'] = 'MERGED'
+    assert 'may be partly staged; to start over' in go('check', state, draft)[1]
 
     # accept keeps knowing that the decisions of the same review are logged.
     world(one())
@@ -1516,6 +1569,18 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nNow it is\n=== summary\nSecond')
     assert go('check', state, draft)[0] == 0
     open(log, 'w').close()
+    # And that those of another review are not.
+    world(one())
+    go('gather', url, dest)
+    write(plan + '=== log\n{"title": "a"}')
+    fail_on.append('pause')
+    approved('post', state, draft)
+    reviews[-1].update(state='COMMENTED', body='Other')
+    go('accept', state)
+    threads[0]['comments']['nodes'].append(say(70, 'ann', 'still broken', 2))
+    go('gather', url, dest)
+    write('=== reply T1\nNow it is\n=== summary\nSecond')
+    assert 'not logged yet' in go('check', state, draft)[1]
 
     # The PR was merged before the round was finished: the draft and the JSON are still named, and they work.
     world(one())
@@ -1643,15 +1708,43 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nFixed\n=== summary\nDone')
     fail_on.append('pause')
     assert approved('post', state, draft)[0] == 6
-    assert 'different head' not in go('check', state, draft)[1]
+    assert 'other replies' not in go('check', state, draft)[1]
     fail_on.append('omit')
     assert 'missing from the review list' in exits(go, 'check', state, draft)
     fail_on.clear()
     write('=== reply T1\nFixed\n=== summary\nOther')
-    assert 'different head or draft' in go('check', state, draft)[1]
+    assert 'other replies or another summary' in go('check', state, draft)[1]
     write('=== reply T1\nFixed\n=== summary\nDone')
-    commit('fix.txt', 'fix\n')
-    assert 'different head or draft' in go('check', state, draft)[1]
+    # Later commits belong to the next round, local or pushed. The one the review was staged on must stay on the PR.
+    staged_on = rnd.load(state)['text']['head']
+    later = commit('fix.txt', 'fix\n')
+    assert go('check', state, draft)[0] == 0
+    fail_on.append('pause')
+    polls.clear()
+    code, text = approved('post', state, draft)
+    assert code == 6 and staged_on in text and 'push first' not in text and not polls  # no wait for a push
+    # The staged draft is still linted where it can change, and needs the right worktree and account.
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nproven')
+    assert 'description: - banned word' in go('check', state, draft)[1]
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    g('switch', '-q', 'base-work')
+    assert 'run this from its worktree' in go('check', state, draft)[1]
+    g('switch', '-q', 'fix/a')
+    account = 'other'
+    assert 'account changed' in exits(go, 'check', state, draft)
+    account = 'me'
+    settled_one = thread('T8', [say(80, 'ann', 'old')], resolved=True)
+    threads.append(settled_one)
+    assert 'has no reply in the staged review' not in go('check', state, draft)[1]
+    threads.remove(settled_one)
+    pr['headRefOid'] = later
+    with patch.object(rnd.snapshot, 'have', return_value=True):
+        code, text = go('check', state, draft)
+        assert code == 0 and 'newer commits than' in text and staged_on in text.split('Approval token: ')[1]
+        pr['headRefOid'] = first
+        code, text = go('check', state, draft)
+        assert code == 1 and 'no longer on the PR; to start over' in text
+    pr['headRefOid'] = staged_on
     g('reset', '-q', '--hard', fixed)
     account = 'other'
     for command in ('accept', 'discard'):
