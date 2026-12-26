@@ -288,4 +288,6 @@ which only exists in a Claude Code install.
 
 [MIT](LICENSE) © 2026 Mathias Nielsen
 
+`architect`, `correct`, `no-comments`, `principle-fix-root-causes`, `principle-redesign-from-first-principles` and `comment-sicko` are copied or adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT © 2026 Lauren Tan
+
 </div>
