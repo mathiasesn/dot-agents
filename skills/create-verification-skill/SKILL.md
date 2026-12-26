@@ -36,7 +36,7 @@ If a missing asset that the app never uses blocks startup, such as a static dir 
 `<app>` is the repo or app name in kebab-case. Link the skill for Claude Code from the repo root:
 
 ```bash
-mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> .claude/skills/verify-<app>
+[ -e .claude/skills/verify-<app> ] || { mkdir -p .claude/skills && ln -s ../../.agents/skills/verify-<app> .claude/skills/verify-<app>; }
 ```
 
 If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team.

@@ -1,6 +1,9 @@
 ---
 name: create-formal-verification-skill
-description: "Generates a project-local skill that formally checks one property of the code where a bug costs most and tests reach least, with whichever tool fits. Use to model-check a race, prove an invariant, or when concurrency, retries, state machines or parsers need more than tests."
+description: "Generates a project-local skill that checks one property with a model checker, verifier, proof or property tests. Use for races, retries, state machines or parsers that tests rarely cover."
+metadata:
+  author: mathias
+  tags: [verification, model-checking, concurrency, testing]
 argument-hint: "[area or bug to start from]"
 disable-model-invocation: true
 ---
@@ -41,30 +44,35 @@ Prefer a tool that is already on the machine, or a pinned one-off that leaves th
 
 - **True to the code.** Every part of the model or proof points to a `path:line` a reviewer can open. One indivisible step in the verification is one indivisible step in the code: a read followed by a write is two steps unless a lock or a transaction makes it one. Check what the database or library really guarantees instead of assuming. Names come from this repo.
 - **Able to fail.** Show the property failing on a broken variant, such as a removed check or a reordered step. Also confirm that the model does something: the interesting states are reached, not ruled out by a constraint.
-- **Real counterexamples.** Replay each one against the real code, step by step, as a test or script. If a step can't happen in the code, the model is wrong: fix it and say what was wrong.
+- **Real counterexamples.** First list the databases and services the code connects to, defaults and env files included, and point each at a local instance or a stub. Then replay each counterexample against the real code, step by step, as a test or script. If a step can't happen in the code, the model is wrong: fix it and say what was wrong.
+- **Every cause.** A checker may stop at the first counterexample. After each one, remove its cause in a scratch copy of the model and rerun until it passes. Report every cause found.
 - **Honest about scope.** State the bounds, the assumptions and what is left out. A pass covers the model or the bound, not the whole system.
-- **Cheap to rerun.** One command, a pinned tool version, and a run short enough to use on every relevant change.
+- **Cheap to rerun.** One command, a pinned tool version, and a run short enough to use on every relevant change. Send the tool's working files to a temp dir, never the repo (for TLC, `-metadir <dir>`; 1.8.0 and later also need `-noGenerateSpecTE`).
 
 ## 4. Write the skill
 
-Write it to `.agents/skills/verify-<area>-model/` (or `-proof`), with the model, its config and the run script inside, and link it for Claude Code from the repo root:
+Write it to `.agents/skills/formal-<area>/`, with the model, proof or tests, any config and the run script inside. Don't name it `verify-*`: other skills expect that name to launch the app. Link it for Claude Code from the repo root:
 
 ```bash
-mkdir -p .claude/skills && ln -sfn ../../.agents/skills/<name> .claude/skills/<name>
+[ -e .claude/skills/<name> ] || { mkdir -p .claude/skills && ln -s ../../.agents/skills/<name> .claude/skills/<name>; }
 ```
 
-If the repo already keeps its skills somewhere else, follow that. It needs frontmatter with `name` and a `description` that names the area and says when to use it, or it never registers. Use the repo's real commands, paths and nouns, and leave no placeholders. Sections:
+The command skips a path that already exists. If that is a real folder with an older version of this skill, update the skill there instead. If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team.
+
+If the repo already keeps its skills somewhere else, follow that. The skill needs frontmatter with `name` and a `description` that names the area and says when to use it, or it never registers. Use the repo's real commands, paths and nouns, and leave no placeholders. Sections:
 
 - **Property:** the property and the harm of breaking it, one plain sentence each.
 - **Covers:** the files and functions each check describes, and the **sync commit**: the commit where you last confirmed that. A change that touches these needs the check. If the covered code is uncommitted, say so instead of naming a commit.
-- **Run:** the one command, the prerequisites, how long it takes, and what a pass and a fail look like.
-- **Reading a failure:** how to tell a real bug from a modeling error, by replaying the counterexample against the code.
-- **Changing it:** how to update the model when a change is intended. Move the sync commit only after confirming that the model describes the new code.
+- **Run:** first `git diff <sync commit> -- <covered files>`, which also shows uncommitted edits. If the covered code changed, on purpose or not, follow **Changing it** before a pass counts: a model never reads the code. Then the one command, the prerequisites, how long it takes, what a pass and a fail look like, and the rule never to run the real code against production or shared services.
+- **Reading a failure:** how to tell a real bug from a modeling error, by replaying the counterexample against the code. List the known counterexamples that are not fixed yet, and how to check for new ones behind them, such as a switch in the model that turns each known cause off.
+- **Changing it:** how to update the model, proof or property tests to match changed code. Move the sync commit only after confirming that they describe the new code.
 - **Limits:** bounds, assumptions and what is not covered.
 
 ## 5. Prove it before handing over
 
-Follow the generated skill once, as the next agent would. In a scratch copy of the repo, break the property in the real code, update the model as **Changing it** says, and run the check: it must go red. Then run it on the untouched repo and confirm that it is back where it started: passing, or failing only on the findings you will report. If it misses the break, or a step does not run, fix the skill or the model, not the scratch change.
+Follow the generated skill once, as the next agent would. Work in a scratch copy of the repo. If the check already fails there, first fix each finding in the copy, in the code and the model, until it passes. Any change that restores the property will do; it is not a proposed fix. Then break the property in the copy's code, update the model, proof or tests as **Changing it** says, and run the check: it must go red, and the counterexample must go through the step you broke.
+
+Then run it on the untouched repo and confirm that it is back where it started: passing, or failing only on the findings you will report. The check must leave nothing new in `git status` beyond the skill and its link. If the check misses the break, or a step does not run, fix the skill or the model, not the scratch change.
 
 ## 6. Hand over
 
@@ -74,6 +82,6 @@ Tell the user, in plain words:
 - what the check found. Tell a counterexample as a short numbered sequence of steps in the code's words, with the harm and whether you reproduced it in the real code. When a picture helps, follow `../show-me/SKILL.md`
 - how you saw the check fail
 - how to run it, and what it does not cover
-- that `/maintain-formal-verification-skill` brings it back in line after changes that skipped it
+- if `/maintain-formal-verification-skill` is installed, that it brings the check back in line after changes that skipped it
 
 Suggest a second target only if you found a close one.
