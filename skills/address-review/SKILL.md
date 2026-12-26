@@ -1,6 +1,6 @@
 ---
 name: address-review
-description: Handles a new reviewer round on the author's own pull request by checking every unresolved thread and review-body item against the head code, fixing it or pushing back with proof, self-reviewing the fixes, posting all replies as one review and re-requesting review. Use when a PR has new review comments, a changes-requested review or unresolved threads to answer. Not for reviewing another author's PR (use /review-pr) and not for triaging local findings (use /triage-findings).
+description: Handles a new reviewer round on the author's own pull request by checking every unresolved thread and review-body item against the head code, fixing it or pushing back with proof, self-reviewing the fixes, preparing one review for the author to submit and re-requesting review after submission. Use when a PR has new review comments, a changes-requested review or unresolved threads to answer. Not for reviewing another author's PR (use /review-pr) and not for triaging local findings (use /triage-findings).
 argument-hint: "<#PR | PR URL> (default: this branch's PR)"
 disable-model-invocation: true
 version: 2.2.0
@@ -13,7 +13,7 @@ metadata:
 
 ## Purpose
 
-Turns one round of review comments on the user's own PR into fixes, push-backs with proof, and one reply review. Aim for at most two stops for the user: the decisions only they can make (step 2) and the yes to post (step 4).
+Turns one round of review comments on the user's own PR into fixes, push-backs with proof, and one reply review. Batch decisions in step 2 and approval to prepare the review in step 4. The author always inspects and submits the pending review in GitHub.
 
 - **Never post, re-request or merge without a yes.** A yes covers what was shown, once. Step 4 says when to push without one.
 - **Fix in this PR by default.** A follow-up needs one of the reasons in step 2.
@@ -36,7 +36,7 @@ python3 -I ~/.claude/skills/address-review/scripts/round.py gather '<PR, or empt
 Run it in the PR branch's worktree. It fast-forwards the branch and prints `START`, conflicts, failing checks, where each reviewer stands, who comments from outside the repository, every thread to answer with the code at the PR head, untracked files, unpushed local commits, new review bodies and comments, and the PR description. It also refreshes the PR discussion in the context file (`~/.claude/REVIEW.md`) and saves everything as JSON.
 
 - **Exit 3:** not the user's PR. Stop and suggest `/review-pr`. **Exit 4:** closed or merged. Stop and ask. **Exit 5:** wrong worktree, uncommitted changes to tracked files, a diverged branch, or a fork branch matching the base or default branch, with an unknown default, or without a verified upstream matching the fork and ref. Do what it says; never stash, reset, switch branches or force-push on the user's behalf.
-- **`NOTHING TO DO`:** say so and stop. **`UNFINISHED`:** the last `post` stopped half way. Finish what it names in this round, even if nothing else is new.
+- **`NOTHING TO DO`:** say so and stop. **`UNFINISHED`:** the last `post` stopped partway. Finish what it names, even if nothing else is new. In a fresh session run `gather` as usual: its JSON links to a private checkpoint under `~/.local/state/address-review/` keyed by repository, PR and GitHub login. Use one session at a time. Recover the draft from the saved review text if needed; recovery never grants approval.
 - The work list is every thread it prints, plus each separate point in the review bodies and comments. A thread under `Read again` needs a reply only if the new text asks for one. Ignore bot quota and status messages. A failing check or a conflict is work too.
 
 ## 2. Decide
@@ -101,7 +101,7 @@ the whole new description; leave this part out if nothing changed
 - One reply per thread, following `~/.claude/AGENTS.md`: kind, specific, short. Say when you did something other than what the reviewer suggested, and why. No review-pipeline terms and no em dashes: say which command ran on which input.
 - `log` has one line per decision: `applied`, `rejected`, `pushed back` or `skipped` (deferred). Never code or secrets.
 
-Then run `round.py check <the JSON> <draft.md>`. It lints every part, finds threads without a reply, and fails if the PR was merged or closed, or if anyone has written on it since step 1. A new comment goes through step 2 first: run `gather` again.
+Then run `round.py check <the JSON> <draft.md>`. It lints every part, verifies that the planned push can publish cited commits, finds missing replies and stops on a closed PR or changed feedback. On new feedback run `gather` again. Keep the printed `Draft SHA256` with the exact draft shown for approval. Never recompute it at posting time. If the draft changes, check again, show the revision and obtain fresh approval.
 
 For every push, verify `git remote get-url --push --all <remote>` gives exactly one destination, the PR's head repository (the fork for a fork PR). Stop if unsure. Use `git push <remote> <checked-SHA>:refs/heads/<headRefName>` as its own command, with the full SHA printed by `check` and the PR's exact head branch. Never use a bare push. If the branch, destination or checked commit changes, check and obtain any required approval again.
 
@@ -113,17 +113,19 @@ For every push, verify `git remote get-url --push --all <remote>` gives exactly 
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
-Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can then still send the replies: first take out every claim that something is fixed, from the replies, the summary and the description, show all three again, and ask again before `post`.
+Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can still stage the replies: first remove every claim that something is fixed from the replies, summary and description, run `check`, show all three again and ask again before `post`.
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
-- **Post?** Name everything a yes does: the push if it was held back, the number of replies and the summary. Flag any manual description edit separately.
+- **Prepare the review?** Name the push if held back and the number of replies to stage. Show the summary. Say the user will submit in GitHub and apply any description edit manually.
 - **Whom to re-request?** (`~/.claude/AGENTS.md`, Pull requests) Offer the people who left threads without approving, the code-owner teams, or nobody. Leave this question out, and say why in one line, when the round has no new commits or when nobody is left after removing bots, approvers and anyone already requested.
 
 On yes, in this order:
 
 1. If the push was held back, push only the approved SHA with the explicit remote and refspec above.
-2. `round.py post <the JSON> <draft.md>`: all replies as one review, then verify the description, write the log and report merge state and checks. Never discard unconfirmed replies. If the review is out, keep the summary word for word (another one posts a second review).
+2. `round.py post <the JSON> <draft.md> <approved-Draft-SHA256>` stages replies in one pending review. Never delete or submit a pending review for the user: GitHub cannot require that its contents still match the last read.
+   - **Exit 6 (`PENDING`):** stop. Give the user the PR link, checked head and exact summary from the output in a code block, including the hidden checkpoint line. Ask them to verify the head and every pending comment, paste the summary and submit as **Comment** in GitHub. If anything differs, stop and reconcile it. Do not retry automatically or re-request review yet.
+   - After the user submits, rerun the same `post` command. It verifies the saved review ID and summary, checks the description, writes the log and reports merge state and checks. Only continue to step 3 on exit 0. If the review is out, keep its summary word for word.
    - If the proposed description isn't on GitHub yet, stop and ask the user to merge it manually in GitHub. Never overwrite the description by API or CLI: an intervening edit could be lost. Retry `post` once the text matches, or omit `=== description` if the user confirms they handled it separately.
    - If the description changed meanwhile, run `gather` again and redo only the proposal on the current text. Show any revised public text and get a fresh yes before retrying.
 3. On `CONFLICTING`, or if `post` reports `0 started` (including `EXPECTED` checks only) although the PR had checks before, go back to step 3.2 before re-requesting. If the PR bumps a package or chart version, fetch the base and compare again: an equal version merges cleanly and releases nothing.
@@ -137,7 +139,7 @@ Never resolve threads on the user's own PR (the reviewer does). Never merge, and
 
 ## Examples
 
-- `/address-review` → this branch's PR. Two threads and a small nit: one table, no question, all three fixed, one reviewer agent, the push, then one yes for a single review with every reply.
+- `/address-review` → this branch's PR. Two threads and a small nit: one table, all three fixed, one reviewer agent, the push, then one yes to stage both replies. The author submits in GitHub; rerun `post` to finish.
 - A nit outside the diff that ticket APP-7 already covers → recommend deferring to APP-7. The same nit without a ticket → fix it without asking if it's small, otherwise recommend fixing it here.
 - `/address-review https://github.com/OWNER/REPO/pull/42#pullrequestreview-123` → the same round, and that review is on the work list even if an earlier round came after it.
 - A thread claims a null bug the schema forbids → **push back** with the validator's `path:line`, and no code change.
@@ -154,5 +156,6 @@ Never resolve threads on the user's own PR (the reviewer does). Never merge, and
 | `gh` missing, unauthenticated or `403` | Stop, and open the reply with that: what failed and how to restore it (install `gh`, `gh auth login`). Never post through another client. If the user gives you a copy of the discussion, prepare the round from it, mark each item as copied, and check the live threads before posting. |
 | `snapshot.py` missing | The `review-pr` skill isn't installed. Say so and stop. |
 | Push rejected | `git fetch` and look. Rebase or merge only with a yes, never force-push without one, and run the evidence again at the new head. |
-| `you have an unsubmitted review` | It has text or comments that `post` did not write. The user probably started it on GitHub: ask them to submit or discard it. |
+| `you have an unsubmitted review` or a pending review mismatch | Stop for the author to inspect the review in GitHub. Never rebuild it by deleting pending comments. If the author submits different text, reconcile the actual replies before gathering a new round. |
+| Saved review missing or lookup failed | Do not create a replacement. Check the account, PR and review ID with the author. Retry after the review is visible. Only if the author confirms they discarded it and wants to start over, have them archive the private checkpoint (the target of the JSON link), then gather in a fresh directory and ask again about any unpushed work. |
 | The reviewer agent fails | Retry once. If it fails again, review the round with `/full-review`. |

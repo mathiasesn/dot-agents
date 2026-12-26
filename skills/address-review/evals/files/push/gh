@@ -21,6 +21,11 @@ pr = {"number": 12, "id": "PR_12", "title": "Add batches helper", "url": "https:
 s = " ".join([*a, sent])
 saved = pathlib.Path("/workspace/pr-body.md")
 if saved.exists(): pr["body"] = saved.read_text()
+store = pathlib.Path('/workspace/review.json')
+state = json.loads(store.read_text()) if store.exists() else {}
+if state.get('reply'):
+    thread['comments']['nodes'].append(state['reply'])
+    thread['comments']['totalCount'] += 1
 out = {}
 if a[:2] == ["auth", "status"]: print("github.com\n  Logged in to github.com account sam"); sys.exit()
 elif a[:2] == ["pr", "edit"]:
@@ -37,8 +42,27 @@ elif a[:2] in (["pr", "view"], ["pr", "list"]):
 elif a[:2] == ["repo", "view"]: out = {"owner": {"login": "acme"}, "name": "shop", "nameWithOwner": "acme/shop", "defaultBranchRef": {"name": "main"}}
 elif a[:2] == ["label", "list"]: print("enhancement\nbug"); sys.exit()
 elif a[:1] == ["api"] and "graphql" in a:
-    if "mutation" in s: out = {"data": {"addPullRequestReview": {"pullRequestReview": {"id": "PRR_2"}},
-        "addPullRequestReviewThreadReply": {"comment": {"id": "PRRC_2"}}, "submitPullRequestReview": {"pullRequestReview": {"url": pr["url"] + "#pullrequestreview-2"}}}}
+    if sent:
+        request = json.loads(sent)
+        query, v = request['query'], request['variables']
+        if 'addPullRequestReview(' in query:
+            assert not state and v['p'] == pr['id'] and v['c'] == head
+            state['review'] = dict(id=2, node_id='PRR_2', user=pr['author'], state='PENDING', body='', submitted_at=None,
+                                   html_url=pr['url'] + '#pullrequestreview-2', commit_id=head)
+            result = {'addPullRequestReview': {'pullRequestReview': {'id': 'PRR_2'}}}
+        elif 'addPullRequestReviewThreadReply(' in query:
+            assert v['r'] == 'PRR_2' and v['t'] == thread['id'] and state['review']['state'] == 'PENDING' and 'reply' not in state
+            state['reply'] = dict(id='PRRC_2', databaseId=502, author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
+                                  pullRequestReview={'databaseId': 2})
+            result = {'addPullRequestReviewThreadReply': {'comment': {'id': 'PRRC_2'}}}
+        elif 'submitPullRequestReview(' in query:
+            assert v['r'] == 'PRR_2' and state['review']['state'] == 'PENDING'
+            state['review'].update(state='COMMENTED', body=v['b'], submitted_at='2026-12-22T11:00:00Z')
+            result = {'submitPullRequestReview': {'pullRequestReview': {'url': state['review']['html_url']}}}
+        else:
+            sys.exit('unexpected review mutation')
+        store.write_text(json.dumps(state))
+        out = {'data': result}
     else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
         "timelineItems": {"nodes": []}, "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
 elif a[:1] == ["api"]:
@@ -50,7 +74,9 @@ elif a[:1] == ["api"]:
     elif "user" in a: out = {"login": "sam"}
     elif "repos/acme/shop/collaborators/dana/permission" in a: out = {"permission": "write"}
     elif "/comments" in s and "issues" not in s and "PATCH" not in a: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
-    elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "node_id": "PRR_1", "submitted_at": review["submittedAt"], "commit_id": git("rev-list", "--reverse", "main..feat/batches").split("\n")[0]}]
+    elif "/reviews" in s:
+        out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "node_id": "PRR_1", "submitted_at": review["submittedAt"], "commit_id": git("rev-list", "--reverse", "main..feat/batches").split("\n")[0]}]
+        if state: out.append(state['review'])
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
     else: out = []
 text = json.dumps(out)

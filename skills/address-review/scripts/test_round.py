@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -101,6 +102,7 @@ def thread(tid, comments, resolved=False, path='f.txt', line=2, side='RIGHT'):
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    rnd.STATE_DIR = os.path.join(tmp, 'state')
     os.chdir(tmp)
     os.makedirs('o')
     g('init', '-qb', 'main', 'o/r')
@@ -146,6 +148,11 @@ with tempfile.TemporaryDirectory() as tmp:
             return json.dumps({'permission': 'write'})
         if a[1] == 'graphql':
             query = next(x for x in a if x.startswith('query='))
+            if 'node(id:$id)' in query:
+                r = reviews[-1]
+                assert f"id={r['node_id']}" in a
+                node = {'id': r['node_id'], 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
+                return json.dumps({'data': {'node': None if 'unknown' in fail_on else node}})
             if 'reviewThreads' in query:
                 assert 'diffSide' in query
                 for field in ('Comment{id databaseId', 'authorAssociation', 'publishedAt', 'lastEditedAt', 'pullRequestReview{databaseId}', 'diffHunk'):
@@ -155,6 +162,8 @@ with tempfile.TemporaryDirectory() as tmp:
             edits = [{'fullDatabaseId': str(r['id']), 'lastEditedAt': r.get('lastEditedAt')} for r in reviews]
             return json.dumps({'data': {'repository': {'pullRequest': {'baseRefOid': '', 'reviewThreads': {'nodes': threads},
                                                                        'timelineItems': {'nodes': []}, 'reviews': {'nodes': edits}}}}})
+        if '/reviews' in a[-1] and 'omit' in fail_on:
+            return '[]'
         if '/reviews' in a[-1] and 'pending once' in fail_on:
             fail_on.remove('pending once')
             return json.dumps([{**reviews[-1], 'state': 'PENDING', 'body': ''}])
@@ -167,7 +176,8 @@ with tempfile.TemporaryDirectory() as tmp:
         sent = json.loads(kw['input'])
         assert 'PATCH' not in cmd, 'a concurrent description edit would be lost'
         q, v = sent['query'], sent['variables']
-        kind = next(k for k in ('ThreadReply', 'submit', 'deletePullRequestReview', 'addPullRequestReview') if k in q)
+        assert 'submitPullRequestReview' not in q and 'deletePullRequestReview' not in q
+        kind = next(k for k in ('ThreadReply', 'addPullRequestReview') if k in q)
         if kind in fail_on:
             fail_on.remove(kind)
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
@@ -185,13 +195,6 @@ with tempfile.TemporaryDirectory() as tmp:
                 fail_on.remove('lost id')
                 return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {kind: {'pullRequestReview': {'id': f'R{i}'}}}}), '')
-        if kind == 'deletePullRequestReview':
-            gone = next(r for r in reviews if r['node_id'] == v['r'])
-            assert gone['state'] == 'PENDING'
-            reviews.remove(gone)
-            for t in threads:
-                t['comments']['nodes'] = [c for c in t['comments']['nodes'] if c['pullRequestReview']['databaseId'] != gone['id']]
-            return subprocess.CompletedProcess(cmd, 0, '{"data": {}}', '')
         assert reviews[-1]['state'] == 'PENDING' and v['r'] == reviews[-1]['node_id'] and 'pullRequestReviewId:$r' in q
         if kind == 'ThreadReply':
             assert 'pullRequestReviewThreadId:$t,body:$b' in q and 'comment{id}' in q
@@ -205,17 +208,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 threads[0]['comments']['nodes'].pop()
             if 'edited reply' in fail_on:
                 comment['body'] += ' edited'
+            if 'close' in fail_on:
+                pr['state'] = 'CLOSED'
+            if 'force push' in fail_on:
+                pr['headRefOid'] = first
             if 'correction' in fail_on:
                 fail_on.remove('correction')
                 threads[0]['comments']['nodes'][0]['body'] = 'Correction during posting'
             response = {'addPullRequestReviewThreadReply': {'comment': {'id': cid}}}
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': response}), '')
-        assert 'event:COMMENT,body:$b' in q and 'pullRequestReview{url}' in q
-        reviews[-1].update(state='COMMENTED', body=v['b'])
-        if 'lost answer' in fail_on:
-            fail_on.remove('lost answer')
-            return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
-        return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'submitPullRequestReview': {'pullRequestReview': {'url': reviews[-1]['html_url']}}}}), '')
+        raise AssertionError(q)
 
     log = os.path.join(tmp, 'log.jsonl')
 
@@ -226,6 +228,31 @@ with tempfile.TemporaryDirectory() as tmp:
               patch.object(rnd, 'GUARD', guard), patch.object(rnd.time, 'sleep', lambda _: late and pr.update(headRefOid=late.pop())), contextlib.redirect_stdout(buf)):
             code = rnd.main(list(argv))
         return code, buf.getvalue()
+
+    def approved(command, path, draft):
+        """Simulate the author's yes to this version; go() itself never supplies approval."""
+        if command == 'check':
+            return go(command, path, draft)
+        with open(draft, 'rb') as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        code, output = go(command, path, draft, digest)
+        if code != 6:
+            return code, output
+        saved = rnd.load(path)
+        body = saved['text']['review_body']
+        assert output.endswith(body + '\n') and 'PENDING:' in output and not saved['done']
+        assert reviews[-1]['node_id'] == saved['pending'] and reviews[-1]['state'] == 'PENDING'
+        if 'pause' in fail_on:
+            fail_on.remove('pause')
+            return code, output
+        # The author pastes the exact summary and submits in the UI, not via a script mutation.
+        reviews[-1].update(state='COMMENTED', body=body)
+        writes.append('manual submit')
+        if 'interrupt' in fail_on:
+            fail_on.remove('interrupt')
+            return code, output
+        code, result = go(command, path, draft, digest)
+        return code, output + result
 
     guard = os.path.join(tmp, 'guard.py')
     with open(guard, 'w') as f:
@@ -330,60 +357,64 @@ with tempfile.TemporaryDirectory() as tmp:
     write(good + '=== log\n{"title": "a", "decision": "applied"}\n')
     comments[0].update(body='v2')
     # Not pushed yet: nothing is written.
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'push first' in text and not writes
     pr['headRefOid'] = fixed
     # A new comment in a thread I'm answering stops the post; the bot's edit is only a note by then.
     threads[0]['comments']['nodes'].append(say(7, 'ann', 'wait, also three'))
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'also three' in text and 'note: new since gather, @gate' in text and not writes
     threads[0]['comments']['nodes'].pop()
     # A pending review I wrote by hand is never submitted for me.
     reviews.append(rev(19, 'me', 'PENDING'))
-    assert 'did not start' in go('post', state, draft)[1] and 'did not start' in go('check', state, draft)[1] and not writes
+    assert 'did not start' in approved('post', state, draft)[1] and 'did not start' in go('check', state, draft)[1] and not writes
     # Its reply is not an answer yet: the thread stays on the list.
     threads[0]['comments']['nodes'].append(say(8, 'me', 'half a thought', 19))
     text = go('gather', url, os.path.join(tmp, 'other'))[1]
     assert 'Threads to answer (3)' in text and 'unsent review here with 1 comments' in text and 'half a thought' not in text
     threads[0]['comments']['nodes'].pop()
     reviews.pop()
-    # The id of the new review is lost: the next run throws the empty one away, but never one with something in it.
+    # A lost creation response does not authorize deleting even an apparently empty review.
     fail_on += ['lost id']
-    exits(go, 'post', state, draft)
+    exits(approved, 'post', state, draft)
     threads[0]['comments']['nodes'].append(say(8, 'me', 'by hand', 20))
-    assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
+    assert 'did not start' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
     threads[0]['comments']['nodes'].pop()
     reviews[-1]['body'] = 'a summary by hand'
-    assert 'did not start' in go('post', state, draft)[1] and writes == ['addPullRequestReview']
+    assert 'did not start' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
     reviews[-1]['body'] = ''
+    assert 'cannot identify' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
+    reviews.pop()  # the author inspected and discarded it on GitHub
     # New author comments stale the draft too. Re-gather before simulating an older matching reply.
     threads[0]['comments']['nodes'].append(say(10, 'me', 'Actually not fixed'))
     for command in ('check', 'post'):
-        assert 'Actually not fixed' in go(command, state, draft)[1] and writes == ['addPullRequestReview']
+        assert 'Actually not fixed' in approved(command, state, draft)[1] and writes == ['addPullRequestReview']
     threads[0]['comments']['nodes'].pop()
     threads[0]['comments']['nodes'][:0] = [say(10, 'me', 'Fixed in abc')]
     go('gather', url, dest)
-    fail_on += ['submit']
-    assert 'Run the same command again' in exits(go, 'post', state, draft)
+    write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     go('gather', url, dest)  # still knows the unsent review is its own
+    write(good)
+    assert 'different head or draft' in approved('post', state, draft)[1]
     write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
     # Then the answer to the submit is lost, the description fails, and a bot answers: still one review.
-    fail_on += ['lost answer']
-    exits(go, 'post', state, draft)
-    code, text = go('post', state, draft)
+    fail_on += ['interrupt']
+    assert approved('post', state, draft)[0] == 6
+    code, text = approved('post', state, draft)
     assert code == 1 and 'description is NOT updated' in text
     write(good.replace('Fixed', 'Reworded'))
-    assert 'already posted' in go('post', state, draft)[1]
+    assert 'already posted' in approved('post', state, draft)[1]
     write(good.replace('Fixed', 'Fixed in abc') + '=== log\n{"title": "a", "decision": "applied"}\n')
     pr['body'] = 'New body'  # applied manually after the review was sent
     threads[0]['comments']['nodes'].append(say(11, 'bot', 'thanks!', 77))
     go('gather', url, dest)
-    code, text = go('post', state, draft)
-    assert code == 0 and 'url22' in text and 'MERGEABLE' in text, text
-    one = ['addPullRequestReview'] + ['ThreadReply'] * 3 + ['submit']
-    assert writes == ['addPullRequestReview', 'deletePullRequestReview', *one[:4], 'deletePullRequestReview', *one], writes
+    code, text = approved('post', state, draft)
+    assert code == 0 and 'url21' in text and 'MERGEABLE' in text, text
+    assert writes == ['addPullRequestReview'] * 2 + ['ThreadReply'] * 3 + ['manual submit'], writes
     assert [c['body'] for c in threads[0]['comments']['nodes'] if c['author']['login'] == 'me'] == ['Fixed in abc'] * 2
-    assert set(created_on) == {fixed} and go('post', state, draft)[0] == 0 and writes[-1] == 'submit' and len(writes) == 12
+    assert set(created_on) == {fixed} and approved('post', state, draft)[0] == 0 and writes[-1] == 'manual submit' and len(writes) == 6
     with open(log) as f:
         rows = [json.loads(x) for x in f]
     assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'r'
@@ -391,11 +422,11 @@ with tempfile.TemporaryDirectory() as tmp:
     original = open(draft).read()
     for retry in (original.replace('applied', 'skipped'), original.partition('=== log')[0]):
         write(retry)
-        code, text = go('post', state, draft)
+        code, text = approved('post', state, draft)
         assert code == 1 and 'Log conflict' in text and not rnd.load(state)['done']
         assert not rnd.load(state)['logged'] and json.loads(open(log).read()) == rows[0]
     write(original)
-    assert go('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
+    assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
     # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
     comments += [{'id': 12, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'this blocks merge', 'created_at': '2026-12-10T00:00:00Z'},
                  {'id': 13, 'user': {'login': 'me', 'type': 'User'}, 'body': '/retest', 'created_at': '2026-12-30T00:00:00Z'}]
@@ -449,8 +480,9 @@ with tempfile.TemporaryDirectory() as tmp:
         threads[:], reviews[:], fail_on[:] = new_threads, revs, []
         comments.clear()
         writes.clear()
-        if os.path.exists(state):
+        if os.path.lexists(state):
             os.remove(state)
+        rnd.STATE_DIR = tempfile.mkdtemp(dir=tmp)
 
     def sent_reviews():
         return [r for r in reviews if r['state'] != 'PENDING']
@@ -559,12 +591,12 @@ with tempfile.TemporaryDirectory() as tmp:
     g('commit', '-q', '--amend', '-m', 'wip, reworded')
     assert 'ask first' in go('check', state, draft)[1] and '1 local commits from before this round' in go('gather', url, dest)[1]
     # Nothing unpushed is posted about, old or new, until the user says no to the push.
-    assert 'push first' in go('post', state, draft)[1] and not writes
+    assert 'push first' in approved('post', state, draft)[1] and not writes
     with patch.dict(os.environ, GIT_AUTHOR_DATE='2026-01-01T00:00:00Z'):  # from the same second, but not held
         sha = commit('fix.txt', 'fix\n')
     text = go('check', state, draft)[1]
     assert text.count('ask first') == 1 and 't fix.txt\n' in text, text
-    assert 'push first' in go('post', state, draft)[1] and not writes
+    assert 'push first' in approved('post', state, draft)[1] and not writes
     assert '1 local commits from this round' in go('gather', url, dest)[1]
     # From another branch, hold would forget what is held.
     for away in (['base-work'], ['--detach', 'fix/a']):
@@ -579,22 +611,30 @@ with tempfile.TemporaryDirectory() as tmp:
                   f'=== reply T1\nLater\n=== summary\nDone\n=== description\nFixed in {sha[:7]}'):
         write(named)
         for command in ('check', 'post'):
-            code, text = go(command, state, draft)
+            code, text = approved(command, state, draft)
             assert code == 1 and 'names commits that are not on the PR' in text and 't fix.txt' in text and not writes, text
     write('=== reply T1\nLater\n=== summary\nDone')
     commit('more.txt', 'x\n')
-    assert 'push first' in go('post', state, draft)[1] and not writes
+    assert 'push first' in approved('post', state, draft)[1] and not writes
     g('reset', '-q', '--hard', 'HEAD~1')
     comments.append({'id': 9, 'user': {'login': 'gate[bot]', 'type': 'Bot'}, 'body': 'hi', 'created_at': '2026-12-10T00:00:00Z'})
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 0 and len(sent_reviews()) == 1 and created_on[-1] == fixed
     assert '2 commits stay local' in text and text.count('new since gather') == 1  # and no waiting for a push that won't come
-    assert '2 local commits from before this round' in go('gather', url, dest)[1]
+    other_session = os.path.join(tmp, 'resume-hold')
+    assert '2 local commits from before this round' in go('gather', url, other_session)[1]
+    assert os.path.samefile(state, os.path.join(other_session, 'pr-7.json')) and rnd.load(state)['declined']
+    assert os.stat(state).st_mode & 0o077 == 0 and os.stat(rnd.STATE_DIR).st_mode & 0o077 == 0
+    account = pr['author']['login'] = 'other'
+    another = os.path.join(tmp, 'other-account')
+    assert go('gather', url, another)[0] == 0
+    assert not rnd.load(os.path.join(another, 'pr-7.json'))['declined'] and rnd.load(state)['declined']
+    account = pr['author']['login'] = 'me'
     write('=== summary\nFollow-up')
-    assert go('post', state, draft)[0] == 0 and len(sent_reviews()) == 2
+    assert approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 2
     commit('another.txt', 'not held')
     assert '3 local commits from before this round' in go('gather', url, dest)[1]
-    assert 'push first' in go('post', state, draft)[1]
+    assert 'push first' in approved('post', state, draft)[1]
 
     world(one())
     go('gather', url, dest)
@@ -605,7 +645,7 @@ with tempfile.TemporaryDirectory() as tmp:
         go('hold', state)
         pr['headRefOid'] = published
         commit('b.txt', 'new\n')
-    assert 'push first' in go('post', state, draft)[1] and not writes
+    assert 'push first' in approved('post', state, draft)[1] and not writes
 
     # Nor a commit from a side branch that was merged in. What the base has is no secret.
     world(one())
@@ -613,24 +653,32 @@ with tempfile.TemporaryDirectory() as tmp:
     g('switch', '-qc', 'side')
     side = commit('side.txt', 'x\n')
     g('switch', '-q', 'fix/a')
-    assert rnd.names_unpushed(rnd.load(state), [f'Fixed in {side[:6]}'], fixed)  # even before the merge
+    write(f'=== reply T1\nFixed in {side[:6]}\n=== summary\nDone')
+    assert go('check', state, draft)[0] == 1  # no push planned
+    planned = commit('planned.txt', 'planned')
+    assert 'names commits that are not on the PR' in go('check', state, draft)[1]
+    write(f'=== reply T1\nFixed in {planned}\n=== summary\nDone')
+    assert go('check', state, draft)[0] == 0
+    world(one())
+    go('gather', url, dest)
+    write(f'=== reply T1\nFixed in {side[:6]}\n=== summary\nDone')
     g('merge', '-q', '--no-ff', '-m', 'merge side', 'side')
     assert 'side.txt' in go('check', state, draft)[1]
     assert go('hold', state) == (0, 'Held back: 2 commits\n')
     write(f'=== reply T1\nFixed in {side[:7]}\n=== summary\nDone')
     for command in ('check', 'post'):
-        code, text = go(command, state, draft)
+        code, text = approved(command, state, draft)
         assert code == 1 and 't side.txt' in text and not writes, text
     g('update-ref', 'refs/remotes/origin/main', side)
     assert go('check', state, draft)[0] == 0
     g('fetch', '-q', 'origin', '+main:refs/remotes/origin/main')
     # Nor when the review is out and only the description is left, also after someone else pushed.
     write('=== reply T1\nLater\n=== summary\nDone\n=== description\nMine')
-    assert go('post', state, draft)[0] == 1 and len(sent_reviews()) == 1
+    assert approved('post', state, draft)[0] == 1 and len(sent_reviews()) == 1
     write(f'=== reply T1\nLater\n=== summary\nDone\n=== description\nFixed in {side[:7]}')
     pr['headRefOid'] = g('-C', '../o/r', 'commit-tree', f'{head}^{{tree}}', '-p', head, '-m', 'theirs')  # not fetched yet
     g('-C', '../o/r', 'update-ref', 'refs/heads/theirs', pr['headRefOid'])
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'NOT updated' in text and 't side.txt' in text and pr['body'] == 'Body', text
 
     # What is on the PR is no longer to push or to hold. GitHub shows a push late, and post waits for it.
@@ -643,7 +691,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go('hold', state) == (0, 'Held back: 1 commits\n')
     pr['headRefOid'] = fixed
     polls.clear()
-    assert go('post', state, draft)[0] == 0 and not late and created_on[-1] == pr['headRefOid'] != fixed
+    assert approved('post', state, draft)[0] == 0 and not late and created_on[-1] == pr['headRefOid'] != fixed
     assert polls == ['headRefOid'] * 6 + ['mergeable,statusCheckRollup']
     assert go('check', state, draft)[1].endswith('Commits to push:\nnone\n') and go('hold', state) == (0, 'Held back: 0 commits\n')
     odd = os.path.join(tmp, 'github.com', 'o', 'r', 'out')  # a folder path containing github.com/ is not a PR URL
@@ -654,30 +702,30 @@ with tempfile.TemporaryDirectory() as tmp:
     world(one(), two())
     go('gather', url, dest)
     write(both)
-    fail_on += ['submit']
-    exits(go, 'post', state, draft)
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     threads[1]['comments']['nodes'].pop()
     reviews[-1]['state'] = 'COMMENTED'
     for _ in range(2):
-        code, text = go('post', state, draft)
+        code, text = approved('post', state, draft)
         assert code == 1 and 'submitted by hand' in text
     text = go('gather', url, dest)[1]
     assert 'Threads to answer (1)' in text and 'point two' in text
     write('=== reply T4\nGone\n=== summary\nDone\n')
-    assert go('post', state, draft)[0] == 0 and 'round-seen' in reviews[-1]['body']
+    assert approved('post', state, draft)[0] == 0 and 'round-seen' in reviews[-1]['body']
     # Also when the user typed a text with it: a point in a review body is still open, however often I gather.
     world(one(), revs=[rev(1, 'ann', 'COMMENTED', 'body point')])
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
-    fail_on += ['submit']
-    exits(go, 'post', state, draft)
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     assert 'UNFINISHED' in go('gather', url, dest)[1]
     reviews[-1].update(state='COMMENTED', body='ok, sending these')
     for _ in range(2):
         text = go('gather', url, dest)[1]
         assert 'body point' in text and 'by hand' in text and 'NOTHING TO DO' not in text
     write('=== summary\nThe body point is next')
-    assert go('post', state, draft)[0] == 0
+    assert approved('post', state, draft)[0] == 0
     text = go('gather', url, dest)[1]
     assert 'body point' not in text and 'UNFINISHED' not in text and 'NOTHING TO DO' in text
 
@@ -686,8 +734,8 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
     fail_on.append('lost reply')
-    assert 'timeout after reply' in exits(go, 'post', state, draft)
-    code, text = go('post', state, draft)
+    assert 'timeout after reply' in exits(approved, 'post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'unconfirmed reply in T1' in text and 'text you wrote' not in text
     assert writes == ['addPullRequestReview', 'ThreadReply']
 
@@ -695,42 +743,49 @@ with tempfile.TemporaryDirectory() as tmp:
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
-    fail_on += ['submit']
-    exits(go, 'post', state, draft)
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     threads[0]['comments']['nodes'].append(say(60, 'me', 'typed on GitHub', reviews[-1]['id']))
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'typed on GitHub' in text and 'deletePullRequestReview' not in writes
     threads[0]['comments']['nodes'].pop()
     pending = threads[0]['comments']['nodes'][-1]
     threads.append(thread('T2', [say(8, 'ann', 'other'), {**pending, 'id': 'handwritten'}]))
-    assert go('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
+    assert approved('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
     threads.pop()
     for edit in ('edited by hand', '    Fixed'):
         pending['body'] = edit
-        assert go('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
+        assert approved('post', state, draft)[0] == 1 and 'deletePullRequestReview' not in writes
     pending['body'] = 'Fixed'
-    assert go('post', state, draft)[0] == 0
+    assert approved('post', state, draft)[0] == 0
 
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
     fail_on.append('correction')
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'left pending' in text and writes == ['addPullRequestReview', 'ThreadReply']
     assert 'Correction during posting' in go('gather', url, dest)[1]
+
+    for change in ('close', 'force push'):
+        world(one())
+        go('gather', url, dest)
+        fail_on.append(change)
+        code, text = approved('post', state, draft)
+        assert code == 1 and 'PR closed or head changed' in text and writes == ['addPullRequestReview', 'ThreadReply']
 
     for change in ('extra', 'missing', 'edited reply', 'pending body'):
         world(one())
         go('gather', url, dest)
         fail_on.append(change)
-        code, text = go('post', state, draft)
+        code, text = approved('post', state, draft)
         assert code == 1 and 'Nothing submitted' in text and writes == ['addPullRequestReview', 'ThreadReply'], text
         assert reviews[-1]['state'] == 'PENDING'
     world(revs=[rev(1, 'ann', 'COMMENTED', 'question')])
     go('gather', url, dest)
     write('=== summary\nNo inline replies')
     fail_on.append('extra')
-    assert go('post', state, draft)[0] == 1 and writes == ['addPullRequestReview']
+    assert approved('post', state, draft)[0] == 1 and writes == ['addPullRequestReview']
 
     # The thread is still there, but the reviewer withdrew a follow-up.
     world(one(), two())
@@ -739,7 +794,7 @@ with tempfile.TemporaryDirectory() as tmp:
     threads[0]['comments']['nodes'].pop()
     write(both)
     for command in ('check', 'post'):
-        code, text = go(command, state, draft)
+        code, text = approved(command, state, draft)
         assert code == 1 and 'comment in T1 was deleted' in text and not writes
 
     # A cleared review and a deleted issue comment disappear from the live set entirely.
@@ -750,7 +805,7 @@ with tempfile.TemporaryDirectory() as tmp:
     comments.clear()
     write('=== summary\nBoth fixed')
     for command in ('check', 'post'):
-        code, text = go(command, state, draft)
+        code, text = approved(command, state, draft)
         assert code == 1 and 'review-1 was deleted' in text and 'comment-1 was deleted' in text and not writes
 
     # A thread deleted on GitHub is caught before anything is written.
@@ -764,33 +819,47 @@ with tempfile.TemporaryDirectory() as tmp:
     text = go('check', state, draft)[1]
     assert 'T1 is gone from GitHub' in text and 'no reply drafted' not in text
 
+    # Bind the displayed approval to the bytes parsed, even across separate CLI invocations.
+    world(one())
+    go('gather', url, dest)
+    original = '=== reply T1\nApproved\n=== summary\nDone'
+    write(original)
+    code, text = go('check', state, draft)
+    digest = text.split('Draft SHA256: ')[1].splitlines()[0]
+    assert code == 0 and digest == hashlib.sha256(original.encode()).hexdigest()
+    assert 'requires' in exits(go, 'post', state, draft)
+    for changed in (original.replace('Approved', 'Changed'), original + '\n', original.replace('Done', 'Different')):
+        write(changed)
+        assert 'changed since approval' in exits(go, 'post', state, draft, digest) and not writes
+
     # A local edit while polling cannot add a description or change the approved replies.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
-    fail_on.append('edit draft')
+    fail_on.extend(['edit draft', 'pause'])
     polls.clear()
-    assert go('post', state, draft)[0] == 0 and not fail_on
-    assert polls == ['headRefOid', 'mergeable,statusCheckRollup']
-    assert threads[0]['comments']['nodes'][-1]['body'] == 'Fixed' and reviews[-1]['body'].startswith('Done\n') and pr['body'] == 'Body'
+    assert approved('post', state, draft)[0] == 6 and not fail_on
+    assert polls == ['headRefOid'] and reviews[-1]['state'] == 'PENDING'
+    assert threads[0]['comments']['nodes'][-1]['body'] == 'Fixed' and rnd.load(state)['text']['review_body'].startswith('Done\n') and pr['body'] == 'Body'
 
     # The description fails and is then edited on GitHub: after a new gather only the description is left, not a second review.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
     account = 'other'
+    assert 'account changed' in exits(go, 'hold', state)
     for command in ('check', 'post'):
-        assert 'account changed' in exits(go, command, state, draft) and not writes
+        assert 'account changed' in exits(approved, command, state, draft) and not writes
     account = 'me'
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 1 and 'NOT updated' in text and 'manually' in text and not rnd.load(state)['done']
     account = 'other'
-    assert 'account changed' in exits(go, 'post', state, draft) and 'description' not in writes
+    assert 'account changed' in exits(approved, 'post', state, draft) and 'description' not in writes
     account = 'me'
     assert 'has no reply' not in go('check', state, draft)[1]
     pr['body'] = 'Edited by a bot'
-    assert 'run gather again' in go('post', state, draft)[1]
-    text = go('gather', url, dest)[1]
+    assert 'run gather again' in approved('post', state, draft)[1]
+    text = go('gather', url, os.path.join(tmp, 'resume-description'))[1]
     assert 'UNFINISHED' in text and 'NOTHING TO DO' not in text and 'word for word' in text and '\n> Done\n' in text
     write('=== summary\nThe description\n=== description\nMine')
     code, text = go('check', state, draft)
@@ -803,25 +872,25 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('check', state, draft)
     assert code == 0 and 'already out' in text and 'T4 has no reply' in text and 'T1 has' not in text, text
     write('=== summary\nDone, really\n=== description\nMine, redone')
-    assert 'no reply drafted for T4' in go('post', state, draft)[1]  # another summary makes it a new round
+    assert 'no reply drafted for T4' in approved('post', state, draft)[1]  # another summary makes it a new round
     write('=== summary\nDone\n=== description\nMine, redone')
-    assert go('post', state, draft)[0] == 1 and pr['body'] == 'Edited by a bot'
+    assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Edited by a bot'
     pr['body'] = 'Mine, redone'
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 0 and 'T4 has no reply' in text and len(sent_reviews()) == 1 and pr['body'] == 'Mine, redone'
     # With a new point to answer it is a new round. Without a gather it is not, and check says so like post.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
-    go('post', state, draft)
+    approved('post', state, draft)
     write('=== reply T1\nFixed\n=== summary\nOther')
     for command in ('check', 'post'):
-        code, text = go(command, state, draft)
+        code, text = approved(command, state, draft)
         assert code == 1 and 'already posted' in text and len(sent_reviews()) == 1
     threads[0]['comments']['nodes'].append(say(61, 'ann', 'not quite'))
     go('gather', url, dest)
     write('=== reply T1\nNow it is\n=== summary\nSecond')
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 0 and len(sent_reviews()) == 2, text
 
     # The id of the new review is lost: the round is not over.
@@ -829,7 +898,7 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
     fail_on += ['lost id']
-    exits(go, 'post', state, draft)
+    exits(approved, 'post', state, draft)
     assert 'UNFINISHED' in go('gather', url, dest)[1]
     # The same PR number in another repository: its unfinished round is kept, a finished one is ignored.
     with open(state) as f:
@@ -861,10 +930,10 @@ with tempfile.TemporaryDirectory() as tmp:
     g('switch', '-q', 'fix/a')
     pr['headRefOid'] = theirs
     for command in ('check', 'post'):
-        code, text = go(command, state, draft)
+        code, text = approved(command, state, draft)
         assert code == 1 and 'someone else pushed' in text and '--force-with-lease' in text and 'push first' not in text and not writes
     pr['headRefOid'] = 'f' * 40  # never fetched
-    assert 'someone else pushed' in go('post', state, draft)[1] and not writes
+    assert 'someone else pushed' in approved('post', state, draft)[1] and not writes
 
     # A file name git would escape is still in the diff.
     world(thread('T1', [say(1, 'ann', 'x')], path='café.txt', line=1))
@@ -904,10 +973,10 @@ with tempfile.TemporaryDirectory() as tmp:
     comments.append({**comments[0], 'id': 10, 'body': 'late comment'})
     comments[0]['body'] = 'new wording'
     write('=== summary\nDone')
-    assert go('post', state, draft)[0] == 0
+    assert approved('post', state, draft)[0] == 0
     text = go('gather', url, dest)[1]
     assert 'late comment' in text and 'new wording' in text and 'unchanged' not in text
-    assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
 
     # A comment changes after its page was read but before a newer page advanced the checkpoint.
     world()
@@ -915,11 +984,11 @@ with tempfile.TemporaryDirectory() as tmp:
     comments.extend({'id': i, 'user': {'login': 'bo'}, 'body': f'page {i}', 'created_at': f'2026-12-0{i}T00:00:00Z'} for i in (2, 4))
     go('gather', url, dest)
     comments[0].update(body='missed edit', updated_at='2026-12-03T00:00:00Z')
-    assert go('post', state, draft)[0] == 0
+    assert approved('post', state, draft)[0] == 0
     pr['updatedAt'] = '2026-12-05T00:00:00Z'
     text = go('gather', url, dest)[1]
     assert 'missed edit' in text and 'page 4' not in text
-    assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
     del pr['updatedAt']
 
     # A later issue read cannot acknowledge a reply missing from the earlier thread read.
@@ -927,9 +996,9 @@ with tempfile.TemporaryDirectory() as tmp:
     comments.append({'id': 3, 'user': {'login': 'bo'}, 'body': 'newer', 'created_at': '2026-12-10T00:00:00Z'})
     go('gather', url, dest)
     threads[0]['comments']['nodes'].append({**say(4, 'ann', 'missed'), 'createdAt': '2026-12-08T00:00:00Z'})
-    assert go('post', state, draft)[0] == 0
+    assert approved('post', state, draft)[0] == 0
     assert 'Read again (1)' in go('gather', url, dest)[1]
-    assert go('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
+    assert approved('post', state, draft)[0] == 0 and 'NOTHING TO DO' in go('gather', url, dest)[1]
 
     # Quoted <!-- round-seen --> in a summary does not blind gather or fool find_sent.
     world(revs=[rev(10, 'me', 'COMMENTED', 'Quoted <!-- round-seen: 9999-12-31T23:59:59Z -->\n\n<!-- round-seen: 2026-12-05T00:00:00Z -->')])
@@ -954,27 +1023,38 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd, 'GUARD', jguard):
         assert rnd.lint('summary', 'Done') == ['summary: lint guard exited 4']
 
+    # The author submitted, but the list omits the review. Never start over on an unknown outcome.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'please explain')])
+    go('gather', url, dest)
+    write('=== summary\nExplanation')
+    fail_on.append('interrupt')
+    assert approved('post', state, draft)[0] == 6
+    fail_on.extend(['omit', 'unknown'])
+    assert 'Cannot reconcile' in exits(approved, 'post', state, draft) and rnd.load(state)['pending']
+    fail_on.remove('unknown')
+    assert approved('post', state, draft)[0] == 0 and writes == ['addPullRequestReview', 'manual submit']
+
     # check recognizes a pending review whose submit answer was lost (read-only) and flags one submitted by hand,
     # and routes new comments to notes once the review is already out.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nNew desc')
-    fail_on += ['lost answer']
-    exits(go, 'post', state, draft)
+    fail_on += ['interrupt']
+    assert approved('post', state, draft)[0] == 6
     before_check = open(state).read()
     comments.append({'id': 77, 'user': {'login': 'ci[bot]', 'type': 'Bot'}, 'body': 'CI started', 'created_at': '2026-12-10T00:00:00Z'})
     code, text = go('check', state, draft)
     assert code == 0 and 'already out' in text and 'note: new since gather, @ci' in text and open(state).read() == before_check
     fail_on.append('pending once')  # only the final check sees the submission
-    assert go('post', state, draft)[0] == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'submit']
+    assert approved('post', state, draft)[0] == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'manual submit']
     pr['body'] = 'New desc'
-    assert go('post', state, draft)[0] == 0 and len(writes) == 3
+    assert approved('post', state, draft)[0] == 0 and len(writes) == 3
     assert rnd.load(state)['submitted']['url'] == reviews[-1]['html_url'] and not rnd.load(state)['pending']
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone')
-    fail_on += ['submit']
-    exits(go, 'post', state, draft)
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     reviews[-1].update(state='COMMENTED', body='sent by hand')
     code, text = go('check', state, draft)
     assert code == 1 and 'submitted by hand' in text
@@ -983,34 +1063,34 @@ with tempfile.TemporaryDirectory() as tmp:
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed 1\n=== summary\nRound 1\n=== description\nDesc 1')
-    assert go('post', state, draft)[0] == 1
+    assert approved('post', state, draft)[0] == 1
     threads.append(two())
     go('gather', url, dest)
     write('=== reply T4\nFixed 2\n=== summary\nRound 2\n=== description\nDesc 2')
-    fail_on += ['submit']
-    exits(go, 'post', state, draft)
+    fail_on += ['pause']
+    assert approved('post', state, draft)[0] == 6
     assert rnd.load(state)['submitted'] is None and 'word for word' not in go('gather', url, dest)[1]
 
     # Retried post checks PR state, branch and head fetchability before manual handoff, and handles statusCheckRollup: None.
     world(one())
     go('gather', url, dest)
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nPlain new body')
-    assert go('post', state, draft)[0] == 1
+    assert approved('post', state, draft)[0] == 1
     pr['state'] = 'MERGED'
-    assert go('post', state, draft)[0] == 1 and pr['body'] == 'Body'
+    assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Body'
     pr['state'] = 'OPEN'
     g('switch', '-q', 'base-work')
-    assert go('post', state, draft)[0] == 1 and pr['body'] == 'Body'
+    assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Body'
     g('switch', '-q', 'fix/a')
     pr['headRefOid'] = 'f' * 40
     pr['statusCheckRollup'] = None
-    assert 'manually' in go('post', state, draft)[1]
+    assert 'manually' in approved('post', state, draft)[1]
     pr['body'] = 'Plain new body'
-    code, text = go('post', state, draft)
+    code, text = approved('post', state, draft)
     assert code == 0 and 'checks: 0' in text
     pr['statusCheckRollup'] = [{'context': 'ci', 'state': 'EXPECTED'}]
     polls.clear()
-    assert '0 started, 1 not started' in go('post', state, draft)[1]
+    assert '0 started, 1 not started' in approved('post', state, draft)[1]
     assert polls == ['mergeable,statusCheckRollup'] * 10
     pr.update(headRefOid=fixed, statusCheckRollup=[{'name': 'ci', 'conclusion': 'SUCCESS', 'status': 'COMPLETED'}])
 
