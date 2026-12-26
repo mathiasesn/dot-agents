@@ -807,7 +807,16 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('correction')
     code, text = approved('post', state, draft)
     assert code == 1 and 'left pending' in text and writes == ['addPullRequestReview', 'ThreadReply']
-    assert 'Correction during posting' in go('gather', url, dest)[1]
+    text = go('gather', url, dest)[1]
+    assert 'Correction during posting' in text and 'Do not ask the author to submit' in text
+    for command in ('check', 'post'):  # gather has seen the correction, but the staged reply has not
+        code, text = approved(command, state, draft) if command == 'post' else go('check', state, draft)
+        assert code == 1 and 'changed after its reply was staged' in text and 'discard' in text
+    reviews.pop()
+    threads[0]['comments']['nodes'] = [c for c in threads[0]['comments']['nodes'] if c['author']['login'] != 'me']
+    go('discard', state)
+    go('gather', url, dest)
+    assert approved('post', state, draft)[0] == 0
 
     for change in ('close', 'force push'):
         world(one())
@@ -1432,7 +1441,7 @@ with tempfile.TemporaryDirectory() as tmp:
             reviews[-1].update(state='COMMENTED', body='Other')
             assert go('accept', state)[1].endswith('> (accepted)\n> === description\n> Mine\n> === log\n> {"title": "a"}\n')
         text = go('gather', url, dest)[1]
-        assert ('submit it as Comment' in text and '\n> <!-- round-seen:' in text) == (stop == 'staged'), stop
+        assert 'submit it as Comment' not in text and '<!-- round-seen:' not in text, stop  # only post, after its checks
         again = printed()
         assert ('=== reply' in again) == (stop in ('staged', 'lost reply')) and 'Mine' in again, stop
         write(again.partition('=== log')[0])
@@ -1444,6 +1453,79 @@ with tempfile.TemporaryDirectory() as tmp:
         pr['body'] = 'Mine'
         assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a'], stop
         open(log, 'w').close()
+
+    # The PR was merged before the round was finished: the draft and the JSON are still named, and they work.
+    world(one())
+    go('gather', url, dest)
+    write(full)
+    fail_on.append('interrupt')
+    approved('post', state, draft)
+    pr['state'] = 'MERGED'
+    code, text = go('gather', url, os.path.join(tmp, 'elsewhere'))
+    named = text.partition('Use this JSON: ')[2].strip()
+    assert code == 4 and '> {"title": "a"}' in text and os.path.samefile(named, state)
+    pr['body'] = 'Mine'
+    assert approved('post', named, draft)[0] == 0 and len(open(log).readlines()) == 1
+    assert 'UNFINISHED' not in go('gather', url, dest)[1]
+    open(log, 'w').close()
+
+    # A new reply waits until the decisions of the review that is out are logged.
+    world(one())
+    go('gather', url, dest)
+    write(plan + '=== log\n{"title": "a"}')
+    fail_on.append('interrupt')
+    approved('post', state, draft)
+    threads[0]['comments']['nodes'].append(say(70, 'ann', 'still broken', 2))
+    go('gather', url, dest)
+    second = '=== reply T1\nNow it is\n=== summary\nSecond\n=== log\n{"title": "b"}'
+    write(second)
+    code, text = go('check', state, draft)
+    assert code == 1 and 'not logged yet' in text
+    write(printed())
+    assert approved('post', state, draft)[0] == 0
+    go('gather', url, dest)
+    write(second)
+    assert approved('post', state, draft)[0] == 0 and [json.loads(x)['title'] for x in open(log)] == ['a', 'b']
+    open(log, 'w').close()
+
+    # Once they are logged, or when there are none, a description that still waits doesn't stop the new reply.
+    for logged in (True, False):
+        world(one())
+        go('gather', url, dest)
+        write(plan + ('=== description\nMine\n=== log\n{"title": "a"}' if logged else ''))
+        fail_on += [] if logged else ['interrupt']
+        approved('post', state, draft)
+        threads[0]['comments']['nodes'].append(say(70, 'ann', 'still broken', 2))
+        go('gather', url, dest)
+        write(second)
+        assert approved('post', state, draft)[0] == 0 and len(sent_reviews()) == 2
+        open(log, 'w').close()
+    with contextlib.redirect_stdout(io.StringIO()) as shown:  # of two submitted by hand, the last one is what accept keeps
+        rnd.say_unfinished({'by_hand': {'a': {'replies': {}, 'summary': 'older'}, 'b': {'replies': {}, 'summary': 'newer'}}}, [])
+    assert 'newer' in shown.getvalue() and 'older' not in shown.getvalue()
+
+    # The same after a review submitted by hand: check names the decisions that the next draft leaves out.
+    world(one())
+    go('gather', url, dest)
+    write(plan + '=== log\n{"title": "a"}')
+    fail_on.append('pause')
+    approved('post', state, draft)
+    reviews[-1].update(state='COMMENTED', body='Other')
+    assert '{"title": "a"}' in printed()
+    write('=== summary\nMore')
+    assert 'leaves out:\n  {"title": "a"}' in go('check', state, draft)[1]
+    write('=== summary\nMore\n=== log\n{"title": "a"}')
+    assert 'leaves out' not in go('check', state, draft)[1]
+
+    # Line breaks that only Unicode knows survive the printed draft.
+    for sep in (chr(0x2028), chr(12), chr(13), '\n\n'):
+        world(one())
+        go('gather', url, dest)
+        write(f'=== reply T1\nFirst{sep}second\n=== summary\nDone')
+        fail_on.append('pause')
+        approved('post', state, draft)
+        write(printed())
+        assert go('check', state, draft)[0] == 0, repr(sep)
 
     # What the last draft changed counts for the next session, not what was staged.
     world(one())
@@ -1632,7 +1714,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(rnd.snapshot, 'gh', fake_gh), contextlib.redirect_stdout(io.StringIO()):
             return '; '.join(rnd.auto_push_blocks({**saved, 'pr': {**saved['pr'], **changed}}, since, ([], [], [])))
     assert not blocks()
-    for name in ('release/1', 'prod/eu', 'hotfix/x', 'develop'):
+    assert not blocks(headRefName='release-notes')
+    for name in ('release/1', 'release-2.0', 'release_v2', 'prod/eu', 'hotfix/x', 'develop'):
         assert f'protected or shared branch ({name})' in blocks(headRefName=name)
     assert 'protected or shared branch (fix/a)' in blocks(baseRefName='fix/a')
 
@@ -1673,12 +1756,14 @@ with tempfile.TemporaryDirectory() as tmp:
     built = g('rev-parse', 'HEAD')
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
-    assert '(makefile)' in blocks(built)
-    for path in ('action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
+    assert '(makefile, sub.justfile)' in blocks(built)
+    assert not rnd.SENSITIVE.search('docs/prod.txt')
+    for path in ('requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
     for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml', 'actions/setup/action.yml',
-                                'composer.json', 'sub/build.gradle', 'pom.xml', 'setup.py', 'sub/package.json', 'sub/run.sh')):
+                                'composer.json', 'sub/build.gradle', 'pom.xml', 'setup.py', 'sub/package.json', 'sub/run.sh', 'Taskfile.ci.yml', 'build/common.makefile',
+                                'lefthook.ci.yml', '.github/workflows/auto-lock.yml', '.github/workflows/dependency-lock.yaml', 'deploy/unknown-runner.toml', 'bin2/run')):
         os.makedirs(os.path.dirname(runner) or '.', exist_ok=True)
         commit(runner, f'run_{i}\n')
         assert rnd.ci_scripts([f'run_{i}', 'other']) == {f'run_{i}'}, runner

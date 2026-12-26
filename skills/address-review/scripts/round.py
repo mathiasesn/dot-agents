@@ -71,11 +71,14 @@ SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \|
 SENSITIVE = re.compile(
     r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
     r'action\.ya?ml$|\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
-    r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements[^/]*\.txt$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
-    r'(?i:(?:gnu)?makefile|\.?justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
-    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook(?:-local)?\.ya?ml$|tox\.ini$|noxfile\.py$|[Tt]askfile(?:\.dist)?\.ya?ml$|'
+    r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements(?:/[^/]*|[^/]*)\.(?:txt|in)$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
+    r'(?i:[^/]*makefile|[^/]*justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
+    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook[^/]*\.ya?ml$|tox\.ini$|noxfile\.py$|(?i:\.?taskfile[^/]*\.ya?ml)$|'
     r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
+# Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
+CONFIG = re.compile(r'\.(?:ya?ml|toml|json|ini|cfg|conf|mk|just|gradle|kts|xml|sh|bash)$|(?:^|/)[^/.]+$')
+NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml)$')
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
 
@@ -451,6 +454,27 @@ def checkpoints(reviews, me, others, before=None):
     return since, unseen, ' | '.join(points)
 
 
+def say_unfinished(old, reviews):
+    """Print what the last post left undone, with its draft. True if there was anything."""
+    lost = lost_review(old, reviews)
+    if lost:
+        print(f'UNFINISHED: {lost_problem(lost)}')
+    elif old.get('pending') or old.get('creating'):
+        # Only post compares the staged review with GitHub, so only post hands out the body to submit.
+        print('UNFINISHED: the last post stopped half way. Do not ask the author to submit its review yet: first run check and post again with '
+              f"its draft, without the quote marks:\n{saved_draft(old['text'])}")
+    elif old.get('submitted'):
+        print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but '
+              f"without the quote marks:\n{saved_draft(old['submitted']['text'], replies=False)}\n"
+              'Only a description the user settled themselves can go. For a new reply, finish this first, then run gather again for a second review.')
+    elif old.get('by_hand'):
+        print('UNFINISHED: you submitted a different review by hand. If you want to keep what you published, run accept first. Otherwise draft what '
+              f"is left, with the log of its draft, and run check and post again. That draft was, without the quote marks:\n{saved_draft([*old['by_hand'].values()][-1])}")
+    else:
+        return False
+    return True
+
+
 def gather(arg, dest):
     version = re.match(r'git version (\d+)\.(\d+)', out('--version'))
     if not version or tuple(map(int, version.groups())) < (2, 38):
@@ -491,6 +515,9 @@ def gather(arg, dest):
         return 3
     if pr['state'] != 'OPEN':
         print(f"PR #{n} is {pr['state'].lower()}: nothing to address. Ask before going on.")
+        if any(old.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand')):
+            say_unfinished(old, snapshot.fetch_list(f'repos/{repo}/pulls/{n}/reviews'))
+            print(f'Use this JSON: {checkpoint}')
         return 4
     snapshot.need_full_history()
     start = sync_branch(pr, remote, n)
@@ -538,25 +565,7 @@ def gather(arg, dest):
     if len(ahead) > len(held):
         print(f'{len(ahead) - len(held)} local commits from this round are not on the PR yet: its range is START..HEAD. If you did not make one of these, ask before you push it:\n'
               + '\n'.join('  ' + line for _, back, _, line in ahead if not back))
-    unfinished = any(old.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand'))
-    lost = lost_review(old, reviews)
-    if lost:
-        print(f'UNFINISHED: {lost_problem(lost)}')
-    elif old.get('pending') or old.get('creating'):
-        text = old['text']
-        if old.get('pending') and all(text['ids'].get(t) for t in text['replies']):
-            print('UNFINISHED: the review is staged on GitHub, and the author has not submitted it. Ask them to check it there and submit it as Comment '
-                  f"with exactly this body, including the hidden line:\n{quote(text['review_body'])}\nThen run check and post", end='')
-        else:
-            print('UNFINISHED: the last post stopped half way: its review is not sent yet. Run check and post', end='')
-        print(f' again with its draft, without the quote marks:\n{saved_draft(text)}')
-    elif old.get('submitted'):
-        print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but without the '
-              f"quote marks. Only a description the user settled themselves can go:\n{saved_draft(old['submitted']['text'], replies=False)}\n"
-              'A new reply needs a real summary instead, and posts a second review.')
-    elif unfinished:
-        print('UNFINISHED: you submitted a different review by hand. If you want to keep what you published, run accept first. '
-              'Otherwise draft what is left and run check and post again')
+    unfinished = say_unfinished(old, reviews)
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
             print(f"PENDING REVIEW: you have an unsent review here with {len(r['unsent'])} comments. Its replies don't count as answers")
@@ -791,7 +800,13 @@ def lost_review(state, reviews):
 def saved_draft(text, replies=True):
     """The draft as it was approved, quoted, for a session that no longer has the file."""
     parts = [f'=== reply {tid}\n{body}' for tid, body in text['replies'].items()] if replies else []
-    return quote('\n'.join(parts + [f'=== {k}\n{text[k]}' for k in ('summary', 'description', 'log') if k in text]))
+    draft = '\n'.join(parts + [f'=== {k}\n{text[k]}' for k in ('summary', 'description', 'log') if k in text])
+    return '\n'.join('> ' + line for line in draft.split('\n'))  # not quote(): only the line breaks parse_draft knows
+
+
+def answered(threads, replies):
+    """What each thread I reply to said, so a reply is never published after something it has not read."""
+    return {t['id']: [c['body'] for c in t['comments']['nodes']] for t in threads if t['id'] in replies}
 
 
 def lost_problem(lost):
@@ -873,11 +888,16 @@ def check(state, replies, rest, posting=False, planned=None):
         bad.append(lost_problem(lost))
     if state.get('by_hand') and not (posting or state.get('pending') or state.get('submitted')):
         notes.append('a review from this round is already out, submitted by hand: this prepares another one. To keep only that one, run accept')
+        rows = [x for text in state['by_hand'].values() for x in text.get('log', '').splitlines() if x.strip() and x not in rest.get('log', '')]
+        if rows:
+            notes.append('its draft had decisions that this log leaves out:\n  ' + '\n  '.join(rows))
     sent = state.get('submitted')
     if sent and already_sent(state, replies, rest) and sent['text'].get('log') and not rest.get('log'):
         bad.append('the review that is out has decisions to log, and this draft has no "=== log": gather prints them')
     if sent and not already_sent(state, replies, rest):
         if sent.get('stale'):
+            if sent['text'].get('log') and not sent.get('logged'):
+                bad.append(f"the decisions of {sent['url']} are not logged yet, and another review would drop them. First run check and post with the draft gather prints, then gather again")
             notes.append(f"this prepares another review after {sent['url']}. To only finish that one, use its summary word for word and none but its replies")
         else:  # no gather since: this is an edit of what is already out, not a new round
             bad.append(f"this round is already posted with other replies or another summary: {sent['url']}\n"
@@ -900,6 +920,8 @@ def check(state, replies, rest, posting=False, planned=None):
         if text['head'] != target or text['replies'] != replies or text['summary'] != rest['summary']:
             bad.append('the pending review targets a different head or draft. Inspect it on GitHub; nothing deleted. '
                        f'Either put its text back in the draft, submit it and rerun post, or, {WAY_OUT}')
+        if answered(now[0], text['replies']) != text['answered']:
+            bad.append(f'a thread changed after its reply was staged. That reply is out of date; {WAY_OUT}')
     for line in notes:
         print(f'note: {line}')
     if bad:
@@ -939,7 +961,7 @@ def prepare_review(path, state, replies, rest, approved_head):
         pr_id = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id')['id']
         # Freeze the exact summary before the first write. A later gather may see new, unanswered feedback.
         body = f"{rest['summary']}\n\n<!-- round-seen: {state['marker']} -->"
-        text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body, 'known': [r['node_id'] for r in now[1]]}
+        text = {**rest, 'replies': replies, 'ids': {}, 'head': head, 'review_body': body, 'answered': answered(state['threads'], replies), 'known': [r['node_id'] for r in now[1]]}
         before = dict(state)
         state.update(creating=True, submitted=None, text=text, done=False)
         save(path, state)
@@ -973,10 +995,8 @@ def prepare_review(path, state, replies, rest, approved_head):
         print('NOT READY: pending review does not match the approved replies. Nothing submitted; inspect it on GitHub.')
         return None
 
-    def answered(threads):
-        return {t['id']: [(c['databaseId'], c['body']) for c in t['comments']['nodes']] for t in threads if t['id'] in replies}
-    if answered(current) != answered(state['threads']):
-        print('NOT READY: an answered thread changed during posting. Review left pending: run gather again')
+    if answered(current, replies) != text['answered']:
+        print('NOT READY: an answered thread changed during posting. Review left pending: run check')
         return None
     latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid,state')
     if latest['state'] != 'OPEN' or latest['headRefOid'] != head:
@@ -1048,6 +1068,7 @@ def post(path, draft, approved):
                     f.write(json.dumps({**rows[i], 'decision_id': key}) + '\n')
     # A later session resumes from this draft, not from an older one.
     sent['text'] = {**{k: v for k, v in sent['text'].items() if k not in ('description', 'log')}, **{k: rest[k] for k in ('description', 'log') if k in rest}}
+    sent['logged'] = True
     save(path, state)
     pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body,headRefOid,state')
     body, head = pr['body'], pr['headRefOid']
@@ -1161,7 +1182,7 @@ def ci_scripts(touched, base='HEAD'):
     for line in refs.stdout.split('\n'):  # <ref>:<path> NUL <text>
         name, _, text = line.partition('\0')
         path = name.partition(':')[2]
-        if path.endswith('.sh') or (SENSITIVE.search(path) and not re.search(r'\.(?:md|lock|sum)$|-lock\.', path)):
+        if (SENSITIVE.search(path) or CONFIG.search(path)) and not NOT_RUN.search(path):
             called += text + '\n'
     return {p for p in candidates if os.path.basename(p) in called or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
 
@@ -1184,7 +1205,7 @@ def auto_push_blocks(state, head, now):
         shown = re.sub(r'^https://[^/@]+@', 'https://', remote)  # a URL can hold a token
         print(f'Checked push remote: {shown} ({repo}, default {default})')
     if (branch == pr['baseRefName'] or branch == default
-            or branch in PROTECTED_BRANCHES or branch.startswith(('release/', 'prod/', 'hotfix/'))):
+            or branch in PROTECTED_BRANCHES or re.match(r'(?:release|prod|hotfix)/|release[-_]v?\d', branch)):
         reasons.append(f'protected or shared branch ({branch})')
     base = f"refs/remotes/{remote_for(state['repo'])}/{pr['baseRefName']}"
     # Not a plain diff: that would count what a base merge brought in. Of a merge, only what its resolution changed counts.
