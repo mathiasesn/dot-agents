@@ -1076,6 +1076,8 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews[-1]['lastEditedAt'] = '2026-12-02T00:00:00Z'  # edited before submission
     text = go('gather', url, dest)[1]
     assert 'NOTHING TO DO' not in text and 'after mark' in text
+    gone = thread('T1', [{**say(1, 'ann', 'x'), 'diffHunk': '+old code'}], path='deleted.txt', line=None)
+    assert '+old code' in rnd.excerpt(gone, fixed)
     assert 'file is gone' in rnd.excerpt(thread('T1', [say(1, 'ann', 'x')], path='deleted.txt', line=1), fixed)
     with open(ctx, 'w') as f:
         f.write('## Intent\n\nno discussion heading yet\n')
@@ -1750,6 +1752,77 @@ with tempfile.TemporaryDirectory() as tmp:
     for command in ('accept', 'discard'):
         assert 'account changed' in exits(go, command, state)
     account = 'me'
+    # Someone pushes a commit that is not here yet. A fetch that fails says nothing about the staged review.
+    def push_elsewhere():
+        g('push', '-qf', 'origin', f'{fixed}:refs/heads/theirs')
+        pr['headRefOid'] = g('-C', '../o/r', 'commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', os.urandom(4).hex())
+        g('-C', '../o/r', 'update-ref', 'refs/heads/theirs', pr['headRefOid'])
+
+    push_elsewhere()
+    assert rnd.still_on_pr(rnd.load(state), staged_on, pr['headRefOid'])  # fetches it
+    push_elsewhere()
+    with patch.object(rnd.snapshot, 'have', return_value=False):
+        code, text = go('check', state, draft)
+        assert code == 1 and 'could not be fetched: run this again' in text and 'start over' not in text
+    code, text = go('check', state, draft)
+    assert code == 0 and 'newer commits than' in text and 'Commits to push:\nnone' in text, text
+    pr['headRefOid'] = staged_on
+
+    # What others say after staging is shown, but nothing of what gather already listed, my own words or an answered thread.
+    comments.append({'id': 30, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'Also the README', 'created_at': '2026-12-31T00:00:00Z'})
+    reviews.insert(0, rev(31, 'ann', 'CHANGES_REQUESTED', body='Also size 0'))
+    mine_last = thread('T9', [say(90, 'ann', 'hm'), say(91, 'me', 'My answer', 2)])
+    threads.append(mine_last)
+    text = go('check', state, draft)[1]
+    assert 'new since gather, @bo: Also the README' in text and 'new since gather, @ann: Also size 0' in text
+    assert 'new since gather, @ann in T9: hm' in text and 'My answer' not in text and 'T9 has no reply' not in text and 'in T1' not in text
+    mine_last.update(thread('T9', [say(90, 'ann', 'hm')]))
+    assert 'T9 has no reply in the staged review' in go('check', state, draft)[1]
+    go('gather', url, dest)
+    assert 'new since gather' not in go('check', state, draft)[1]
+    # The final post still names the thread that gather listed in between.
+    code, text = approved('post', state, draft)
+    assert code == 0 and 'T9 has no reply in the review that is out' in text and 'T1 has no reply' not in text, text
+
+    # Submitted, then someone pushes and merges: gather cannot move this branch any more, and the round can still be finished.
+    for by_hand in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== log\n{"title": "a"}')
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6
+        reviews[-1].update(state='COMMENTED', body='Other' if by_hand else rnd.load(state)['text']['review_body'])
+        push_elsewhere()
+        assert 'is not in this branch' in go('check', state, draft)[1]  # still open: gather brings it in
+        pr['state'] = 'MERGED'
+        code, text = go('gather', url, dest)
+        assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text, text
+        if by_hand:
+            assert go('accept', state)[0] == 0
+            write('=== summary\n(accepted)\n=== log\n{"title": "a"}')
+        code, text = go('check', state, draft)
+        assert code == 0 and 'Commits to push:\nnone' in text, text
+        assert go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])[0] == 0
+
+    # A round without threads is resumed like any other, and an approved commit that is not on the PR yet has to be pushed.
+    world(revs=[rev(1, 'ann', 'COMMENTED', body='Size 0?')])
+    go('gather', url, dest)
+    write('=== summary\nDone')
+    fail_on.append('interrupt')
+    assert approved('post', state, draft)[0] == 6
+    round_id = rnd.load(state)['round_id']
+    go('gather', url, dest)
+    assert rnd.load(state)['round_id'] == round_id and approved('post', state, draft)[0] == 0
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    new_head = commit('fix.txt', 'fix\n')
+    token = go('check', state, draft)[1].split('Approval token: ')[1].splitlines()[0]
+    code, text = go('post', state, draft, token)
+    assert code == 1 and f'{new_head} is not on the PR yet: push it first' in text and not writes
+    g('reset', '-q', '--hard', fixed)
+    assert 'write the draft first' in exits(go, 'check', state, os.path.join(tmp, 'no-draft.md'))
+
     for answer in ('{"data":{"node":null},"errors":[{"type":"FORBIDDEN"}]}',
                    '{"data":{"node":{"id":"R20","fullDatabaseId":"20","state":"COMMENTED","author":{"login":"ann"}}}}',
                    '{"data":{"node":{"id":"R99","fullDatabaseId":"20","state":"COMMENTED","author":{"login":"me"}}}}'):
@@ -1914,7 +1987,8 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
     assert not rnd.SENSITIVE.search('docs/prod.txt')
-    for path in ('requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
+    for path in ('azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
+                 '.woodpecker.yml', '.woodpecker/test.yaml', '.semaphore/semaphore.yml', '.teamcity/settings.kts', 'requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
     for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml', 'actions/setup/action.yml',

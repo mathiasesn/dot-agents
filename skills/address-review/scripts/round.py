@@ -74,6 +74,8 @@ SENSITIVE = re.compile(
     r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements(?:/[^/]*|[^/]*)\.(?:txt|in)$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
     r'(?i:[^/]*makefile|[^/]*justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
     r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook[^/]*\.ya?ml$|tox\.ini$|noxfile\.py$|(?i:\.?taskfile[^/]*\.ya?ml)$|'
+    r'azure-pipelines[^/]*\.ya?ml$|bitbucket-pipelines\.ya?ml$|(?:cloudbuild|buildspec)[^/]*\.(?:ya?ml|json)$|\.?appveyor\.ya?ml$|\.drone\.ya?ml$|'
+    r'\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
     r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
@@ -197,7 +199,7 @@ def excerpt(t, head):
     outdated thread or one on a removed line has no line there, so show what it was written on."""
     removed = t.get('diffSide') == 'LEFT'
     text = git('show', f"{head}:{t['path']}", check=False)
-    if text.returncode and not removed:
+    if text.returncode and not removed and t['line']:
         return '    (the file is gone at the PR head)'
     if removed or not t['line']:
         hunk = (t['comments']['nodes'][0].get('diffHunk') or '').splitlines()[-AROUND:]
@@ -518,7 +520,11 @@ def gather(arg, dest):
     if pr['state'] != 'OPEN':
         print(f"PR #{n} is {pr['state'].lower()}: nothing to address. Ask before going on.")
         if any(old.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand')):
-            say_unfinished(old, snapshot.fetch_list(f'repos/{repo}/pulls/{n}/reviews'))
+            reviews = snapshot.fetch_list(f'repos/{repo}/pulls/{n}/reviews')
+            by_hand = find_sent(old, reviews)
+            if by_hand:
+                old.update(pending=None, by_hand={**(old.get('by_hand') or {}), by_hand['node_id']: old['text']})
+            say_unfinished(old, reviews)
             print(f'Use this JSON: {checkpoint}')
         return 4
     snapshot.need_full_history()
@@ -604,11 +610,12 @@ def gather(arg, dest):
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     # A fresh work list needs a fresh approval. Preserve the identity only to resume an in-flight review.
     # A staged review has its own check. Before that, an approval lasts only while nobody else said anything new.
-    unchanged = bool(old.get('threads')) and said_by_others(old['threads'], old['reviews'], old['comments'], me).keys() == others.keys()
+    unchanged = 'threads' in old and said_by_others(old['threads'], old['reviews'], old['comments'], me).keys() == others.keys()
     round_id = old.get('round_id') if old.get('pending') or ((old.get('creating') or old.get('submitted')) and unchanged) else None
     save(checkpoint, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(said_by_others(threads, reviews, comments, None)), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
                 'round_id': round_id or os.urandom(16).hex(),
+                'regathered': bool(old.get('pending')),
                 'marker': marker, 'held': [sha for sha, _ in held],
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
@@ -791,10 +798,10 @@ def already_sent(state, replies, rest):
 
 
 def newer(state):
-    """Notes on the threads that gather listed after the review went out, or whose reply the author removed from it."""
+    """Notes on the threads that gather listed after the review was staged or went out, or whose reply the author removed from it."""
     sent = state.get('submitted') or {}
     return [f'{t} has no reply in the review that is out: finish this round, then run gather for a new one' for t in state['todo']
-            if sent.get('stale') or (sent.get('accepted') and t not in sent['text']['replies'])]
+            if sent.get('stale') or ((sent.get('accepted') or state.get('regathered')) and t not in sent['text']['replies'])]
 
 
 def lost_review(state, reviews):
@@ -870,8 +877,11 @@ def approval_token(state, head, digest):
 
 def read(path, draft, approved=None):
     state = load(path)
-    with open(draft, 'rb') as f:
-        raw = f.read()
+    try:
+        with open(draft, 'rb') as f:
+            raw = f.read()
+    except FileNotFoundError:
+        sys.exit(f'{draft} does not exist: write the draft first')
     digest = hashlib.sha256(raw).hexdigest()
     if approved is not None and approved != approval_token(state, approved.partition(':')[0], digest):
         sys.exit('Draft or round changed since approval. Run check, show the revised draft and ask again before posting.')
@@ -890,7 +900,7 @@ def still_on_pr(state, sha, head):
 
 def staged_problems(state, replies, rest, pr, now):
     """A staged review is frozen. Only what makes its own text wrong counts: everything else that came later is for the next round."""
-    threads, reviews, _, body = now
+    threads, reviews, comments, body = now
     text, closed = state['text'], pr['state'] != 'OPEN'
     bad, notes = unsent_problems(state, reviews), []
     if text['replies'] != replies or text['summary'] != rest['summary']:
@@ -898,13 +908,18 @@ def staged_problems(state, replies, rest, pr, now):
                    f'(gather prints it), or, {WAY_OUT}')
     if answered(threads, text['replies']) != text['answered']:
         bad.append(f'a thread changed after its reply was staged. That reply is out of date; {WAY_OUT}')
-    if not still_on_pr(state, text['head'], pr['headRefOid']):
+    if text['head'] != pr['headRefOid'] and not snapshot.have(pr['headRefOid'], remote_for(state['repo'])):
+        bad.append(f"the PR head {pr['headRefOid'][:9]} could not be fetched: run this again")
+    elif not still_on_pr(state, text['head'], pr['headRefOid']):
         bad.append(f"{text['head'][:9]}, which the review was staged on, is no longer on the PR; {WAY_OUT}")
     elif text['head'] != pr['headRefOid']:
         notes.append(f"the PR has newer commits than {text['head'][:9]}, which the review was staged on")
     if closed:
         (notes if all_staged(state) else bad).append(f"the PR is {pr['state'].lower()} now: ask before going on"
                                                      + ('' if all_staged(state) else f'. Its review was only partly staged; {WAY_OUT}'))
+    notes += [f"new since gather, @{who}{' in ' + tid if tid else ''}: {' '.join(said.split())[:300]}"
+              for k, (_, who, said, tid) in said_by_others(threads, reviews, comments, state['me']).items()
+              if k not in state['seen']]
     notes += [f"{t['id']} has no reply in the staged review: that is for the next round" for t in threads
               if t['id'] not in replies and not t['isResolved'] and login(t['comments']['nodes'][-1]['author']) != state['me']]
     if 'description' in rest:
@@ -966,8 +981,9 @@ def check(state, replies, rest, posting=False, planned=None):
     if out('branch', '--show-current') != state['pr']['headRefName']:
         bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
-        bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
-                      'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
+        if pr['state'] == 'OPEN':  # after that nothing is pushed, and gather no longer moves this branch
+            bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
+                          'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
     elif not posting:
         head = pr['headRefOid']
         left = unpushed(state, head)
@@ -994,7 +1010,10 @@ def prepare_review(path, state, replies, rest, approved_head):
         save(path, state)
         return True
     if head != approved_head:
-        print('NOT READY: PR head differs from the approved commit. Run check and get fresh approval.')
+        if snapshot.is_ancestor(head, approved_head) and snapshot.is_ancestor(approved_head, 'HEAD'):
+            print(f'NOT READY: the approved commit {approved_head} is not on the PR yet: push it first. Only if the user said no to that, run hold, then check again')
+        else:
+            print('NOT READY: PR head differs from the approved commit. Run check and get fresh approval.')
         return None
     complete = all_staged(state)
     if state.get('pending'):
@@ -1290,7 +1309,7 @@ def main(argv):
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')
-            left = unpushed(state, pr['headRefOid'])
+            left = unpushed(state, pr['headRefOid']) if pr['state'] == 'OPEN' else []
             blocks = auto_push_blocks(state, pr['headRefOid'], now) if left else []
             if out('rev-parse', 'HEAD') != checked or out('branch', '--show-current') != state['pr']['headRefName']:
                 sys.exit('branch or HEAD changed during check: run check again')

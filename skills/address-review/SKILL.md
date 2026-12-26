@@ -79,6 +79,8 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
    | any other behavior, tests, or text that people or agents follow step by step (skills, rules, runbooks, release steps) | one agent, from `references/round-reviewer.md` |
    | only other docs, comments or wording | none: re-read the diff, and check each new statement against the code |
 
+   Before you launch a reviewer, complete the review context file as `~/.claude/REVIEW.md` describes: `gather` only fills in the intent and the PR discussion.
+
    Re-run the proof of each finding before acting on it. Fix the critical, high and medium ones the same way as in step 3.1 and report the rest. If those fixes add behavior, give only their commits to one agent from `references/round-reviewer.md` (after `/full-review` too), once; don't loop.
 3. Run the repo's CI lint, typecheck and tests for what changed since `MERGE_BASE`, and the changed path for real (`~/.claude/REVIEW.md`, live test), once, on the final commit. Check that CI runs each test a reply names as a guard; if not, fix the workflow or write `runs locally only`.
 4. Check every claim in the PR description against HEAD: counts, SHAs, command output, `Stacked on #N` after #N merged. Draft an update only if something is stale or this round changed what it describes. Correct the lines that are wrong and keep it as short as it was: it describes the PR, not its review rounds.
@@ -123,7 +125,7 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 
 On yes, in this order:
 
-1. If this yes includes a push, push only the approved SHA with the explicit remote and refspec above. Never push what `hold` recorded.
+1. If this yes includes a push, push only the approved SHA with the explicit remote and refspec above. Commits that `hold` recorded go only if this yes names them.
 2. `round.py post <the JSON> <draft.md> <approval-token>` stages replies in one pending review. Never delete or submit a pending review for the user: GitHub cannot require that its contents still match the last read.
    - **Exit 6 (`PENDING`):** stop. Give the user the PR link, checked head and exact summary from the output in a code block, including the hidden checkpoint line. Ask them to verify the head and every pending comment, paste the summary and submit as **Comment** in GitHub. If anything differs, stop. Do not retry automatically or re-request review yet.
    - After the user submits, rerun the same `post` command. It verifies the saved review ID, frozen summary and exact inline replies, writes the log, checks the description and reports merge state and checks. If the author submitted other text, `post` says so and stops. Ask them: either they restore the exact text on GitHub and you rerun `post`, or they keep what they published. In that case run `round.py accept <the JSON>`, use the draft it prints (no replies, a placeholder summary), then `check` and `post` to finish the description and log. Pass on what it asks of the author (a missing checkpoint line) and any thread it names as unanswered, before re-requesting review. Only continue to step 3 on exit 0. If the review is out, keep its summary word for word.
