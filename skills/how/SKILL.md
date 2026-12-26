@@ -13,7 +13,7 @@ If the scope is ambiguous, state your interpretation and explore. The user can r
 
 ## 1. Explain
 
-Start one read-only subagent (`Explore` in Claude Code) that explores and explains in one pass. Without subagents, do it yourself. Leave the exploring to it: don't read the same code in parallel. Where the harness can't make a subagent read-only, as in Codex, run `git status --short` before and after it, and tell the user about any difference. Give it the user's question word for word, the repo path, what the conversation already settled, and this brief:
+Run `git status --short` first. Then start one read-only subagent (`Explore` in Claude Code) that explores and explains in one pass. Without subagents, do it yourself. Leave the exploring to it: don't read the same code in parallel. Give it the user's question word for word, the repo path, what the conversation already settled, and this brief:
 
 > You are explaining code to a senior engineer who does not know this area and is about to work in it. Do not edit anything. Read whole files, not excerpts, where the flow runs through them, and follow it past the obvious file: who calls this, who else writes the same state, and what happens on failure.
 >
@@ -29,6 +29,8 @@ Start one read-only subagent (`Explore` in Claude Code) that explores and explai
 > Write at most 400 words, 250 for "where should this live", unless the user asked for more. Use plain sentences, and explain a name the first time you use it. Over the limit, cut the least useful point, not the words that make a point clear. End with one line naming what you left out.
 
 ## 2. Check and present
+
+Run `git status --short` again and tell the user about any difference from the first run. If you have no first run to compare with, say the check wasn't done.
 
 Pick the two or three claims that would cost the user most if wrong, "nothing does X" claims first. Open only their cited lines, or search for a counterexample, and correct what doesn't hold.
 
