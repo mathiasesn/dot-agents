@@ -1031,8 +1031,10 @@ def check(state, replies, rest, posting=False, planned=None):
         if not already_sent(state, replies, rest):  # otherwise nothing is pushed or staged any more
             bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
                           'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
-        elif 'description' in rest and same(pr['body']) != same(rest['description']):
-            notes.append(f"the PR head {pr['headRefOid'][:9]} is not in this branch; --submit will refuse the description update until you run gather")
+        else:
+            target = planned or ''
+            if 'description' in rest and same(pr['body']) != same(rest['description']):
+                notes.append(f"the PR head {pr['headRefOid'][:9]} is not in this branch; --submit will refuse the description update until you run gather")
     elif not posting:
         head = pr['headRefOid']
         left = unpushed(state, head)

@@ -2882,7 +2882,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply'], writes
     assert set(rnd.load(state)['text']['ids']) == {'T1'} and reviews[-1]['state'] == 'PENDING' and pr['body'] == 'Body' and not rnd.load(state)['done']
 
-    # R2-F2: post --submit refuses updatePullRequest when PR head is not in this branch, and check warns with a note.
+    # R2-F2 / R3-F1: check never binds the token to an unfetched PR head when already_sent, and post --submit refuses it before and after gather.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2892,14 +2892,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
     push_elsewhere()
+    h2 = pr['headRefOid']
     code, check_text = go('check', state, draft)
     assert code == 0 and 'note:' in check_text and 'not in this branch' in check_text and '--submit' in check_text, check_text
-    h2_tok = check_text.split('Approval token: ')[1].splitlines()[0]
-    assert h2_tok.startswith(pr['headRefOid'] + ':')
-    code, text = go('post', '--submit', state, draft, h2_tok)
+    pre_tok = check_text.split('Approval token: ')[1].splitlines()[0]
+    assert not pre_tok.startswith(h2 + ':') and pre_tok.startswith(fixed + ':'), pre_tok
+    code, text = go('post', '--submit', state, draft, pre_tok)
+    assert code == 1 and 'description is NOT updated' in text and 'differs from the approved commit' in text, text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
+    assert pr['body'] == 'Body' and not rnd.load(state)['done']
+    code, gather_text = go('gather', url, dest)
+    assert code == 0 and g('rev-parse', 'HEAD') == h2, gather_text
+    code, text = go('post', '--submit', state, draft, pre_tok)
+    assert code == 1 and 'description is NOT updated' in text and 'differs from the approved commit' in text, text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
+    assert pr['body'] == 'Body' and not rnd.load(state)['done']
+    g('reset', '-q', '--hard', fixed)
+
+    # R2-F2 (non-ancestor guard): even when approved_head == pr['headRefOid'], post --submit refuses updatePullRequest if HEAD no longer contains it.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('desc refused')
+    assert 'GitHub rejected the write' in exits(submit_post)
+    assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    tok = token()
+    assert tok.startswith(fixed + ':'), tok
+    g('reset', '-q', '--hard', first)
+    code, text = go('post', '--submit', state, draft, tok)
     assert code == 1 and 'description is NOT updated' in text and 'not in this branch' in text, text
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
     assert pr['body'] == 'Body' and not rnd.load(state)['done']
+    g('reset', '-q', '--hard', fixed)
 
     os.chdir('/')
 
