@@ -208,6 +208,7 @@ class MineSessionsTests(unittest.TestCase):
             ('{"token":"a","note":"go on"}', '{"token [masked],"note":"go on"}'),
             ("API_KEY_PROD=fakevalue1", "API_KEY_PROD [masked]"),
             ("password = " + " + ".join(["'part'"] * 150) + "\nuser: bob", "password [masked]\nuser: bob"),
+            ("\"say 'x' token=aB3\" -H \"a b\"", "\"say 'x' token [masked]\" -H \"a b\""),
             ('f(token="x"); g("a b")', 'f(token [masked]); g("a b")'),
             ("password: x if it's y that's all", "password [masked] if it's y that's all"),
             ('if (token == x) { f("a b") }', 'if (token [masked] { f("a b") }'),

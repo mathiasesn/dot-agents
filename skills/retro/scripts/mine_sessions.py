@@ -42,11 +42,11 @@ OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
 # The next piece of a bare value, up to a space or a string joined to it (||"x"), and of what is in its brackets.
 BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?|&&|\+)[\"'])(?:[^\s(\[{|?&+]+|[|?&+])")
 BRACKETED = re.compile(STRING.pattern + r"|[^()\[\]{}\"'\\]+|.", re.DOTALL)
-# The next piece of the rest of a statement: a string (its end can be missing), a word (it's), or one character.
-PIECE = re.compile(r"(?P<string>" + STRING.pattern + r"|(?<![\w\\])[\"']\S+)|(?P<word>\w+(?:['’]\w+)*)|(?P<end>[,;\n]|[.!?](?=\s)(?<=\w.)|(?<=\s)(?:#|//))|.", re.DOTALL)
+# The next piece of the rest of a statement: a string (its end can be missing), a word (it's), spaces, or one character.
+PIECE = re.compile(r"(?P<string>" + STRING.pattern + r"|(?<![\w\\])[\"']\S+)|(?P<word>\w+(?:['’]\w+)*)|(?P<end>[,;\n]|[.!?](?=\s)(?<=\w.)|(?<=\s)(?:#|//))|[^\S\n]+|.", re.DOTALL)
 OPERATORS = {"or", "and", "not", "if", "else", "in", "is", "await", "new"}
-# A quote that opens a string: not the one in "it's".
-OPENING = re.compile(r"(?<![\w\\])[\"'`]")
+# A string, or a lone quote that opens one: not the one in "it's".
+QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
@@ -172,8 +172,8 @@ def value_end(text: str, label: re.Match) -> int:
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     # In "x?token=abc" -H "y", the value ends with the string it is in.
-    before = STRING.sub("", text[max(0, start - VALUE_CHARS) : start].rpartition("\n")[2])
-    opened = OPENING.findall(before)
+    before = text[max(0, start - VALUE_CHARS) : start].rpartition("\n")[2]
+    opened = [quote for quote in QUOTED.findall(before) if len(quote) == 1] if re.search("[\"'`]", before) else []
     closing = re.compile(r"(?<!\\)" + opened[-1]).search(text, start + 1, start + VALUE_CHARS) if opened else None
     limit = closing.start() if closing else len(text)
     if string := STRING.match(text, start):
