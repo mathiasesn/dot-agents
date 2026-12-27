@@ -179,6 +179,9 @@ with tempfile.TemporaryDirectory() as tmp:
             if a[-1] == 'headRefOid' and 'edit draft' in fail_on:
                 fail_on.remove('edit draft')
                 write('=== reply T1\nChanged\n=== summary\nChanged\n=== description\nChanged')
+            if a[-1] == 'headRefOid,state' and 'close before submit' in fail_on:
+                fail_on.remove('close before submit')
+                pr['state'] = 'CLOSED'
             return json.dumps(pr)
         if a[:2] == ('repo', 'view'):
             return json.dumps({'nameWithOwner': 'o/r'})
@@ -2609,6 +2612,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 1 and 'NOT READY' in text and 'without --submit' in text and 'discard' in text and 'Review left pending: run gather again' not in text, text
     assert reviews[-1]['state'] == 'PENDING'
     assert writes == ['addPullRequestReview', 'ThreadReply'] and not open(log).read() and not rnd.load(state)['done']
+    pr['headRefOid'] = fixed
+    fail_on.append('close before submit')
+    code, text = submit_post()
+    assert code == 1 and 'PR closed or head changed' in text and 'without --submit' in text, text
+    assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
+    assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
 
     for change in ('edited reply', 'missing', 'extra', 'pending body', 'wrong author'):
         open(log, 'w').close()
