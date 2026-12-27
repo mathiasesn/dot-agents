@@ -242,7 +242,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Runs `REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh` on every push to `main` and every PR. Requires Tier 1 for every top-level skill. |
+| **CI** | Requires SkillEvaluator Tier 1 for every top-level skill on PRs and pushes to `main` |
 
 Run the full suite locally with `./scripts/check.sh`.
 
