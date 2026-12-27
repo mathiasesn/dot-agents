@@ -22,7 +22,7 @@ A typical spec takes 10–15 turns.
 
 ## Prerequisites
 
-- A git repo for the task, `uv`, and `gh` logged in (for linked PRs and open PRs on the same files).
+- A git repo for the task, `python3` 3.11 or newer, and `gh` logged in (for linked PRs and open PRs on the same files).
 - `~/.claude/TASK-CONTEXT.md`: what counts as task context, and how to read Jira.
 - `/ship-spec` (`~/.claude/commands/ship-spec.md`), which implements the approved spec.
 
@@ -33,9 +33,10 @@ A typical spec takes 10–15 turns.
 Run this in the repo the task targets, naming every PR, issue and Jira key in the request:
 
 ```bash
-uv run --script <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#123' ABC-45
+python3 -I <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#123' ABC-45
 ```
 
+Run it as written: `uv run` would load `uv.toml` and `.venv` from the repo, which can be someone else's files.
 You don't need to read the script. It fetches, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
 the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
 each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
@@ -97,7 +98,8 @@ in kebab-case. If writing there is blocked, use the same folder in the current c
 at hand-over. Never commit the spec.
 
 - It must stand alone: the reader may be a new session on another machine. Use repo-relative paths
-  (`../other-app/src/x.py:3` for a sibling repo), and copy in any fact that lives only in this conversation or the scratchpad.
+  (`../other-app/src/x.py:3` for a sibling repo), write every citation as `path:line` or
+  `path:start-end` (the check reads no other form), and copy in any fact that lives only in this conversation or the scratchpad.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -133,19 +135,21 @@ ask again, and say how many are left.
 ### 5. Check and hand over
 
 ```bash
-uv run --script <this skill's dir>/scripts/plan.py check <spec path>
+python3 -I <this skill's dir>/scripts/plan.py check <spec path>
 ```
 
 Pass the same `--base` as in step 1. Then, in one edit:
 
 - fix everything under `FIX`;
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
-- open the citations under `NOT CHECKED` yourself, and the PRs under `PARTLY READ`;
+- under `NOT CHECKED`, rewrite what cites code as `path:line`, and open the other citations yourself;
+- open the PRs under `PARTLY READ`;
+- write the full path for each name marked `AMBIGUOUS` or `NOT COMPARED`;
 - confirm that each existing function, command and flag the spec names is real, with one `git grep` at the base;
 - correct names listed as not at the base, unless the change creates them;
 - put open PRs that really overlap in `## Rollout`, with the merge order.
 
-Run it again only if there was something under `FIX`, and don't reread or polish the spec after that.
+Run it again only if there was something under `FIX`, or you rewrote a citation or a name, and don't reread or polish the spec after that.
 
 Then give the user a short summary: the base branch, goals, approach (with the visual from the spec),
 acceptance criteria and defaults taken. End with:
@@ -188,7 +192,7 @@ Anything the user raises becomes a new open question: return to step 4.
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
-| `uv` is missing | `python3` 3.11 or newer runs the script too |
+| `python3` is older than 3.11 | Use a newer one by name (`python3.12 -I ...`), or ask the user to install it. Never `uv run` it |
 | Too many questions | They are asking what the code or a default answers: look it up, or move it to `## Defaults` |
 
 ## Spec template

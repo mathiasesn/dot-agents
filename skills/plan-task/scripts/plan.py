@@ -1,13 +1,10 @@
-#!/usr/bin/env -S uv run --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
+#!/usr/bin/env -S python3 -I
 """Collect what /plan-task needs before a spec, and check the spec after, one call each.
 
-    uv run --script plan.py gather <out dir> [#n | PR or issue URL | Jira key ...] [--base REF]
-    uv run --script plan.py check <spec.md> [--base REF]
+    python3 -I plan.py gather <out dir> [#n | PR or issue URL | Jira key ...] [--base REF]
+    python3 -I plan.py check <spec.md> [--base REF]
 
+Not `uv run`: uv reads uv.toml and .venv from the current directory, which can hold someone else's files.
 Run it from the task's repository. gather fetches origin, makes specs/ in the main checkout (gitignored) and saves the
 branch's PR and the named PRs and issues to <out dir>/context.md. check compares the spec with the code at the base
 and with the open PRs. Neither changes tracked files or writes to GitHub.
@@ -26,21 +23,18 @@ REQUIRED = ('Problem / Why', 'Goals', 'Non-goals', 'Acceptance criteria', 'Open 
 JIRA = re.compile(r'\b[A-Z][A-Z0-9]+-\d+\b')
 # A word that may be a path, with :line, :line-line or :line:column after it. Only the files at the base say which words are paths.
 TOKEN = re.compile(r'(?P<path>[\w.@()\[\]/+$~*-]*)(?::(?P<a>\d+)(?:-(?P<b>\d+))?(?::\d+)?(?![^\W_]|[:.]\d))?')
-# Other ways to write a line number, rewritten to :line in this order.
-SPELLINGS = [(re.compile(p), new) for p, new in (
-    (r'\b\w+://\S+', ' '),
-    (r'(?<=\d)[–—](?=L?\d)', '-'),
-    (r'[:#]L(\d+)(?:C\d+)?(-)?L?((?(2)\d+))(?:C\d+)?', r':\1\2\3'),  # #L3, :L3, #L3-L9, #L3C1-L9C2
-    (r'((?<![\w.@()\[\]/+$~-])[\w.@()\[\]/+$~-]*[./][\w)\]-]*|\b[A-Z]\w*)[`"\'*]+(?=:\d)', r'\1'),  # **app/x.py**:3
-    (r'\blines? (?=\d)', ' :'),
-    (r'(?<=[^\W\d]):\d+(?:-\d+)?(?:, ?\d+(?:-\d+)?(?!\w|\.\d))+', lambda m: re.sub(', ?', ', :', m[0])))]  # :3,9
+URL = re.compile(r'\b\w+://\S+')
+EMPHASIS = re.compile(r'(?<![\w/.*])(\*{1,3})(?=[^\s*])([^*`]{1,300}?)(?<!\s)\1(?![\w/*]|\.\w)|(?<![\w/.])(_{1,3})(?=[^\s_])([^`]{1,300}?)(?<![\s/_])\3(?![\w/]|\.\w)')
+# Signs of a line number not written as path:line: #L3, L3, "line 3", a bare :3, and more numbers after a citation (shown here as \0).
+LOOSE = re.compile(r'(?<!\S)\S*?#L\d+|#L\d+|(?<![\w/-])L\d+\b|\b[Ll]ines?\b\W{0,3}\d+|(?<![\w)\]"\'.:]):#?\d+\b(?![:.]\d)|\0\s*(?:[,;&/–—-]|and|or|to)\s*[:#]?L?\d+\b')
 OUTSIDE = ('/', '~', '../', '$')
 INSTALLED = re.compile(r'(^|/)(node_modules|\.venv|site-packages)/')
-# "none", with at most a note in brackets or one that says it is settled: "None, except whether..." is a question.
+# "none", alone or with a note made only of words that say it is settled. A list of words of doubt is never complete.
 NO_QUESTIONS = re.compile(
-    r'[\W_]*(none( left| remaining)?|no (open |unresolved )?questions( left| remaining)?)[*_`]*(?![^\W_])'
-    r'(?!.*\b(but|except|unless|until|once|not|still|pending|needs?|to be|undecided|unclear|unknown|tbd|todo|whether)\b)'
-    r'\s*(\([^)]*\)|[^\w\s].*\b(settled|answered|resolved|decided|complete|ready)(?![^\W_]).*)?[\W_]*', re.IGNORECASE)
+    r'[\W_]*(none( left| remaining)?|no (open |unresolved )?questions( left| remaining)?)[*_`]*\s*'
+    r'([^\w\s][\W_]*((all|everything|spec|scope|is|are|settled|resolved|answered|decided|complete|ready|for sign-off|during|planning|see|the|and|in'
+    r'|above|below|section|decisions|recorded|defaults|proposed|approach|acceptance|criteria|constraints|non-goals|rollout|risks)(?![^\W_])[\W_]*)*)?',
+    re.IGNORECASE)
 THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){
 reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine
 comments(first:100){totalCount nodes{author{login} body}}}}}}}"""
@@ -96,9 +90,11 @@ def pick_base(name):
 def main_checkout():
     common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir') or sys.exit(
         'not inside a git repository: cd to the repo the task targets'))
-    if common.name == '.git' and git('config', '--bool', 'core.bare') != 'true':
+    bare = git('config', '--bool', 'core.bare') == 'true'
+    # Next to a bare repository, so that removing a worktree doesn't delete its specs.
+    if common.name == '.git' or bare and os.access(common.parent, os.W_OK):
         return common.parent
-    # The git dir of a submodule or a bare repository is not inside a main checkout: use the current one.
+    # The git dir of a submodule is not inside a main checkout: use the current one.
     return Path(git('rev-parse', '--show-toplevel') or sys.exit('no files are checked out here: cd to a worktree'))
 
 
@@ -106,6 +102,7 @@ def specs_dir(root):
     """The folder for specs, ignored by git without changing how the project's own files are treated."""
     specs = root / 'specs'
     if run('git', '-C', str(root), 'check-ignore', '-q', 'specs/x.md').returncode == 0:
+        specs.mkdir(exist_ok=True)
         return specs
     # The project keeps files of its own in specs/ (tests, say): ignoring that folder would hide new ones.
     if git('-C', str(root), 'ls-files', 'specs') or any(p.suffix != '.md' and p.name != '.gitignore' for p in specs.glob('*')):
@@ -138,6 +135,8 @@ def describe(ref):
     d = pr or gh_json('issue', 'view', number, *where, '--json', base)
     if not d:
         return None
+    if not pr and '/pull/' in d['url']:
+        return describe(d['url'])  # the /issues/ link of a PR
     parts = [f"## {'PR' if pr else 'Issue'} #{d['number']} ({d['state'].lower()}): {d['title']}", d['url']]
     if pr:
         count = d.get('changedFiles') or len(d['files'])
@@ -160,7 +159,9 @@ def describe(ref):
 
 def gather(a):
     root = main_checkout()
-    fetched = run('git', 'fetch', '-q', '--prune', 'origin')  # a branch deleted on origin must not become the base
+    # --prune: a branch deleted on origin must not become the base. The refs are named, and the configured ones ignored
+    # (--refmap=), because in a mirror clone those are the local branches: --prune would delete them.
+    fetched = run('git', 'fetch', '-q', '--prune', '--refmap=', 'origin', '+refs/heads/*:refs/remotes/origin/*')
     base, sha = pick_base(a.base)
     branch = git('branch', '--show-current') or 'detached HEAD'
     behind = git('rev-list', '--count', f'HEAD..{sha}') or '?'
@@ -233,39 +234,53 @@ def resolve(path, tree, text=''):
 def unwrap(path, tree):
     """path without the marks of the prose around it, as in (app/x.py, call(app/x.py or +app/x.py, but with those of app/(auth)/[id].ts."""
     path = path.rsplit('](', 1)[-1]
-    tries = [path[i:] for i in range(len(path) - len(path.lstrip('([*_')) + 1)]
-    tries += [path[i + 1:] for i, c in enumerate(path) if c in '([']
-    tries += [t.rstrip(')]*_') for t in tries]
+    tries = [path, *(path[i + 1:] for i, c in enumerate(path) if c in '([')]
+    tries += [t.rstrip(')]') for t in tries]
     unbalanced = path.count('(') != path.count(')') or path.count('[') != path.count(']')
-    return next((t for t in tries if resolve(t, tree)), (path.strip('()[]') if unbalanced else path).lstrip('+-'))
+    found = next((t for t in tries if resolve(t, tree)), (path.strip('()[]') if unbalanced else path).lstrip('+-'))
+    return found.removeprefix('./')
+
+
+def kinds(tree):
+    """The file extensions in the repository. .env.example does not make .example one."""
+    return {Path(name).suffix for name in tree if name[0] != '.'} - {''}
 
 
 def mentions(text, tree, whole, roots=()):
-    """(path, files it can mean, line numbers) per word of text that names a file or has a line number. path is '' for a bare :12."""
+    """(path, files it can mean, line numbers, is it in backticks) per word of text that can be a path.
+
+    A line number that is not written as path:line comes with path None and the words around it: guessing its file goes wrong."""
     spaced = [f for fs in tree.values() for f in fs if ' ' in f]
+    suffixes = kinds(tree)
     for line in text.splitlines():
-        for pattern, new in SPELLINGS:
-            line = pattern.sub(new, line)
-        for m in TOKEN.finditer(line):
+        line = EMPHASIS.sub(lambda m: m[2] or m[4], line)
+        line = re.sub(r'(?<=\d)[–—](?=\d)', '-', line)
+        rest, loose = line, []
+        for m in TOKEN.finditer(URL.sub(lambda m: ' ' * len(m[0]), line)):
             path = unwrap(m['path'] if m['a'] else m['path'].rstrip('.'), tree)
+            if not path:
+                continue
             full = os.path.expanduser(path) if path.startswith('~/') else path
             for root in roots:
                 if full.startswith(f'{root}/') and resolve(full[len(str(root)) + 1:], tree):
                     path = full[len(str(root)) + 1:]
                     break
-            before = line[:m.start()][-1:]
+            quoted = line[:m.start()].endswith('`')
             hits = resolve(path, tree, whole)
             # "check" in a sentence is a word, even when a script has that name.
-            if not m['a'] and not (before == '`' or m['path'][:1] == '(' or '/' in path or '.' in path or path[:1].isupper()):
+            if not m['a'] and not (quoted or m['path'][:1] == '(' or '/' in path or '.' in path or path[:1].isupper()):
                 hits = []
-            for f in spaced if path else ():
+            for f in spaced:
                 if any(' ' in n and line[:m.end('path')].endswith(n) for n in (f, f.rsplit('/', 1)[-1])):
                     path, hits = f, [f]
-            lines = m['a'] and m['a'] + (f"-{m['b']}" if m['b'] else '')
-            if hits and not lines and (rest := re.match(r'[:#]\w*\d\S*', line[m.end():])):
-                lines = rest[0][1:]  # a line number in a form this script can't read
-            if path or lines and before in ('', ' ', ',', '`', '|', '*'):  # not the 1 of "x":1
-                yield path, hits, lines
+            if m['a']:
+                start = m.start('a') - 1
+                rest = rest[:start] + ('\0' if hits or re.search(r'[/.]', path) else ' ') * (m.end() - start) + rest[m.end():]
+            elif (hits or Path(path).suffix in suffixes) and (after := re.match(r'[`"\'*)\]|]*\s*(?::\s*|:?#)L?\d', line[m.end():])):
+                loose.append((m.start(), m.end() + after.end()))
+            yield path, hits, m['a'] and m['a'] + (f"-{m['b']}" if m['b'] else ''), quoted
+        if loose := [*loose, *(m.span() for m in LOOSE.finditer(rest))]:
+            yield None, [], line[max(0, min(loose)[0] - 40):max(end for _, end in loose) + 30].strip(), False
 
 
 def read_tree(sha):
@@ -300,40 +315,34 @@ def check(a):
     roots = (git('rev-parse', '--show-toplevel'), main_checkout())
     base, sha = pick_base(a.base)
     tree, tops, links, modules = read_tree(sha)
-    suffixes = {Path(name).suffix for name in tree if name[0] != '.'} - {''}  # .env.example does not make .example a kind of file
+    suffixes = kinds(tree)
     secs = sections(text)
     bad = [f'section missing: {s}' for s in REQUIRED if s not in secs]
     bad += [f'section empty: {s}' for s in REQUIRED[:-1] if s in secs and not re.search(r'\w', secs[s])]
-    bad += [f'unresolved: {m[:120]}' for m in re.findall(r'\[UNRESOLVED[^\]]*\]?', text)]
+    bad += [f'unresolved: {m[:120]}' for m in re.findall(r'\[UNRESOLVED[^\]]*\]?', re.sub(r'(?ms)^\s*(`{3,}|~{3,}).*?^\s*\1|`[^`\n]*`', '', text))]
     # A rule, or a heading with text under it, is layout.
     questions = re.sub(r'(?m)^#{3,} [^?\n]*\n+(?=[^#\s])', '', secs.get('Open questions', ''))
     bad += [f'open question: {line.strip()[:120]}' for line in questions.splitlines()
             if '?' in line or re.search(r'[^\W_]', line) and not NO_QUESTIONS.fullmatch(line)]
 
     # Only a citation that surely means a file here can fail. Every other line number is listed as not checked, never dropped.
-    cited, unchecked, last = {}, {}, None
-    for path, hits, lines in mentions(text, tree, text, roots):
-        bare = not path
-        if path and not re.search(r'[A-Za-z_]', path.replace('T', '')) or path == 'localhost':
-            continue  # a clock time, an address
-        suffix = Path(path).suffix
-        # web:3000 is a service at least as often as the script bin/web.
-        word = not re.search(r'[/.$~]|^[A-Z]', path)
-        if bare:
-            path, hits = last or ('', [])  # a bare :123 means the last file named
-        elif hits and not (word and lines) or suffix in suffixes or suffix and '/' in path:
-            last = path, hits
-        if not lines:
+    cited, unchecked = {}, {}
+    for path, hits, lines, quoted in mentions(text, tree, text, roots):
+        if path is None:
+            unchecked[lines] = 'not path:line: write it that way if it cites code'
             continue
-        key = f'{path}:{lines}'
+        if not lines or not re.search(r'[A-Za-z_]', path.replace('T', '')) or path == 'localhost':
+            continue  # a clock time, an address
+        key, suffix = f'{path}:{lines}', Path(path).suffix
+        # web:3000 is a service at least as often as the script bin/web.
+        word = re.fullmatch(r'[a-z][\w-]*', path)
         if not hits and (real := follow(path, links, sha)) != path:
             hits = resolve(real, tree)
         if not hits:
-            top = path.removeprefix('./').split('/')[0]
-            host = '.' in top[1:] and top not in tops and ('/' in path.removeprefix('./') or top.count('.') > 1)
-            if not path:
-                unchecked[key] = 'no file is named before it'
-            elif INSTALLED.search(path):
+            top = path.split('/')[0]
+            # docs.rs:443 and ghcr.io/org/app.py:3 are hosts.
+            certain = '.' not in top[1:] or top in tops if '/' in path else quoted and path.count('.') == 1
+            if INSTALLED.search(path):
                 unchecked[key] = 'an installed package, not in git'
             elif path.startswith(OUTSIDE):
                 unchecked[key] = 'outside the repository'
@@ -341,43 +350,44 @@ def check(a):
                 unchecked[key] = 'in a submodule'
             elif path.startswith('specs/') and any(Path(r, path).is_file() for r in roots):
                 unchecked[key] = 'a local spec, not in git'
-            elif not bare and not host and (suffix in suffixes or suffix and top in tops):
+            elif certain and (suffix in suffixes or suffix and top in tops):
                 bad.append(f'{key}: no such file at {base}')
-            elif bare or not word:  # not node:22
+            elif not word:  # not node:22
                 unchecked[key] = 'not a file at the base'
             continue
         if len(hits) > 1:
             cited[key] = 'AMBIGUOUS: ' + ', '.join(sorted(hits)[:4])
             continue
         real = follow(hits[0], links, sha)
-        span = re.fullmatch(r'(\d+)(?:-(\d+))?', lines)
-        if real not in tree.get(real.rsplit('/', 1)[-1], []) or not span:
-            unchecked[key] = 'line number not understood: write path:line' if not span else 'a link to a folder or out of the repository'
+        if real not in tree.get(real.rsplit('/', 1)[-1], []):
+            unchecked[key] = 'a link to a folder or out of the repository'
             continue
         body = run('git', 'show', f'{sha}:{real}').stdout.removesuffix('\n')
         body = body.split('\n') if body else []
-        first, end = int(span[1]), int(span[2] or span[1])
+        first, end = int(lines.split('-')[0]), int(lines.split('-')[-1])
         if 0 < first <= end <= len(body):
             cited[key] = next((s for s in map(str.strip, body[first - 1:end]) if len(s) > 2), '(blank)')[:140]
-        elif bare or word:
-            unchecked[key] = f'the file has {len(body)} lines, so this is a port or another file'
+        elif word:
+            unchecked[key] = f'the file has {len(body)} lines, so this may be a port'
         else:
             bad.append(f'{key}: the file has {len(body)} lines at {base}')
 
-    named = set(re.findall(r'`([\w.@()\[\]/+$-]+/[\w.@()\[\]+$-]+\.\w+)(?::[\d:-]+)?`', text))
+    named = {p.removeprefix('./') for p in re.findall(r'`([\w.@()\[\]/+$-]+\.\w+)(?::[\d:-]+)?`', text) if '/' in p or Path(p).suffix in suffixes}
     missing = sorted(p for p in named if not resolve(follow(p, links, sha), tree) and not p.startswith((*OUTSIDE, *modules, 'specs/')))
     # What the spec will change, to compare with the open PRs: files at the base, and names of new files, folders and patterns.
     touched, loose, unclear = set(), set(), set()
-    for path, hits, _ in mentions(secs.get('Files and interfaces') or text, tree, text, roots):
+    for path, hits, *_ in mentions(secs.get('Files and interfaces') or text, tree, text, roots):
+        if not path or not re.search(r'\w', path):
+            continue  # the pattern **/ would match every file
         if len(hits) == 1:
             touched |= {hits[0], follow(hits[0], links, sha)}
         elif hits:
             unclear.add(path)
         elif ('/' in path or Path(path).suffix in suffixes) and not path.startswith(OUTSIDE) and not INSTALLED.search(path):
-            loose.add(follow(path.removeprefix('./').rstrip('/'), links, sha))
+            loose.add(follow(path.rstrip('/'), links, sha))
 
     def overlaps(f):
-        return f in touched or any(f == n or f.startswith(n + '/') or f.endswith('/' + n) or '*' in n and fnmatch.fnmatch(f, n) for n in loose)
+        return f in touched or any(f == n or f.startswith(n + '/') or f.endswith('/' + n) or '*' in n and fnmatch.fnmatch(f, n.replace('[', '[[]').replace('**/', '*')) for n in loose)
 
     print(f'{len(text)} characters, checked against {base} at {sha[:9]}')
     if bad:
