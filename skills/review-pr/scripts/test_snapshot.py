@@ -10,6 +10,14 @@ from unittest.mock import patch
 import snapshot
 from snapshot import docs, failing, last_review, parse_pr, pick_start
 
+assert 'diffHunk' in snapshot.THREADS and 'diffHunk' in snapshot.REPLIES
+# Every reply repeats the hunk of the first comment. Keep it once, on a short thread and on one that needs more pages.
+for total in (2, 3):
+    nodes = [{'fullDatabaseId': str(i), 'diffHunk': '@@ code'} for i in range(total)]
+    page = {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': [{'id': 'T1', 'comments': {'totalCount': total, 'nodes': nodes[:2]}}]}}}}}
+    with patch.object(snapshot, 'gh', side_effect=[json.dumps(page), json.dumps({'data': {'node': {'comments': {'nodes': nodes}}}})]):
+        got = snapshot.fetch_threads('o/r', 9)[1][0]['comments']['nodes']
+    assert ['diffHunk' in c for c in got] == [True] + [False] * (total - 1), got
 assert parse_pr('#42') == parse_pr('42') == parse_pr('PR #42') == (None, 42)
 assert parse_pr('https://github.com/o/r/pull/7/files') == ('o/r', 7)
 try:
@@ -256,10 +264,16 @@ with tempfile.TemporaryDirectory() as tmp:
     g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', rebased)
     pr['headRefOid'] = rebased
     # An unsent review: say so, and don't list its comments as earlier points.
-    unsent.append(review(5, 'PENDING', sha=rebased))
-    ts.append(thread('me', 5, path='draft.txt'))
+    large = 2**32 + 5
+    unsent.append({**review(5, 'PENDING', sha=rebased), 'id': large})
+    ts.append(thread('me', None, path='draft.txt'))
+    ts[-1]['comments']['nodes'][0].update(databaseId=None, fullDatabaseId=str(large + 1), pullRequestReview={'fullDatabaseId': str(large)})
+    assert all('id fullDatabaseId' in q and 'pullRequestReview{fullDatabaseId}' in q for q in (snapshot.THREADS, snapshot.REPLIES))
     text = snap()[1]
     assert 'PENDING REVIEW' in text and 'draft.txt' not in text and 'Your open threads (2)' in text, text
+    with open(os.path.join(tmp, 'out', 'pr-9.json')) as f:  # an agent reads this file
+        saved = json.load(f)
+    assert any(r['state'] == 'PENDING' for r in saved['reviews']) and not any('unsent' in r for r in saved['reviews'])
     unsent.clear()
     ts.pop()
     # Only inline comments from me so far: the whole PR, and it says why.
