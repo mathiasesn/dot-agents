@@ -267,7 +267,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {kind: {'pullRequestReview': {'id': f'R{i}'}}}}), '')
         if kind == 'submitPullRequestReview':
-            if 'still pending' in fail_on:
+            if 'pending with body' in fail_on:
+                fail_on.remove('pending with body')
+                r.update(state='PENDING', body=v['b'])
+            elif 'approved state' in fail_on:
+                fail_on.remove('approved state')
+                r.update(state='APPROVED', body=v['b'])
+            elif 'still pending' in fail_on:
                 fail_on.remove('still pending')
             else:
                 r.update(state='COMMENTED', body=v['b'])
@@ -287,9 +293,15 @@ with tempfile.TemporaryDirectory() as tmp:
             if 'omit review' in fail_on:
                 fail_on.remove('omit review')
                 fail_on.append('omit once')
+            if 'vanished review' in fail_on:
+                fail_on.remove('vanished review')
+                reviews.remove(r)
             if 'edit desc after submit' in fail_on:
                 fail_on.remove('edit desc after submit')
                 pr['body'] = 'Edited on GitHub after submit'
+            if 'forward after submit' in fail_on:
+                fail_on.remove('forward after submit')
+                pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'forward-after-submit')
             if 'lost submit' in fail_on:
                 fail_on.remove('lost submit')
                 return subprocess.CompletedProcess(cmd, 1, '', 'timeout after submit')
@@ -2544,11 +2556,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'After body' and rnd.load(state)['done']
 
-    # Unknown flags and missing token with --submit exit non-zero without writing.
+    # Unknown flags, duplicate flags and missing token with --submit exit non-zero without writing.
     writes.clear()
     assert exits(go, 'post', '--bogus', state, draft, tok)
     assert exits(go, 'post', state, draft, tok, '--bogus')
     assert exits(go, 'post', '--submit', state, draft)
+    for bad_args in (('post', '--bogus', state, draft), ('post', '--submit', state, draft, '--submit')):
+        err = exits(go, *bad_args)
+        assert 'post [--submit]' in err and 'does not exist' not in err and 'requires' not in err and 'changed since approval' not in err, (bad_args, err)
     assert not writes
 
     # Summary-only (0 inline replies) round with --submit.
@@ -2570,6 +2585,7 @@ with tempfile.TemporaryDirectory() as tmp:
         fail_on.append(change)
         code, text = submit_post()
         assert code == 1 and 'PR closed or head changed' in text, (change, text)
+        assert 'without --submit' in text and 'discard' in text and 'Review left pending: run gather again' not in text, (change, text)
         if change == 'forward push':
             assert pr['headRefOid'] != fixed and rnd.still_on_pr(rnd.load(state), fixed, pr['headRefOid'])
         assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply'], (change, writes)
@@ -2583,15 +2599,20 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('pause')
     assert approved('post', state, draft)[0] == 6 and rnd.all_staged(rnd.load(state))
     pr['state'] = 'MERGED'
+    code, check_text = go('check', state, draft)
+    assert code == 0 and '--submit' in check_text, check_text
     code, text = submit_post()
-    assert code == 1 and 'NOT READY' in text, text
+    assert code == 1 and 'NOT READY' in text and 'without --submit' in text and 'discard' in text and 'Review left pending: run gather again' not in text, text
     assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
     assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
     pr['state'] = 'OPEN'
     pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'forward-resume')
     assert rnd.still_on_pr(rnd.load(state), fixed, pr['headRefOid'])
+    code, check_text = go('check', state, draft)
+    assert code == 0 and '--submit' in check_text, check_text
     code, text = submit_post()
-    assert code == 1 and 'NOT READY' in text and reviews[-1]['state'] == 'PENDING'
+    assert code == 1 and 'NOT READY' in text and 'without --submit' in text and 'discard' in text and 'Review left pending: run gather again' not in text, text
+    assert reviews[-1]['state'] == 'PENDING'
     assert writes == ['addPullRequestReview', 'ThreadReply'] and not open(log).read() and not rnd.load(state)['done']
 
     # Pre-submit stops: pending review reply edited/missing/extra, non-empty body, or owned by another login.
@@ -2639,7 +2660,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nDesc after timeout\n=== log\n{"title": "a"}\n')
     fail_on.append('lost submit')
     err = exits(submit_post)
-    assert 'GitHub write outcome uncertain' in err and 'unconfirmed replies' not in err, err
+    assert 'GitHub write outcome uncertain' in err and 'Inspect the review in GitHub' in err and 'unconfirmed replies' not in err, err
     assert reviews[-1]['state'] == 'COMMENTED' and rnd.load(state)['pending'] == reviews[-1]['node_id'] and not rnd.load(state)['done']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'] and not open(log).read() and pr['body'] == 'Body'
     code, text = submit_post()
@@ -2663,8 +2684,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Desc lag' and rnd.load(state)['done']
         assert len(open(log).readlines()) == 1
 
-    # Review readback mismatch: wrong body, still PENDING on review_node too, or edited submitted reply.
-    for change in ('bad review body', 'still pending', 'bad submitted reply'):
+    # Review readback mismatch: wrong body, still PENDING (empty or matching body), APPROVED with matching body,
+    # edited submitted reply, or vanished review (omitted from REST list and NOT_FOUND on review_node).
+    for change in ('bad review body', 'still pending', 'pending with body', 'approved state', 'bad submitted reply'):
         open(log, 'w').close()
         world(one())
         go('gather', url, dest)
@@ -2675,6 +2697,17 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not rnd.load(state)['done'] and rnd.load(state)['pending'] == reviews[-1]['node_id']
         assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], (change, writes)
         assert not open(log).read() and pr['body'] == 'Body'
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('vanished review')
+    code, text = submit_post()
+    assert code == 1 and 'NOT READY' in text, text
+    assert not rnd.load(state)['done'] and rnd.load(state)['pending']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
+    assert not open(log).read() and pr['body'] == 'Body'
 
     # Description changed on GitHub since gather: before unstaged post --submit (0 writes), before resuming staged --submit,
     # and right after submit (review submitted & logged, updatePullRequest NOT called, live body preserved).
@@ -2719,7 +2752,7 @@ with tempfile.TemporaryDirectory() as tmp:
         err = exits(submit_post)
         assert expected_err in err, (trigger, err)
         if trigger == 'desc timeout unapplied':
-            assert 'unconfirmed replies' not in err, err
+            assert 'PR description update outcome is uncertain' in err and 'unconfirmed replies' not in err, err
         assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
         assert len(open(log).readlines()) == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
         code, text = submit_post()
@@ -2734,7 +2767,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nApplied desc\n=== log\n{"title": "a"}\n')
     fail_on.append('desc timeout applied')
     err = exits(submit_post)
-    assert 'GitHub write outcome uncertain' in err and 'unconfirmed replies' not in err, err
+    assert 'GitHub write outcome uncertain' in err and 'PR description update outcome is uncertain' in err and 'unconfirmed replies' not in err, err
     assert pr['body'] == 'Applied desc' and not rnd.load(state)['done']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     code, text = submit_post()
@@ -2765,6 +2798,73 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', state, draft, tok)
     assert code == 1 and 'description is NOT updated' in text and 'manually' in text
     assert writes == ['addPullRequestReview', 'ThreadReply'] and pr['body'] == 'Body' and not rnd.load(state)['done']
+
+    # F1: gather rotates round_id when PR description changed on GitHub (both pending and submitted rounds).
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nStale edit\n')
+    tok = token()
+    assert go('post', state, draft, tok)[0] == 6 and rnd.load(state)['pending']
+    pr['body'] = 'Intervening GitHub edit'
+    go('gather', url, dest)
+    assert 'changed since approval' in exits(go, 'post', '--submit', state, draft, tok)
+    assert pr['body'] == 'Intervening GitHub edit' and writes == ['addPullRequestReview', 'ThreadReply'] and not rnd.load(state)['done']
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nStale edit\n')
+    tok = token()
+    fail_on.append('edit desc after submit')
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'description changed on GitHub' in text and pr['body'] == 'Edited on GitHub after submit'
+    go('gather', url, dest)
+    assert 'changed since approval' in exits(go, 'post', '--submit', state, draft, tok)
+    assert pr['body'] == 'Edited on GitHub after submit' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    assert not rnd.load(state)['done']
+
+    # F3: post --submit verifies PR head matches approved_head before updatePullRequest (forward push and unpushed commit).
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('forward after submit')
+    code, text = submit_post()
+    assert code == 1 and 'description is NOT updated' in text and 'differs from the approved commit' in text, text
+    assert reviews[-1]['state'] == 'COMMENTED' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    assert len(open(log).readlines()) == 1 and pr['body'] == 'Body' and not rnd.load(state)['done']
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('desc refused')
+    assert 'GitHub rejected the write' in exits(submit_post)
+    assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
+    c3 = commit('c3.txt', 'unpushed\n')
+    code, check_text = go('check', state, draft)
+    assert code == 0, check_text
+    c3_tok = check_text.split('Approval token: ')[1].splitlines()[0]
+    assert c3_tok.startswith(c3 + ':')
+    code, text = go('post', '--submit', state, draft, c3_tok)
+    assert code == 1 and 'description is NOT updated' in text and f'{c3} is not on the PR yet: push it first' in text, text
+    assert pr['body'] == 'Body' and not rnd.load(state)['done'] and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    g('reset', '-q', '--hard', fixed)
+
+    # F4: replaying a completed round's approval token after PR description is reverted on GitHub must not overwrite it.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nFinished body\n=== log\n{"title": "a"}\n')
+    tok = token()
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 0 and rnd.load(state)['done'] and pr['body'] == 'Finished body', text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    pr['body'] = 'Body'
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'already finished' in text and pr['body'] == 'Body', text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
 
     os.chdir('/')
 

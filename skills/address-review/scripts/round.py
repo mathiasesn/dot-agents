@@ -643,10 +643,11 @@ def gather(arg, dest):
                            if tid is None) + '\n\n' + '\n'.join(thread_text(t) for t in threads)
     context = refresh_context(pr['headRefName'], pr, discussion)
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    # A fresh work list needs a fresh approval. Preserve the identity only to resume an in-flight review.
-    # A staged review has its own check. Before that, an approval lasts only while nobody else said anything new.
+    # A fresh work list needs a fresh approval. Preserve the identity only to resume an in-flight review
+    # while the PR description is unchanged. Before staging, an approval lasts only while nobody else said anything new.
+    body_unchanged = 'pr' in old and same(old['pr'].get('body')) == same(pr['body'])
     unchanged = 'threads' in old and said_by_others(old['threads'], old['reviews'], old['comments'], me).keys() == others.keys()
-    round_id = old.get('round_id') if old.get('pending') or ((old.get('creating') or old.get('submitted')) and unchanged) else None
+    round_id = old.get('round_id') if body_unchanged and (old.get('pending') or ((old.get('creating') or old.get('submitted')) and unchanged)) else None
     save(checkpoint, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(said_by_others(threads, reviews, comments, None)), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
                 'round_id': round_id or os.urandom(16).hex(),
@@ -953,10 +954,13 @@ def staged_problems(state, replies, rest, pr, now):
     elif not still_on_pr(state, text['head'], pr['headRefOid']):
         bad.append(f"{text['head'][:9]}, which the review was staged on, is no longer on the PR; {WAY_OUT}")
     elif text['head'] != pr['headRefOid']:
-        notes.append(f"the PR has newer commits than {text['head'][:9]}, which the review was staged on")
+        notes.append(f"the PR has newer commits than {text['head'][:9]}, which the review was staged on; "
+                     '--submit will refuse it (submit manually with post, or discard to start over)')
     if closed:
-        (notes if all_staged(state) else bad).append(f"the PR is {pr['state'].lower()} now: ask before going on"
-                                                     + ('' if all_staged(state) else f'. Its review was only partly staged; {WAY_OUT}'))
+        (notes if all_staged(state) else bad).append(
+            f"the PR is {pr['state'].lower()} now: ask before going on"
+            + ('; --submit will refuse it (submit manually with post, or discard to start over)'
+               if all_staged(state) else f'. Its review was only partly staged; {WAY_OUT}'))
     notes += [f"new since gather, @{who}{' in ' + tid if tid else ''}: {' '.join(said.split())[:300]}"
               for k, (_, who, said, tid) in said_by_others(threads, reviews, comments, state['me']).items()
               if k not in state['seen']]
@@ -1112,7 +1116,11 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
     latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid,state')
     if (latest['headRefOid'] != head or latest['state'] != 'OPEN') if submit else (
             not still_on_pr(state, head, latest['headRefOid']) or (latest['state'] != 'OPEN' and not complete)):
-        print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
+        if submit:
+            print('NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
+                  f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.')
+        else:
+            print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
         return None
     if not submit:
         # GitHub submits every pending comment, with no compare-and-submit condition. Without --submit, the author finishes manually.
@@ -1202,11 +1210,20 @@ def post(path, draft, approved, submit=False):
     body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
         bad = []
-        if pr['state'] != 'OPEN':
+        if submit and state.get('done'):
+            bad.append('this round is already finished: run gather and check again before updating the PR description')
+        elif pr['state'] != 'OPEN':
             bad.append(f"the PR is {pr['state'].lower()} now: ask the author whether they still want this edit. They apply it on GitHub, or take \"=== description\" out; then run check and post again")
         elif out('branch', '--show-current') != state['pr']['headRefName']:
             bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
         else:
+            if submit:
+                approved_head = approved.partition(':')[0]
+                if head != approved_head:
+                    if snapshot.is_ancestor(head, approved_head) and snapshot.is_ancestor(approved_head, 'HEAD'):
+                        bad.append(f'the approved commit {approved_head} is not on the PR yet: push it first')
+                    else:
+                        bad.append('PR head differs from the approved commit: run gather, re-check the description against the new head, and get fresh approval')
             bad += description_problems(state, rest, body)
             remote = remote_for(state['repo'])
             have_head = snapshot.have(head, remote)
