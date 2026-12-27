@@ -41,16 +41,23 @@ CWD = re.compile(rb'"cwd":\s*("(?:[^"\\\n]|\\.)*")')
 SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
 # Commands that only steer the tool, and this skill: they ask for nothing and answer nothing.
 HOUSEKEEPING = re.compile(
-    r"/(?:add-dir|clear|compact|config|context|copy|cost|doctor|effort|exit|export|fast|help|hooks|ide|keybindings|login|logout|mcp|memory"
-    r"|model|output-style|permissions|plugin|quit|recall|release-notes|rename|resume|rewind|status|statusline|tasks|terminal-setup|theme|usage|vim)(?:\s.*)?",
+    r"/(?:add-dir|advisor|agents|bashes|bug|clear|compact|config|context|copy|cost|doctor|effort|exit|export|fast|feedback|help|hooks|ide|keybindings"
+    r"|login|logout|mcp|memory|model|output-style|permissions|plugin|privacy-settings|quit|recall|release-notes|reload-plugins|reload-skills|rename"
+    r"|resume|rewind|status|statusline|tasks|terminal-setup|theme|upgrade|usage|vim)(?:\s.*)?"
+    # With words after it, /fork can be a request.
+    r"|/fork",
     re.DOTALL,
 )
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
 NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
-# Rows logged as the user's that the app wrote: <bash-stdout>, <local-command-stdout> and the like.
-APP_TEXT = re.compile(r"<[a-z]+(?:-[a-z]+)+\b|\[Request interrupted")
+# What the app writes in the user's rows: <bash-stdout>, <preview-annotation-context> and the like. The user's own words can follow.
+APP_BLOCKS = re.compile(r"\A(?:\s*<([a-z]+(?:-[a-z]+)+)\b[^>]*>.*?</\1\b[^>]*>)+\s*", re.DOTALL)
+# Its rows without a closing tag, and its notice.
+APP_TEXT = re.compile(r"<(?:artifact-content|bash|local-command)-|\[Request interrupted")
+# A sentence that ends in a question mark, which a URL's does not.
+QUESTION = re.compile(r"(?:[^.!?]|[.!?](?=\S))*\?(?![\w=&/])")
 # Events that only help to decide which questions are open. They are never shown.
 HIDDEN = ("copied", "elsewhere", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
@@ -80,6 +87,7 @@ class Session:
     files: Counter = field(default_factory=Counter)
     prs: dict = field(default_factory=dict)  # (repo, number) -> None, in order
     open: list = field(default_factory=list)  # question events nothing came after, however old
+    last: tuple | None = None  # the agent's last message, when nothing came after
     old: bool = False  # nothing in the window: only here for its open questions
 
     def hits(self, topic) -> tuple[int, int]:
@@ -199,9 +207,11 @@ def human_events(row: dict, text: str):
     """Yield (kind, text) for what the user said in a row: dialog answers and a message."""
     for question, label in dialog_answers(row):
         yield "answer", f"{question} → {label}"
-    if names := COMMAND.findall(text):
+    if command := COMMAND.match(text):
         args = ARGS.search(text)
-        text = f"/{names[0]} {args[1] if args else ''}".strip()
+        text = f"/{command[1]} {args[1] if args else ''}".strip()
+    else:
+        text = APP_BLOCKS.sub("", text)
     if text and not APP_TEXT.match(text):
         yield "user", text
 
@@ -270,6 +280,11 @@ def last_reply(events) -> int:
     return max((i for i, e in enumerate(events) if e[1] in ("user", "answer", "elsewhere") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
 
 
+def last_words(events):
+    """The agent's last event, when the user said nothing after it. None otherwise."""
+    return next((e for e in reversed(events[last_reply(events) + 1 :]) if e[1] == "agent"), None)
+
+
 def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: dict, asked: str = "", old: bool = False):
     """Return (session or None, its gone folders that may be ours, its gone folders with no link to us).
 
@@ -326,6 +341,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if (uid := row.get("uuid")) in seen:
             if stamp >= since:
                 shared[seen[uid]] += 1
+            if kind == "assistant" and text:
+                events.append((stamp, "copied", "", uid))
             for block in content if kind == "assistant" and isinstance(content, list) else []:
                 if block.get("name") == "AskUserQuestion":
                     events.append((stamp, "copied", "", uid))
@@ -371,8 +388,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     events.sort(key=lambda e: e[0])
     replied = last_reply(events)
     session.open = [e for e in events[replied + 1 :] if e[1] == "question"]
+    session.last = last_words(events)
     for _, kind, _, uid in events[: max(replied, 0)]:
-        if uid and kind in ("question", "copied"):
+        if uid and kind in ("question", "copied", "agent"):
             settled.setdefault(uid, session.id)
     if old:
         waiting = {e[2] for e in events[replied + 1 :] if e[1] == "unsure"}
@@ -424,6 +442,8 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         elif payload.get("type") == "patch_apply_end" and payload.get("success"):
             names = (repo_path(os.path.join(cwd, target), roots, [cwd]) for target in payload.get("changes") or {})
             session.files.update(filter(None, names))
+    if last := last_words(session.events):
+        session.last = (*last, None)
     return (session if session.events else None), unrelated
 
 
@@ -468,6 +488,8 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         if elsewhere:
             session.note = "; ".join(filter(None, [session.note, f"a question left open here was answered in {', '.join(elsewhere)}"]))
         session.open = [e[:3] for e in session.open if e[3] not in settled]
+        if session.last and session.last[3] in settled:
+            session.last = None
         # One line each, so a topic of several words also matches across line breaks.
         session.title = " ".join(session.title.split())
         session.events, session.open = ([(at, kind, " ".join(text.split())) for at, kind, text in part] for part in (session.events, session.open))
@@ -485,9 +507,16 @@ def open_questions(session: Session) -> list[str]:
     return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.open]
 
 
+def last_question(session: Session) -> list[str]:
+    """What the agent asked in plain text at the end of its last message, the options after it included."""
+    text = clean(session.last[2], sys.maxsize)[-700:] if session.last else ""
+    asked = list(QUESTION.finditer(text))
+    return [f"- {session.last[0][5:16]} agent's last question: {clean(text[asked[-1].start() :], 240)}"] if asked else []
+
+
 def title_line(session: Session, slug: str) -> str:
     head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title, 100)} {pr_names(session, slug)}".rstrip()
-    return "\n".join([head, *(f"  {line}" for line in open_questions(session))])
+    return "\n".join([head, *(f"  {line}" for line in open_questions(session) or last_question(session))])
 
 
 def digest(session: Session, topic, slug: str) -> str:
@@ -540,7 +569,7 @@ def timeline(session: Session, topic) -> str:
     for line in reversed(lines):
         size += len(line)
         if size > TIMELINE_CHARS:
-            kept.append(f"({len(lines) - len(kept)} earlier entries left out; narrow with --topic or --since)")
+            kept.append(f"({len(lines) - len(kept)} earlier entries left out; narrow with --topic)")
             break
         kept.append(line)
     head = [f"### {session.id} ({session.agent})  {clean(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
@@ -598,6 +627,10 @@ def rebasing(tree: str) -> str:
     return ""
 
 
+def pr_state(pr: dict) -> str:
+    return "draft" if pr["isDraft"] and pr["state"] == "OPEN" else pr["state"].lower()
+
+
 def live_worktrees(trees, prs) -> list[str]:
     # Only the user's own PRs: anyone's fork can have a branch with the same name.
     by_branch = {pr["headRefName"]: pr for pr in reversed(prs or []) if "author" not in pr}
@@ -609,7 +642,7 @@ def live_worktrees(trees, prs) -> list[str]:
         pr = by_branch.get(branch)
         count = "unpushed commits NOT checked" if ahead is None else f"{ahead} commits on no remote"
         count += "" if looked else " (they may be in a PR: NOT checked on GitHub)"
-        return count, f"; PR #{pr['number']} {pr['state'].lower()}" if pr else ""
+        return count, f"; PR #{pr['number']} {pr_state(pr)}" if pr else ""
 
     out, checked, loose = [], set(), 0
     for tree in trees:
@@ -620,7 +653,9 @@ def live_worktrees(trees, prs) -> list[str]:
         branch = branch or moving
         checked.add(branch)
         # Without its optional lock, git status never gets in the way of an agent committing there.
-        status = run("git", "--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal", cwd=tree)
+        # A worktree inside this one is not its work, though git lists it as untracked.
+        nested = [f":(top,exclude,literal){os.path.relpath(other, tree)}" for other in trees if other != tree and inside(other, [tree])]
+        status = run("git", "--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal", "--", ":/", *nested, cwd=tree)
         if status is None:
             out.append(f"- {redact(tree)}: git status failed, uncommitted and unpushed work NOT checked")
             continue
@@ -658,14 +693,13 @@ def live_worktrees(trees, prs) -> list[str]:
 
 def pr_line(pr: dict) -> str:
     checks = Counter((c.get("conclusion") or c.get("state") or c.get("status") or "?").lower() for c in pr.get("statusCheckRollup") or [])
-    state = "draft" if pr["isDraft"] and pr["state"] == "OPEN" else pr["state"].lower()
     facts = [f"updated {pr['updatedAt'][:10]}"]
     if author := (pr.get("author") or {}).get("login"):
         facts.insert(0, f"by {author}")
     if pr["state"] == "OPEN" and "mergeable" in pr:
         facts += [pr["mergeable"].lower(), (pr["reviewDecision"] or "no review decision").lower().replace("_", " ")]
         facts += [f"checks: {', '.join(f'{n} {k}' for k, n in checks.items()) or 'none'}"]
-    return f"- #{pr['number']} {state} [{redact(pr['headRefName'])}] {clean(pr['title'], 100)} ({'; '.join(facts)})"
+    return f"- #{pr['number']} {pr_state(pr)} [{redact(pr['headRefName'])}] {clean(pr['title'], 100)} ({'; '.join(facts)})"
 
 
 def fetch_prs(numbers=frozenset()) -> list | None:

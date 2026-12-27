@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,6 +65,13 @@ class MineSessionsTests(unittest.TestCase):
             with self.subTest(extra):
                 _, out, _ = self.run_main({"a": [row("1", "hello", **extra)]})
                 self.assertIn("1 messages in 1 sessions", out)
+
+    def test_messages_typed_in_vs_code(self):
+        code = {"promptSource": "sdk", "entrypoint": "claude-vscode"}
+        file = "<ide_opened_file>The user opened a.py</ide_opened_file>"
+        _, out, _ = self.run_main({"a": [row("1", f"{file}\nrename it", **code), row("2", "task done", origin={"kind": "peer"}, **code)], "b": [row("3", "rename it")]})
+        self.assertIn("2 messages in 2 sessions", out)
+        self.assertIn("2    2 sessions  rename it", out)
 
     def test_counts_dialog_answers(self):
         def dialog(uuid, answers):
@@ -126,9 +134,25 @@ class MineSessionsTests(unittest.TestCase):
         ]})
         self.assertRegex(out, r"1  /retro  \(e\.g\. a\)")
         self.assertIn("0 messages", out)
+        # A message that quotes a command is a message.
+        _, out, _ = self.run_main({"a": [
+            row("1", "<command-message>retro</command-message>\n<command-name>/retro</command-name>"),
+            row("2", "why did <command-name>/clear</command-name> run?"),
+        ]})
+        self.assertIn("1 messages", out)
+        self.assertIn("/retro", out)
+        self.assertNotIn("/clear", out)
 
     def test_keeps_prose_about_secrets(self):
-        for text in ("`GH_TOKEN` is unset in CI", "the **secret** is in the vault"):
+        for text in (
+            "`GH_TOKEN` is unset in CI",
+            "the **secret** is in the vault",
+            "**API keys:** rotate them",
+            "**Token:** if it expires, log in again",
+            "**Password:** never, ever reuse one",
+            "deploy to ASIA_PACIFIC_SOUTHEAST_1",
+            "the secret-key rotation",
+        ):
             with self.subTest(text):
                 self.assertEqual(m.redact(text), text)
 
@@ -154,6 +178,22 @@ class MineSessionsTests(unittest.TestCase):
             ("use " + "whsec_" + "a" * 32, "a" * 32),
             ("use " + "ASIA" + "Q7" * 8, "Q7" * 8),
             ("post to https://hooks.slack.com/services/" + "T00/B00/fakevalue1", "fakevalue1"),
+            ("post to https://hooks.slack.com/workflows/" + "T00/fakevalue1", "fakevalue1"),
+            ("post to https://hooks.slack.com/triggers/" + "T00/fakevalue1", "fakevalue1"),
+            ("the key " + "rk_" + "live_" + "a" * 24, "a" * 24),
+            ("use " + "AKIA" + "Q7" * 8, "Q7" * 8),
+            ("**Password:** hunter2", "hunter2"),
+            ('password := "fakevalue1"', "fakevalue1"),
+            ('if password == "fakevalue1"', "fakevalue1"),
+            ("'password' => 'fakevalue1'", "fakevalue1"),
+            ('password: str = "fakevalue1"', "fakevalue1"),
+            ('password: str | None = "fakevalue1"', "fakevalue1"),
+            ("login --password = fakevalue1", "fakevalue1"),
+            ("login --password=fakevalue1", "fakevalue1"),
+            ("secret-key: fakevalue1", "fakevalue1"),
+            ("client-secret-key=fakevalue1", "fakevalue1"),
+            ("tool --secret-key fakevalue1", "fakevalue1"),
+            ("aws --secret-access-key fakevalue1", "fakevalue1"),
             ("log in with ghp_" + "a" * 24, "a" * 24),
             ("clone https://me:s3cret@host/x", "s3cret"),
             ("redis://:s3cret@host", "s3cret"),
@@ -176,6 +216,11 @@ class MineSessionsTests(unittest.TestCase):
                 _, out, _ = self.run_main({"a": [row("1", text)], "b": [row("2", text)]})
                 self.assertIn("[masked]", out)
                 self.assertNotIn(secret, out)
+
+    def test_a_long_separator_line_is_masked_fast(self):
+        start = time.perf_counter()
+        m.redact("-" * 20_000)
+        self.assertLess(time.perf_counter() - start, 2)
 
     def test_empty_period_and_missing_root(self):
         self.assertEqual(self.run_main({"a": []})[0], 1)

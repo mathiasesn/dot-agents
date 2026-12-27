@@ -20,24 +20,28 @@ from pathlib import Path
 # Runs of claude -p and of the Agent SDK.
 HEADLESS = {"sdk-cli", "sdk-py", "sdk-ts"}
 HUMAN_SOURCES = {"typed", "queued", "suggestion_accepted"}
-BLOCKS = re.compile(r"<(system-reminder|pasted_content)\b.*?</\1\b[^>]*>", re.DOTALL)
-COMMAND = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
+BLOCKS = re.compile(r"<(system-reminder|pasted_content|ide_opened_file|ide_selection)\b.*?</\1\b[^>]*>", re.DOTALL)
+# Only at the start, where the app writes it: a message can also quote one.
+COMMAND = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-name>/?([^<\s]+)</command-name>", re.DOTALL)
+# A short plain word after "**Token:**" is prose. A scheme is not: the secret comes after it.
+PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
 YES = re.compile(r"^(y|yes|ok|okay|go|go ahead|continue|do it|sure|post|push|commit|open|clean up)\b", re.IGNORECASE)
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|whsec_|AKIA|ASIA|AIza)[A-Za-z0-9_-]{10,}"
+    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|whsec_|AIza)[A-Za-z0-9_-]{10,}"
+    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\bnpm_[A-Za-z0-9]{36}"
     r"|\bhooks\.slack\.com/(?:services|workflows|triggers)/\S+"
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
-    # A label (DB_PASSWORD=, "token": , **Password:**, the secret is) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
-    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]*(?:\\?[\"'*`]*\s*[:=][*`]*|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
-    r"|--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)\s)\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?:\"[^\"]*\"|'[^']*'|\S+)"
+    # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
+    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]*(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*[\w.\[\]]+(?:\s*\|\s*[\w.\[\]]+)*\s+=(?!=)|[:=](?:`*(?![*`])|[*`]+(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
@@ -80,9 +84,10 @@ def is_human(row: dict) -> bool:
     if source == "sdk" and row.get("entrypoint") == "claude-desktop":
         # The desktop app logs typed messages like this.
         return isinstance(origin, dict) and origin.get("kind") == "human"
-    if source is not None:
+    # The VS Code extension logs typed messages as "sdk" too, without an origin.
+    if source is not None and not (source == "sdk" and row.get("entrypoint") == "claude-vscode"):
         return source in HUMAN_SOURCES
-    # Older rows have no promptSource. Keep them unless they name another origin.
+    # Older rows have no promptSource. Keep them, and those of VS Code, unless they name another origin.
     return not isinstance(origin, dict) or origin.get("kind") == "human"
 
 
@@ -129,11 +134,10 @@ def collect(root: Path, since: datetime, project: str):
                 if uid:
                     seen.add(uid)
                 answers += ((path.stem, q, label) for q, label in dialog_answers(row))
-                text = text_of((row.get("message") or {}).get("content"))
-                if names := COMMAND.findall(text):
-                    commands += ((path.stem, name) for name in names)
+                text = BLOCKS.sub("", text_of((row.get("message") or {}).get("content"))).strip()
+                if command := COMMAND.match(text):
+                    commands.append((path.stem, command[1]))
                     continue
-                text = BLOCKS.sub("", text).strip()
                 if text and not text.startswith(("<", "[Request interrupted")):
                     messages.append((path.stem, text))
     return messages, answers, commands, bad

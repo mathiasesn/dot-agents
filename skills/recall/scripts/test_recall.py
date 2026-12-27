@@ -238,7 +238,7 @@ class RecallTests(unittest.TestCase):
     def test_timeline_topic_and_size_cap(self):
         self.log("abc", *(self.row(f"message {i} {'x' * 400}") for i in range(60)), self.row(f"{'y ' * 500}the cache is broken"))
         _, out = self.recall("--session", "abc")
-        self.assertIn("earlier entries left out", out)
+        self.assertIn("earlier entries left out; narrow with --topic)", out)
         self.assertLess(len(out), r.TIMELINE_CHARS + 1000)
         for args in (("--topic", "cache", "--session", "abc"), ("--topic", "cache")):
             with self.subTest(args):
@@ -332,7 +332,7 @@ class RecallTests(unittest.TestCase):
                     else:
                         self.assertNotIn("Drop the old table?", block)
         # What the user sent next settles it for the digest, unless it only steers the tool.
-        for text, settled in [("leave the table alone", True), ("/ship-spec drop it", True), ("/effort high", False), ("/clear", False)]:
+        for text, settled in [("leave the table alone", True), ("/ship-spec drop it", True), ("/fork drop it", True), ("/effort high", False), ("/clear", False), ("/agents", False), ("/reload-plugins", False), ("/fork", False)]:
             with self.subTest(text):
                 self.dialog("open", self.row(text))
                 block = self.recall()[1].split("### open ")[1].split("###")[0]
@@ -349,6 +349,12 @@ class RecallTests(unittest.TestCase):
             ("image", self.row("", message={"content": [image]}), "USER: [attachment]"),
             ("queued image", self.row("", kind="attachment", attachment=note), "USER: [attachment]"),
             ("arrow", self.row("<- that one"), "USER: <- that one"),
+            ("element", self.row("<my-button> does not render"), "USER: <my-button> does not render"),
+            ("preview", self.row("<preview-annotation-context>noise</preview-annotation-context>\nyes, drop it"), "USER: yes, drop it"),
+            ("editor", self.row("<ide_selection>noise</ide_selection>\nkeep it", entrypoint="claude-vscode", promptSource="sdk"), "USER: keep it"),
+            ("quoted command", self.row("no, <command-name>/clear</command-name> ran"), "USER: no, <command-name>/clear</command-name> ran"),
+            ("shell", self.row("<bash-input>noise</bash-input>\n<bash-stdout>noise</bash-stdout><bash-stderr></bash-stderr>"), None),
+            ("artifact", self.row("<artifact-content-authored-by-others>noise"), None),
             ("reminder", self.row("<system-reminder>noise</system-reminder>"), None),
             ("shell output", self.row("<bash-stdout>noise</bash-stdout>"), None),
             ("interrupted", self.row("[Request interrupted by user]"), None),
@@ -403,6 +409,44 @@ class RecallTests(unittest.TestCase):
         self.log("newer", self.row("fix the docs", timestamp="2026-06-03T10:00:00.000Z"))
         rest = self.recall("--limit", "1")[1].split("open questions only")[1]
         self.assertIn("- asking 2026-06-02\n  - 06-02T10:00 ASKED, NOT ANSWERED: Drop the old table?\n", rest)
+
+    def test_plain_questions_of_sessions_shown_by_title_only(self):
+        options = "1. Drop it. 2. Keep it behind a flag, " + "for now " * 40
+        ask = self.row(f"Looked at a.py. Which one, a.py or b.py? {options}", kind="assistant")
+        line = "agent's last question: Which one, a.py or b.py? 1. Drop it."
+        copy = {"timestamp": "2026-06-02T12:00:00.000Z"}
+        for name, rows, fork, shown in [
+            ("open", [ask], [], True),
+            ("steering", [ask, self.row("/exit")], [], True),
+            ("answered", [ask, self.row("2")], [], False),
+            ("elsewhere", [ask, self.row("2", cwd=self.other)], [], False),
+            ("no question", [self.row("Done, see https://x.y/?a=1", kind="assistant")], [], False),
+            ("answered in a fork", [ask], [ask, self.row("2", **copy)], False),
+            ("open in a fork", [ask], [ask, self.row("/exit", **copy)], True),
+        ]:
+            with self.subTest(name):
+                self.log("asking", self.row("migrate it"), *rows)
+                self.age("asking", 1_800_000_000)
+                self.log("fork", *fork)
+                self.age("fork", 1_800_000_001)
+                out = self.recall("--limit", "0")[1]
+                self.assertEqual(line in out, shown)
+                self.assertEqual("last question" in out, shown)
+                self.log("fork")
+                # This session can be the fork. It is not shown, but its reply counts.
+                self.log("current", *fork)
+                self.assertEqual(line in self.recall("--limit", "0")[1], shown)
+                self.log("current")
+        self.log("asking", self.row("migrate it"), self.row("", kind="assistant", message={"content": [{"type": "text", "text": "Which one?"}, ASK]}))
+        out = self.recall("--limit", "0")[1]
+        self.assertIn(OPEN, out)
+        self.assertNotIn("last question", out)
+        self.log("asking")
+        self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), self.event("agent_message", message="Drop it?"))
+        self.assertIn("agent's last question: Drop it?", self.recall("--limit", "0")[1])
+        said = [self.event("agent_message", message="Drop it?"), self.event("user_message", message="leave it")]
+        self.codex("cdx", self.repo, *said)
+        self.assertNotIn("last question", self.recall("--limit", "0")[1])
 
     def age(self, name, stamp=1_700_000_000):
         os.utime(self.tmp / f"claude/projects/p/{name}.jsonl", (stamp, stamp))
@@ -587,6 +631,10 @@ class RecallTests(unittest.TestCase):
         out = r.live_prs(r.fetch_prs(), set(), None, "2026-06-01")
         self.assertIn("- #1 open", out[0])
         self.assertIn("only your 100 newest PRs", out[-1])
+        with mock.patch.object(r, "PR_LIMIT", 2):
+            mine = [{k: v for k, v in self.pr(n).items() if k != "author"} for n in (1, 2)]
+            self.assertIn("only your 2 newest PRs", r.live_prs(mine, set(), None, "2026-06-01")[-1])
+            self.assertEqual(r.live_prs([mine[0], self.pr(3)], set(), None, "2026-06-01"), ["- none"])
 
     def test_live_state_names_unsaved_work_and_a_merged_pr(self):
         (self.repo / "blåbær.txt").write_text("x")
@@ -594,6 +642,8 @@ class RecallTests(unittest.TestCase):
         del prs[0]["author"]
         line = f"- {self.repo} [main]: 1 uncommitted (blåbær.txt), 0 commits on no remote"
         self.assertEqual(r.live_worktrees([str(self.repo)], prs), [f"{line}; PR #7 merged"])
+        prs[0].update(state="OPEN", isDraft=True)
+        self.assertEqual(r.live_worktrees([str(self.repo)], prs), [f"{line}; PR #7 draft"])
         # Someone else's PR from a branch with the same name.
         self.assertEqual(r.live_worktrees([str(self.repo)], [self.pr(7, branch="main")]), [line])
 
@@ -711,6 +761,15 @@ class RecallTests(unittest.TestCase):
         self.git("config", "status.showUntrackedFiles", "no")
         (self.repo / "new.txt").write_text("x")
         self.assertIn("1 uncommitted (new.txt)", r.live_worktrees([str(self.repo)], [])[0])
+
+    def test_a_worktree_inside_the_checkout_is_not_its_work(self):
+        self.commit("init")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("worktree", "add", "-q", "--detach", "wt/side")
+        trees = [str(self.repo), str(self.repo / "wt/side")]
+        self.assertEqual(r.live_worktrees(trees, []), ["- every worktree and branch is clean and pushed"])
+        (self.repo / "wt/note.txt").write_text("x")
+        self.assertIn("[main]: 1 uncommitted (wt/)", r.live_worktrees(trees, [])[0])
 
     def test_a_failed_git_check_is_never_clean(self):
         self.commit("init")
