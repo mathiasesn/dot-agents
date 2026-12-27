@@ -45,8 +45,8 @@ issues that the PR or issue text links (`gh issue view <n> --json title,body,com
 epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
 Pass `--base <branch>` when the work starts somewhere else (a stacked PR, a hotfix on a deploy
-branch). When the checkout is behind the base, read code at the base, by the SHA that `gather`
-prints: `git grep <pattern> <sha>`, `git show <sha>:<path>`. `origin/main` in the checkout can be older.
+branch). When `gather` says the checkout does not have the same files as the base, read code at the base, by the SHA
+it prints: `git grep <pattern> <sha>`, `git show <sha>:<path>`. `origin/main` in the checkout can be older.
 
 ### 2. Explore until each claim has a citation
 
@@ -83,7 +83,7 @@ Then apply every row that matches the change:
 | touches a metered feature | which requests are charged, and what happens on retry, failure and cache miss |
 | touches UI | what shows while loading, on 4xx/5xx, at the rate limit, and on empty or null data |
 | removes or renames a term | every hit of `rg -i` on the term itself, in UI, emails and prompts too, as changed or kept |
-| relies on an external API | what one real read-only request for a known hit and one for a known miss returned (ask first if paid or mutating); tests use trimmed, redacted copies of those responses, never hand-written ones |
+| relies on an external API | what one real read-only request for a known hit and one for a known miss returned (ask first if paid or mutating); tests use trimmed, redacted copies of those responses (no PII, tokens, signed URLs or auth headers), never hand-written ones |
 | rests on a cost estimate (download, query, build) | the measured value, not a guess |
 | touches a service that shares a queue, DB or bucket | what happens while old and new run side by side, and which other deployments read any default it changes |
 | needs something new on a live service (secret, label, DNS) | that prerequisite in the release steps, not only in one-time setup |
@@ -103,7 +103,7 @@ at hand-over. Never commit the spec.
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
   reads no other form.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
-  folder as `folder/`: the check compares those with the files of the open PRs.
+  folder as `folder/`: the check compares those with the files of the open PRs. It can't compare a pattern (`*.py`).
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -148,8 +148,8 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
 - under `NOT CHECKED`, rewrite what cites a file here in the form of step 3, and open the other citations yourself;
 - open the PRs under `PARTLY READ`;
-- confirm that each existing function, command and flag the spec names is real, with one `git grep` at the base;
-- correct names listed as not at the base, unless the change creates them;
+- confirm that each existing file, function, command and flag the spec names is real, with one `git grep` at the base;
+- under `NOT COMPARED`, name the files or the folder instead of the pattern;
 - put open PRs that really overlap in `## Rollout`, with the merge order. `THIS BRANCH'S` PR overlaps too, unless the
   task continues it.
 
@@ -161,7 +161,7 @@ acceptance criteria and defaults taken. End with:
 ```text
 Reply with changes. To approve, implement, review and draft the PR, start fresh and run:
 /clear
-/ship-spec <absolute spec path>
+/ship-spec <absolute spec path>, based on <the base branch>
 ```
 
 The `/clear` matters: shipping takes hundreds of turns, and each would re-read this whole interview, which
@@ -194,8 +194,8 @@ Anything the user raises becomes a new open question: return to step 4.
 | Symptom | Fix |
 | --- | --- |
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
-| `origin can't be read` | Ask the user to fix the access. If they want to go on without it, run it again with `--base origin/main`, and say at hand-over that the base can be old |
-| `NO SPECS FOLDER` | Fix the reason shown, or use the fallback folder in step 3 |
+| `origin can't be read` | Ask the user to fix the access. If they want to go on without it, ask which branch, run it again with `--base <SHA>` from `git rev-parse origin/<branch>`, and say at hand-over that the base can be old |
+| `NO SPECS FOLDER` | Fix the reason shown, or ask the user for a folder outside the repo |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
 | `python3` is older than 3.11 | Use a newer one by name (`python3.12 -I ...`), or ask the user to install it. Never `uv run` it |
@@ -210,6 +210,7 @@ Required: Problem / Why, Goals, Non-goals, Acceptance criteria, Open questions.
 
 ## Problem / Why
 What problem this solves and why it matters now. URLs of the ticket, issues and PRs.
+The base branch and SHA that `gather` printed.
 
 ## Goals
 Concrete outcomes this task must achieve.
@@ -231,7 +232,7 @@ What each value the change touches means downstream, exact user-facing wording, 
 Paths, functions, endpoints and tables the change touches.
 
 ## Rollout
-Base branch. Prerequisites, and how the code refuses to run without them. Open PRs on the same files, and
+Prerequisites, and how the code refuses to run without them. Open PRs on the same files, and
 the merge order. Ordered run steps, and which services must deploy together. What a revert leaves behind.
 For bulk or one-off scripts: the expected number of records and the dry-run command that must reproduce it.
 
@@ -253,7 +254,7 @@ Decisions taken without asking, each with its reason. For each rejected alternat
 whether a small change would remove it.
 
 ## Open questions
-- [ ] Each unresolved item. Must be empty before hand-over.
+- [ ] Each unresolved item. Before hand-over: only the word `none`, notes go under Defaults.
 
 ## Risks
 Known unknowns, things likely to go wrong, fallbacks.

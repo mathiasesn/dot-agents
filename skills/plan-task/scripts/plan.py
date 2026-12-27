@@ -12,21 +12,16 @@ check exits 1 when something must be fixed before hand-over.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 REQUIRED = ('Problem / Why', 'Goals', 'Non-goals', 'Acceptance criteria', 'Open questions')
 JIRA = re.compile(r'\b[A-Z][A-Z0-9]+-\d+\b')
 # The only form of a citation: `path:line` or `path:start-end`, in backticks, with the full path from the root of the repository.
 CITATION = re.compile(r'`([^`\s:]+):(\d+)(?:[-–](\d+))?`')
-# "none", alone or with a note made only of words that say it is settled. A list of words of doubt is never complete.
-NO_QUESTIONS = re.compile(
-    r'[\W_]*(none( left| remaining)?|no (open |unresolved )?questions( left| remaining)?)[*_`]*\s*'
-    r'([^\w\s][\W_]*((all|everything|spec|scope|is|are|settled|resolved|answered|decided|complete|ready|for sign-off|during|planning|see|the|and|in'
-    r'|above|below|section|decisions|recorded|defaults|proposed|approach|acceptance|criteria|constraints|non-goals|rollout|risks)(?![^\W_])[\W_]*)*)?',
-    re.IGNORECASE)
 THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){
 reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine
 comments(first:100){totalCount nodes{author{login} body}}}}}}}"""
@@ -73,13 +68,13 @@ def commit(ref):
 
 def pick_base(name):
     """(name, SHA) of the base. Asks origin and changes no refs here: those can be old, and in a mirror clone they are the local branches."""
+    if name and re.fullmatch('[0-9a-f]{7,64}', name) and commit(name):
+        return name, commit(name)
     heads, default = {}, None
     if git('config', 'remote.origin.url'):
         r = run('git', 'ls-remote', '--symref', 'origin', 'HEAD', 'refs/heads/*')
-        if r.returncode and not name:
-            sys.exit(f"origin can't be read: {r.stderr.strip()[:300]}\nTo start from what is here, name it: --base origin/main")
         if r.returncode:
-            not_read(r)
+            sys.exit(f"origin can't be read: {r.stderr.strip()[:300]}\nTo start from a commit that is here: --base <its SHA>")
         heads = {m[2]: m[1] for m in re.finditer(r'(?m)^(\w+)\trefs/heads/(.+)$', r.stdout)}
         default = re.search(r'(?m)^ref: refs/heads/(.+)\tHEAD$', r.stdout)
     wanted = [name.removeprefix('origin/')] if name else ['development', default[1] if default else '', 'main', 'master']
@@ -110,23 +105,29 @@ def main_checkout():
 
 def specs_dir(root):
     """The folder for specs, ignored by git. A specs/ that is there and not ignored has files of the project or the user: it stays as it is."""
-    def ignored(folder):  # git says 1 for no, and fails in a bare repository, where nothing needs ignoring
-        inside = folder if folder.is_dir() else folder.parent  # it can be a submodule
-        return run('git', '-C', str(inside), 'check-ignore', '-q', str(folder / 'x.md')).returncode != 1
+    def ignored(folder):
+        # Never run git inside specs/: a repository can commit files there that git takes for a repository, with commands in its config.
+        r = run('git', '-C', str(root), 'check-ignore', '-q', str(folder / 'x.md'))
+        if r.returncode > 1:
+            raise OSError(r.stderr.strip())  # a submodule, or a link to a folder outside the repository
+        return r.returncode == 0
 
     root = root.resolve()
     specs = (root / 'specs').resolve()
+    if git('-C', str(root), 'rev-parse', '--is-inside-work-tree') != 'true':  # a bare repository: nothing in it needs ignoring
+        specs.mkdir(exist_ok=True)
+        return specs
     if specs.exists() and not ignored(specs):
         specs = (specs / 'plan-task').resolve()
-    if not specs.is_relative_to(root):
-        raise OSError(f'{specs} is outside the repository, remove the link to it')
+    if ignored(specs):
+        specs.mkdir(parents=True, exist_ok=True)
+        return specs
     specs.mkdir(parents=True, exist_ok=True)
-    if not ignored(specs):
-        try:
-            with open(specs / '.gitignore', 'x') as f:  # x: never write to a file, or through a link, that is there
-                f.write('*\n')
-        except FileExistsError:
-            print(f'NOT IGNORED BY GIT: add a line with * to {specs}/.gitignore')
+    try:
+        with open(specs / '.gitignore', 'x') as f:  # x: never write to a file, or through a link, that is there
+            f.write('*\n')
+    except FileExistsError:
+        print(f'NOT IGNORED BY GIT: add a line with * to {specs}/.gitignore')
     return specs
 
 
@@ -142,7 +143,8 @@ def describe(ref):
     base = 'number,title,url,state,body,comments'
     pr = None
     if not m or m[4] == 'pull':
-        r = run('gh', 'pr', 'view', number, *where, '--json', base + ',reviews,baseRefName,headRefName,files,changedFiles')
+        r = run('gh', 'pr', 'view', number, *where, '--json', base
+                + ',reviews,baseRefName,headRefName,files,changedFiles,isDraft,labels,reviewDecision,statusCheckRollup')
         if r.returncode == 0:
             pr = json.loads(r.stdout)
         elif m or 'Could not resolve to a PullRequest' not in r.stderr:
@@ -157,6 +159,10 @@ def describe(ref):
         count = d.get('changedFiles') or len(d['files'])
         parts.append(f"{d['headRefName']} -> {d['baseRefName']}, {count} files: "
                      + ', '.join(f['path'] for f in d['files'][:30]) + (', ...' if count > 30 else ''))
+        checks = [f"{c.get('name') or c.get('context')} {c.get('conclusion') or c.get('state') or 'PENDING'}" for c in d.get('statusCheckRollup') or []]
+        parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
+                                'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none'),
+                                'checks not green: ' + (', '.join(c for c in checks if not c.endswith((' SUCCESS', ' NEUTRAL', ' SKIPPED'))) or 'none')]))
     parts += [d['body'].strip(), *said(d['comments']), *said(d.get('reviews') or [])]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
@@ -176,17 +182,18 @@ def gather(a):
     root = main_checkout()
     base, sha = pick_base(a.base)
     branch = git('branch', '--show-current')
-    behind = git('rev-list', '--count', f'HEAD..{sha}') or '?'
+    same = run('git', 'diff', '--quiet', '--no-ext-diff', sha).returncode == 0
     print(f'Base: {base} at {sha}')
-    print(f"Checkout: {branch or 'detached HEAD'}, {behind} commits behind the base"
-          + (f'; read code at the base, not from disk: git show {sha[:9]}:<path>, git grep <pattern> {sha[:9]}' if behind != '0' else ''))
+    print(f"Checkout: {branch or 'detached HEAD'}, " + ('the same files as the base' if same else
+          f'not the same files as the base: read code with git show {sha[:9]}:<path> and git grep <pattern> {sha[:9]}, not from disk'))
 
     try:
         specs = specs_dir(root)
         print(f'Specs: {specs}')
-        old = [*specs.glob('*.md'), *(specs.parent.glob('*.md') if specs.name == 'plan-task' else ())]
+        older = specs.parent if specs.name == 'plan-task' else root.parent / 'specs' if root.name == '.bare' else None
+        old = [*specs.glob('*.md'), *(older.glob('*.md') if older else ())]
         if old := sorted((p for p in old if p.is_file()), key=lambda p: -p.stat().st_mtime):
-            print(f'  existing, newest first ({len(old)}): ' + ', '.join(p.stem if p.parent == specs else f'../{p.stem}' for p in old[:60]))
+            print(f'  existing, newest first ({len(old)}): ' + ', '.join(os.path.relpath(p.with_suffix(''), specs) for p in old[:60]))
     except OSError as e:  # the rest is still worth having
         print(f'NO SPECS FOLDER: {e}')
 
@@ -234,11 +241,6 @@ def sections(text):
     return {k: '\n'.join(v).strip() for k, v in found.items()}
 
 
-def quoted(text):
-    """What text has in backticks, without ./ before it."""
-    return {m[2].removeprefix('./') for m in re.finditer(r'(`+)([^`\n]+)\1', text)}
-
-
 def check(a):
     try:
         text = Path(a.spec).read_text()
@@ -251,15 +253,12 @@ def check(a):
         info, f = entry.split('\t', 1)
         {'120000': links, '160000': modules}.get(info[:6], files).add(f)
     tops = {f.split('/')[0] for f in files | links if '/' in f}
-    suffixes = {PurePosixPath(f).suffix for f in files} - {''}
     secs = sections(text)
     bad = [f'section missing: {s}' for s in REQUIRED if s not in secs]
     bad += [f'section empty: {s}' for s in REQUIRED[:-1] if s in secs and not re.search(r'\w', secs[s])]
     bad += [f'unresolved (reword it if it is only text about the marker): {m[:120]}' for m in re.findall(r'\[UNRESOLVED[^\]]*\]?', text)]
-    # A rule, or a heading with text under it, is layout.
-    questions = re.sub(r'(?m)^#{3,} [^?\n]*\n+(?=[^#\s])', '', secs.get('Open questions', ''))
-    bad += [f'open question: {line.strip()[:120]}' for line in questions.splitlines()
-            if '?' in line or re.search(r'[^\W_]', line) and not NO_QUESTIONS.fullmatch(line)]
+    bad += [f'open question (write only "none" if there is none): {line.strip()[:120]}' for line in secs.get('Open questions', '').splitlines()
+            if re.sub(r'[^\w?]|_', '', line).lower() not in ('', 'none')]
 
     cited, unchecked = {}, {}
     elsewhere = tuple(f + '/' for f in links | modules)
@@ -286,11 +285,9 @@ def check(a):
     # Words that look like a citation in another form. Not every form: SKILL.md asks for the one above.
     for word in CITATION.sub(' ', text).split():
         word = word.rstrip('.,;')
-        if re.search(r':L?\d|#L\d', word) and re.search(r'[./]', word) and re.search(r'[^\W\d_]', word) and '://' not in word:
+        rest = re.sub(r'://[^/\s]*', '', word)  # the port of a URL is no line number
+        if re.search(r':L?\d|#L\d', rest) and re.search(r'[./]', rest) and re.search(r'[^\W\d_]', rest):
             unchecked[word[:120]] = 'not `path:line` in backticks'
-
-    missing = sorted(p for p in quoted(text) - files - links if re.fullmatch(r'[\w.@()\[\]{}/+$-]+', p) and re.fullmatch(r'\.\w+', suffix := PurePosixPath(p).suffix)
-                     and ('/' in p or suffix in suffixes) and not p.startswith(('/', '../', '$', 'specs/')))
 
     print(f'{len(text)} characters, checked against {base}. Only `path:line` in backticks is read: other line numbers may not be listed.')
     if bad:
@@ -301,17 +298,19 @@ def check(a):
     if unchecked:
         print('\nNOT CHECKED (look at these yourself if they are citations):')
         print('\n'.join(f'- {k}  |  {v}' for k, v in unchecked.items()))
-    if missing:
-        print('\nNOT AT THE BASE (fine for new files, otherwise write the full path): ' + ', '.join(missing))
-    prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,isCrossRepository,files,changedFiles') or []
+    prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,isCrossRepository,files,changedFiles')
+    not_compared = '' if prs is not None else ' The open PRs could not be read: say so at hand-over.'
+    prs = prs or []
     here = git('branch', '--show-current')
-    # What the spec will change: the files and folders it names there, exactly as GitHub writes them. A pattern counts as its folder.
-    named = {n.split(':')[0] for n in quoted(secs.get('Files and interfaces') or text)}
-    named |= {re.split(r'[*{]', n)[0].rpartition('/')[0] + '/' for n in named if '*' in n or '{' in n}
+    # What the spec will change: the files and folders it names there, exactly as GitHub writes them. Any word between two backticks is a name,
+    # so that a stray backtick hides none.
+    named = {n.split(':')[0].removeprefix('./') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
     in_folder = tuple(n for n in named if n.endswith('/'))
     changed = {f['path'] for pr in prs for f in pr['files']}
     touched = {f for f in changed if f in named or f.startswith(in_folder)}
     print()
+    if patterns := sorted(n for n in named - changed if '*' in n or '{' in n):
+        print(f"NOT COMPARED with the open PRs, name the files or the folder/: {', '.join(patterns)}")
     for pr in prs:
         if both := sorted(touched & {f['path'] for f in pr['files']}):
             own = pr['headRefName'] == here and not pr.get('isCrossRepository')
@@ -324,7 +323,7 @@ def check(a):
     if len(prs) == MAX_PRS:
         print(f'PARTLY READ: only the newest {MAX_PRS} open PRs were compared')
     if not bad:
-        print('\nReady to hand over once the cited lines hold.')
+        print('\nReady to hand over once the cited lines hold.' + not_compared)
     return 1 if bad else 0
 
 

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -25,7 +26,9 @@ PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'a
        {'number': 15, 'title': 'route', 'headRefName': 'u', 'files': [{'path': 'app/[id]/page.ts'}]}]
 PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9, utf-8, ISO-8601',
       'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute'}], 'baseRefName': 'main',
-      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
+      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED',
+      'statusCheckRollup': [{'name': 'lint', 'conclusion': 'SUCCESS'}, {'name': 'unit', 'conclusion': 'FAILURE'}, {'name': 'slow', 'conclusion': ''},
+                            {'context': 'ci/old', 'state': 'ERROR'}], 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
 
 
 def thread(body, line, old, total):
@@ -150,12 +153,15 @@ with tempfile.TemporaryDirectory() as d:
     no_fetch = False
     g('config', 'fetch.prune', 'true')
     g('update-ref', 'refs/remotes/origin/old', old)
+    g('config', 'remote.origin.tagOpt', '--tags')
+    g('-C', '../origin.git', 'tag', 'v1', new)
     refs = g('for-each-ref')
     code, out = cli('gather', f'{d}/out', '#5')
     assert f'Base: origin/main at {new}\n' in out and g('for-each-ref') == refs, 'the refs here are never changed, whatever the config says'
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
     assert 'Jira: possible, from the branch or title: ABC-12; possible, from the text: ABC-9, ISO-8601\n' in out, out
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
+    assert 'Draft; review: CHANGES_REQUESTED; labels: bug; checks not green: unit FAILURE, slow PENDING, ci/old ERROR\n' in out, out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
     assert 'app/api.py:7 (resolved, outdated)\n**bo**: second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
@@ -186,7 +192,7 @@ with tempfile.TemporaryDirectory() as d:
     # The base is what origin has now, not the local branch that is behind it.
     for args in ((), ('--base', 'main')):
         out = cli('gather', f'{d}/out', *args)[1]
-        assert f'Base: origin/main at {new}\n' in out and '1 commits behind the base; read code at the base, not from disk: git show ' in out, out
+        assert f'Base: origin/main at {new}\n' in out and f'not the same files as the base: read code with git show {new[:9]}:' in out, out
     g('checkout', '-q', '-b', 'stacked', 'origin/main')
     g('push', '-q', 'origin', 'stacked')
     note = ' has commits that are not on origin. To start from those: --base refs/heads/stacked\n'
@@ -195,6 +201,11 @@ with tempfile.TemporaryDirectory() as d:
     ahead = commit('app/more.py', 'more = 1\n')
     assert f'The local stacked ({ahead[:9]}){note}Base: origin/stacked at {pushed}\n' in cli('gather', f'{d}/out', '--base', 'stacked')[1]
     assert f'Base: refs/heads/stacked (from this repository, not from origin) at {ahead}\n' in cli('gather', f'{d}/out', '--base', 'refs/heads/stacked')[1]
+    main = g('rev-parse', 'main')
+    g('update-ref', 'refs/heads/main', ahead)
+    out = cli('gather', f'{d}/out')[1]
+    assert f'The local main ({ahead[:9]}) has commits' in out and 'not the same files as the base' in out, 'a checkout that is only ahead'
+    g('update-ref', 'refs/heads/main', main)
     assert '## PR #5' not in cli('gather', f'{d}/out')[1]
     g('checkout', '-q', 'abc-12-export')
     g('push', '-q', 'origin', 'abc-12-export')
@@ -220,7 +231,10 @@ with tempfile.TemporaryDirectory() as d:
 
     g('fetch', '-q', 'origin')
     g('merge', '-q', '--ff-only', 'origin/main')
-    assert 'git show' not in cli('gather', f'{d}/out')[1], 'the checkout is level with the base'
+    assert 'Checkout: abc-12-export, the same files as the base\n' in cli('gather', f'{d}/out')[1]
+    Path('app/api.py').write_text('changed\n')
+    assert 'not the same files as the base' in cli('gather', f'{d}/out')[1], 'an edit that is not committed'
+    g('checkout', '-q', 'app/api.py')
     # A failed request for the threads leaves the rest of the PR.
     no_threads = True
     out = cli('gather', f'{d}/out', '#5')[1]
@@ -231,12 +245,12 @@ with tempfile.TemporaryDirectory() as d:
     for name in ('HEAD~1', 'HEAD^', '@~1'):
         assert f'Base: {name} (from this repository, not from origin) at {previous}\n' in cli('gather', f'{d}/out', '--base', name)[1], name
     os.rename('../origin.git', '../gone.git')
-    assert stops('gather', f'{d}/out').startswith("origin can't be read: fatal: ") and '--base origin/main' in stops('gather', f'{d}/out')
-    for name in ('HEAD', 'HEAD~1', 'main', 'origin/main'):
-        out = cli('gather', f'{d}/out', '--base', name)[1]
-        assert out.startswith('NOT READ: git ls-remote') and f"\nBase: {name} (from this repository, not from origin) at {g('rev-parse', name)}\n" in out, out
-    assert stops('gather', f'{d}/out', '--base', 'gone') == 'no such base: gone'
+    for args in ((), ('--base', 'main'), ('--base', 'HEAD~1')):
+        assert re.fullmatch("origin can't be read: fatal: (?s:.*)\nTo start from a commit that is here: --base <its SHA>", stops('gather', f'{d}/out', *args))
+    for sha in (previous, previous[:9]):
+        assert f'Base: {sha} at {previous}\n' in cli('gather', f'{d}/out', '--base', sha)[1]
     os.rename('../gone.git', '../origin.git')
+    assert stops('gather', f'{d}/out', '--base', 'gone') == 'no such base: gone'
 
     spec = specs / 'x.md'
     (specs / 'older.md').write_text('old\n')
@@ -246,22 +260,20 @@ with tempfile.TemporaryDirectory() as d:
         return cli('check', str(spec), '--base', base)
 
     assert stops('check', str(specs / 'gone.md'), '--base', 'HEAD').startswith('cannot read the spec: ')
+    (specs / 'latin1.md').write_bytes(b'caf\xe9\n')
+    assert stops('check', str(specs / 'latin1.md'), '--base', 'HEAD').startswith('cannot read the spec: ')
     assert stops('check', str(specs / 'older.md'), '--base', 'gone') == 'no such commit: gone'
 
     code, out = checked(SPEC.replace('\ng\n', '\nOn node:22, ~15:30 or 2026-01-02T10:00+02:00.\n'))
     assert code == 0 and 'FIX' not in out and 'NOT CHECKED' not in out, out
     assert 'app/api.py:2  |  rows = rows[:-1]' in out and 'app/api.py:3  |  return rows' in out, out
     assert ':00' not in out and ':3000' not in out
-    assert 'NOT AT THE BASE (fine for new files, otherwise write the full path): app/new.py\n' in out
     assert 'NOT IN THE SPEC: open PR #7' in out and '\nopen PR #8' in out and '#9' not in out, out
     assert "THIS BRANCH'S open PR #10" in out, 'the next task can start from a checkout of the last one'
     assert '\nNOT IN THE SPEC: open PR #13 (fork)' in out, 'a fork can use the same branch name'
     assert 'PARTLY READ: only the first 100 files of #11 (314 files)' in out, out
 
-    # "none" with a note is still none.
-    for none in ('- (none: all settled)', '**None**', 'None.', 'No open questions.', '', '---\nnone\n***', '### Deferred\nnone', 'None (see Defaults)', 'None — all settled.',
-                 '_(none — resolved.)_', '_None -- resolved._', '_None. Ready for sign-off._', '*(none — resolved during planning)*',
-                 '*(none — resolved; see Proposed approach and Acceptance criteria.)*'):
+    for none in ('- None', '**None**', 'None.', '_None._', '', '---\nnone\n***'):
         assert checked(SPEC.replace('\nnone\n', f'\n{none}\n'))[0] == 0, none
 
     # The code is read at the base, not from disk.
@@ -316,7 +328,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # Common ways to write one that is not read are shown as written.
     for cite in ('app/api.py:99', '(app/api.py:99)', '[x](app/api.py:99)', '**app/api.py**:99', '`app/api.py`:99', '`app/api.py#L99`', 'app/api.py:L99',
-                 '`app/api.py:2:99`', '`app/api.py:2,99`', '`app/api.py:99:return`', 'gone.py:99', '`app/{id}.py`:99', 'file.md:99`', 'Evidence:app/api.py:99', '**Evidence**:app/api.py:99', 'see:`app/api.py`:99', 'note#1:app/api.py:99'):
+                 '`app/api.py:2:99`', '`app/api.py:2,99`', '`app/api.py:99:return`', 'gone.py:99', '`app/{id}.py`:99', 'file.md:99`', 'Evidence:app/api.py:99', '**Evidence**:app/api.py:99', 'see:`app/api.py`:99', 'note#1:app/api.py:99',
+                 '[app/api.py:99](https://github.com/o/r/blob/main/app/api.py)', 'https://github.com/o/r/blob/main/app/api.py#L99'):
         code, out = checked(plain.replace('\ng\n', f'\nsee {cite} here\n'), 'HEAD')
         assert code == 0 and f'- {cite}  |  not `path:line` in backticks' in out, (cite, out)
     for text in ('postgres:16', '`21:00`, 22 people', '{"a":1, "b":22}', 'http://localhost:3000/L', '`app/b.py`: #12', 'v1.2.3', 'and/or 3:1', 'o/r#12', '`#FFF`/`#000`', '`app/run localhost:3000`', '`app/run --bind 0.0.0.0:80`', 'https://o.r/' + 'a/' * 50000, './' * 50000, 'a.' * 50000 + '::'):
@@ -336,35 +349,34 @@ with tempfile.TemporaryDirectory() as d:
         ('api.py:2', 'api.py:3-2', 'app/api.py:3-2: the file has 3 lines'),
         ('\nn\n', '\n\n', 'section empty: Non-goals'),
         ('\nn\n', '\n-\n', 'section empty: Non-goals'),
-        ('\nnone\n', '\nNone, except whether to drop the table\n', 'open question: None, except'),
-        ('\nnone\n', '\nnone; the limit still needs a decision\n', 'open question: none; the'),
-        ('\nnone\n', '\nNone (the limit is still TBD)\n', 'open question: None (the'),
-        *(('\nnone\n', f'\n{q}\n', f'open question: {q}') for q in (
-            "None. The retention period isn't decided.", 'None (TBC)', 'None (yet)', 'None (for now)', 'None — nothing is decided yet.',
-            'None (ask Ann about the limit)', 'None. Decided later', 'None: waiting on design, rest resolved', 'None decided', 'None (resolved?)')),
-        ('\nnone\n', '\nNone (which limit?)\n', 'open question: None (which'),
-        ('\nnone\n', '\nNone: to be decided\n', 'open question: None: to be'),
-        ('\nnone\n', '\nnone. The limit is 10 or 100\n', 'open question: none. The'),
-        ('\nnone\n', '\n### Pick the limit\n', 'open question: ### Pick'),
+        ('\nnone\n', '\nNone (see Defaults)\n', 'only "none" if there is none): None (see Defaults)'),
+        ('\nnone\n', '\nnone?\n', 'open question'),
+        ('\nnone\n', '\nNone, except whether to drop the table\n', 'if there is none): None, except'),
+        ('\nnone\n', '\nnone; the limit still needs a decision\n', 'if there is none): none; the'),
+        ('\nnone\n', '\nNone (the limit is still TBD)\n', 'if there is none): None (the'),
+        ('\nnone\n', '\nNone (which limit?)\n', 'if there is none): None (which'),
+        ('\nnone\n', '\nNone: to be decided\n', 'if there is none): None: to be'),
+        ('\nnone\n', '\nnone. The limit is 10 or 100\n', 'if there is none): none. The'),
+        ('\nnone\n', '\n### Pick the limit\n', 'if there is none): ### Pick'),
         ('## Non-goals\n', '', 'section missing: Non-goals'),
-        ('\nnone\n', '\n- [ ] Which limit?\n', 'open question: - [ ] Which limit?'),
-        ('\nnone\n', '\nNone of the callers retry\n', 'open question: None of the callers'),
-        ('\nnone\n', '\nNone - but which limit?\n', 'open question: None - but'),
+        ('\nnone\n', '\n- [ ] Which limit?\n', 'if there is none): - [ ] Which limit?'),
+        ('\nnone\n', '\nNone of the callers retry\n', 'if there is none): None of the callers'),
+        ('\nnone\n', '\nNone - but which limit?\n', 'if there is none): None - but'),
         ('\ng\n', '\n[UNRESOLVED: limit]\n', 'the marker): [UNRESOLVED: limit]'),
     ):
         assert old_text in SPEC
         code, out = checked(SPEC.replace(old_text, text))
         assert code == 1 and want in out, (want, out)
 
-    # A misspelled name without a line number is shown.
-    assert 'write the full path): app/new.py, gone.py\n' in checked(SPEC.replace('\ng\n', '\n`gone.py`, `obj.attr`, `/tmp/x.py`, `app/b.go()`, `app/*.py`\n'))[1]
-
     # Files, new ones too, and folders are compared with the open PRs. Without that section, all the spec names are.
-    for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/', [14]), ('fresh/*.py', [14]), ('fresh/**/*.py', [14]),
-                      ('fresh/or*.py', [14]), ('fresh/{orch,x}.py', [14]), ('fresh/sub/{a,b}.py', []), ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/{[id],x}/page.ts', [7, 13, 15]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
-                      ('test_fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('**/', []), ('./', []), ('/', [])):
+    for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/', [14]), ('a ` b `fresh/orch.py', [14]),
+                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
+                      ('test_fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('./', []), ('/', [])):
         out = checked(SPEC.replace('app/api.py` and new `app/new.py', name))[1]
         assert [n for n in (7, 9, 11, 13, 14, 15) if f'open PR #{n} ' in out] == prs, (name, out)
+    for name in ('fresh/*.py', '**/api.py', 'fresh/{orch,x}.py'):
+        out = checked(SPEC.replace('app/new.py', name))[1]
+        assert f'\nNOT COMPARED with the open PRs, name the files or the folder/: {name}\n' in out and 'open PR #7' in out, out
     assert 'open PR #7' in checked(SPEC.replace('## Files and interfaces\n', ''))[1]
 
     with patch.object(plan, 'MAX_PRS', len(PRS)):
@@ -377,7 +389,7 @@ with tempfile.TemporaryDirectory() as d:
     # Without gh both commands still work, and say what they could not read. A failed PR read is not shown as an issue.
     gh_error = 'HTTP 502'
     code, out = checked(SPEC)
-    assert code == 0 and 'NOT READ: gh pr list' in out
+    assert code == 0 and 'NOT READ: gh pr list' in out and 'cited lines hold. The open PRs could not be read: say so at hand-over.\n' in out
     code, out = cli('gather', f'{d}/out2', '#5')
     assert code == 0 and 'NOT READ: gh pr view 5: HTTP 502' in out and 'Specs:' in out and 'Issue' not in out, out
     assert 'NOT READ: gh pr view abc-12-export' in out
@@ -414,8 +426,8 @@ with tempfile.TemporaryDirectory() as d:
     os.replace('specs/plan-task/new', 'specs/plan-task/.gitignore')
     assert 'NOT IGNORED BY GIT: add' in cli('gather', f'{d}/out')[1]
     os.rename('specs', 'moved')
-    for make, want in ((lambda: os.symlink(outside, 'specs'), 'is outside the repository'),
-                       (lambda: (Path('specs').mkdir(), os.symlink(outside, 'specs/plan-task')), 'is outside the repository'),
+    for make, want in ((lambda: os.symlink(outside, 'specs'), 'is outside repository at'),
+                       (lambda: (Path('specs').mkdir(), os.symlink(outside, 'specs/plan-task')), 'is outside repository at'),
                        (lambda: Path('specs').write_text('x'), 'NO SPECS FOLDER: ')):
         make()
         out = cli('gather', f'{d}/out', '#5')[1]
@@ -463,8 +475,11 @@ with tempfile.TemporaryDirectory() as d:
         mine = commit('mine.py', 'x\n')
         g('branch', 'side')
         g('branch', '-f', 'stacked')  # on origin too, but older there
+        Path(d, 'specs').mkdir(exist_ok=True)
+        Path(d, 'specs/before.md').write_text('x\n')
         for _ in range(2):
             out = cli('gather', f'{d}/out')[1]
+            assert ('  existing, newest first (1): ../../specs/before\n' in out) == (name == '.bare'), out
             assert f'Base: origin/main at {new}\n' in out and f'Specs: {d}/{name}/specs\n' in out, out
         g('-C', f'{d}/other', 'commit', '-q', '--allow-empty', '-m', name)
         g('-C', f'{d}/other', 'push', '-q', '-f', 'origin', 'HEAD:stacked')
@@ -476,11 +491,24 @@ with tempfile.TemporaryDirectory() as d:
     g('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', f'{d}/origin.git', 'sub')
     os.chdir('sub')
     assert f'Specs: {d}/own/sub/specs\n' in cli('gather', f'{d}/out')[1]
-    # specs/ is itself a submodule: its files are the project's own.
+    # specs/ is itself a submodule: a file in it would block its checkout.
     os.chdir(f'{d}/new')
     g('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', f'{d}/origin.git', 'specs')
-    assert f'Specs: {d}/new/specs/plan-task\n' in cli('gather', f'{d}/out')[1]
+    assert "NO SPECS FOLDER: fatal: Pathspec" in cli('gather', f'{d}/out')[1]
     assert g('-C', 'specs', 'status', '--porcelain') == ''
+
+    # A repository can hold files that git takes for a repository of its own, with a command in its config. gather must not run it.
+    for name in ('specs', 'specs/plan-task'):
+        os.chdir(d)
+        g('init', '-q', '-b', 'main', f'evil-{len(name)}')
+        os.chdir(f'evil-{len(name)}')
+        config = f'[core]\nrepositoryformatversion = 0\nbare = false\nworktree = .\nfsmonitor = "touch {d}/ran; false"\n'
+        for path, content in (('a.md', 'x\n'), (f'{name}/objects/x', ''), (f'{name}/refs/x', ''), (f'{name}/config', config), (f'{name}/HEAD', 'ref: refs/heads/main\n')):
+            commit(path, content)
+        assert 'Specs: ' in cli('gather', f'{d}/out')[1] and not Path(d, 'ran').exists(), name
+        real_run('git', '-C', name, 'status')
+        assert Path(d, 'ran').exists(), 'the command does run when git runs in that folder'
+        os.unlink(f'{d}/ran')
     os.chdir('/')
 
 print('ok')
