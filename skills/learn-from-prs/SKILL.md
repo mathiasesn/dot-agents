@@ -34,7 +34,7 @@ bash scripts/dump.sh "$D" <since> owner/repo-a owner/repo-b
 
 It writes `$D/index.tsv` (repo, number, authored|reviewed, author, state, title) and one `$D/<repo>-<n>.txt` per PR. Stop if it finds no PRs.
 
-With `mine-only: <out.md>`, use `D=$(dirname <out.md>)` instead, and skip the dump if `$D/index.tsv` already exists. Several runs (e.g. one per model) can then share one dump; run it once before you start them in parallel, because `dump.sh` truncates `index.tsv`.
+With `mine-only: <out.md>`, use `D=$(dirname <out.md>)` instead, and skip the dump if `$D/index.tsv` already exists. Several runs (e.g. one per model) can then share one dump; run it once before you start them in parallel, because `dump.sh` overwrites `index.tsv` and the PR dump files.
 
 ### 2. Target skills
 

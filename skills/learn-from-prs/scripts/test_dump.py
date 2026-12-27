@@ -2,6 +2,7 @@
 """Regression tests for skills/learn-from-prs/scripts/dump.sh."""
 
 import os
+import signal
 import stat
 import subprocess
 import tempfile
@@ -64,6 +65,15 @@ case "$cmd $sub" in
     fi
     ;;
   "pr view")
+    if [ "${FAKE_GH_MODE:-}" = "fail_view" ]; then
+      echo "HTTP 502" >&2
+      exit 1
+    fi
+    if [ "${FAKE_GH_MODE:-}" = "kill_view" ]; then
+      echo "# partial"
+      kill "$(ps -o ppid= -p "$PPID" | tr -d ' ')" "$PPID"  # dump.sh, then its fetch subshell
+      exit 1
+    fi
     jq -r "$query" <<< '{"title":"PR","author":{"login":"alice"},"state":"MERGED","body":"body","reviews":[],"comments":[]}'
     ;;
   "api --paginate")
@@ -87,7 +97,8 @@ class DumpShTests(unittest.TestCase):
         bindir.mkdir()
         outdir.mkdir()
         if pre_create_index:
-            (outdir / "index.tsv").write_text("stale/repo\t9\tauthored\tme\tOPEN\tStale\n")
+            (outdir / "index.tsv").write_text("prev/repo\t9\tauthored\tme\tOPEN\tPrev\n")
+            (outdir / "failed.txt").write_text("prev/repo#9\n")
         fake_gh = bindir / "gh"
         fake_gh.write_text(FAKE_GH)
         fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IXUSR)
@@ -106,13 +117,35 @@ class DumpShTests(unittest.TestCase):
         )
         return proc, outdir
 
-    def test_failed_pagination_does_not_publish_index(self):
-        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=True)
+    def test_failed_fresh_dump_does_not_publish_index(self):
+        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=False)
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse(
             (outdir / "index.tsv").exists(),
-            "failed dump.sh must not leave a stale or partial index.tsv behind",
+            "failed dump.sh must not publish a partial index.tsv",
         )
+        self.assertFalse((outdir / "failed.txt").exists())
+
+    def test_failed_refresh_preserves_existing_index(self):
+        proc, outdir = self._run_dump("fail_reviewed", ["acme/widget"], pre_create_index=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(
+            (outdir / "index.tsv").read_text(),
+            "prev/repo\t9\tauthored\tme\tOPEN\tPrev\n",
+        )
+        self.assertEqual((outdir / "failed.txt").read_text(), "prev/repo#9\n")
+
+    def test_interrupted_fetch_removes_existing_index(self):
+        proc, outdir = self._run_dump("kill_view", ["acme/widget"], pre_create_index=True)
+        self.assertEqual(proc.returncode, -signal.SIGTERM, proc.stderr)
+        self.assertFalse((outdir / "index.tsv").exists(), "old index.tsv must not describe half-written dumps")
+        self.assertFalse((outdir / "failed.txt").exists())
+
+    def test_failed_pr_fetch_is_listed(self):
+        proc, outdir = self._run_dump("fail_view", ["acme/widget"], pre_create_index=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((outdir / "failed.txt").read_text(), "acme/widget#1\n")
+        self.assertIn("failed=1", proc.stdout)
 
     def test_null_and_empty_author_preserve_index_columns(self):
         proc, outdir = self._run_dump("null_author", ["acme/widget"])
@@ -127,7 +160,9 @@ class DumpShTests(unittest.TestCase):
         )
 
     def test_multi_repo_happy_path_and_limit_1000(self):
-        proc, outdir = self._run_dump("multi_repo", ["acme/one", "acme/two"], expect_limit="1000")
+        proc, outdir = self._run_dump(
+            "multi_repo", ["acme/one", "acme/two"], expect_limit="1000", pre_create_index=True
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = [line.split("\t") for line in (outdir / "index.tsv").read_text().splitlines()]
         self.assertEqual(
@@ -137,6 +172,9 @@ class DumpShTests(unittest.TestCase):
                 ["acme/two", "2", "authored", "alice", "OPEN", "Two"],
             ],
         )
+        self.assertEqual((outdir / "failed.txt").read_text(), "")
+        self.assertFalse((outdir / "index.tsv.tmp").exists())
+        self.assertFalse((outdir / "failed.txt.tmp").exists())
         self.assertTrue((outdir / "acme_one-1.txt").is_file())
         self.assertTrue((outdir / "acme_two-2.txt").is_file())
 
