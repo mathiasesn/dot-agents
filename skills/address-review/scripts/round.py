@@ -79,11 +79,12 @@ LOADED = re.compile('(?:^|/)(?:' + '|'.join((
     r'[^/]+\.(?:conf|config|setup|workspace)\.[cm]?[jt]sx?$',
     r'(?i:(?:docker|make|gulp|grunt|nox|fab|danger|mage|rake|jake)file)\.[^/]+$',
     r'(?:setup|hatch_build|tasks|conf)\.py$', r'build\.(?:rs|zig)$', r'Package\.swift$',
-    r'main\.go$', r'__main__\.py$',  # run by the name of their folder, or a dot
 )) + ')')
 NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|CODEOWNERS|LICENSE)$')
 # Only names that a test runner collects: gen_spec.py is a script.
 TEST = re.compile(r'(?:^|/)(?:tests?/|test_[^/]*\.py$)|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|_spec\.rb$')
+# Run without being named: script folders, and files that stand for their folder or package.
+ALWAYS_RUN = re.compile(r'(?:^|/)(?:(?:scripts?|ci|bin)/|(?:index|main|__init__|__main__)\.[^/]+$)|\.(?:sh|bash|ps1|cmd|bat)$')
 # Changed files that nothing can run, wherever they are named.
 DOC = re.compile(r'\.(?:md|rst|png|jpe?g|gif|svg|ico|webp|pdf)$', re.IGNORECASE)
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
@@ -120,7 +121,7 @@ def gql(query, **variables):
     elif isinstance(response, dict) and not response.keys() & {'data', 'errors'}:
         refusals = [response]
     if mutation and refusals and all(e.get('type') in REFUSED or REFUSED_TEXT.match(str(e.get('message'))) for e in refusals):
-        why = refusals[0].get('type') or refusals[0]['message'][:200]
+        why = ': '.join(str(x)[:200] for x in (refusals[0].get('type'), refusals[0].get('message')) if x)
         raise RejectedWrite(f'GitHub rejected the write ({why}). Nothing was written. Correct what it names, or wait for the rate limit, and retry the same command.')
     if r.returncode or errors or not isinstance(data, dict) or not any(data.values()):
         sys.exit(f'GitHub write outcome uncertain: {(r.stderr or r.stdout).strip()[:500]}\n'
@@ -483,7 +484,8 @@ def say_unfinished(old, reviews, is_open=True):
               f"Its draft was, without the quote marks:\n{saved_draft(old['text'])}")
     elif old.get('pending') or old.get('creating'):
         # Only post compares the staged review with GitHub, so only post hands out the body to submit.
-        print('UNFINISHED: the last post stopped half way. Do not ask the author to submit its review yet: first run check and post again with '
+        where = 'the review is staged, and not submitted yet' if all_staged(old) else 'the last post stopped half way'
+        print(f'UNFINISHED: {where}. Before you ask the author to submit it, run check and post again with '
               f"its draft, without the quote marks:\n{saved_draft(old['text'])}")
     elif old.get('submitted'):
         print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but '
@@ -1277,23 +1279,14 @@ def sensitive(path):
     return bool(LOADED.search(path)) or not PLAIN.search(path)
 
 
-def run_names(path):
-    """What CI can call a file by: its name without extension, which also fits a module, an entry point or compiled output.
-    A file that stands for its folder goes by the folder's name."""
-    folder, name = os.path.split(path)
-    stem = os.path.splitext(name)[0]
-    if stem in ('index', 'main', '__init__', '__main__'):  # too common as a word
-        return [n for n in (stem + '.', os.path.basename(folder)) if n]
-    return [stem]
-
-
 def ci_scripts(touched, base='HEAD'):
     """Flag likely entry points even when CI calls them indirectly or builds a path at runtime. CI runs the merge with
     the base, so what the base calls counts too. How each tool names its scripts can't be listed, so any mention counts."""
-    names = {p: run_names(p) for p in touched if not DOC.search(p) and not TEST.search(p)}
+    # Without extension, the name also fits a module, an entry point or compiled output.
+    names = {p: os.path.splitext(os.path.basename(p))[0] for p in touched if not DOC.search(p) and not TEST.search(p)}
     if not names:
         return set()
-    patterns = [arg for name in sorted({n for found in names.values() for n in found}) for arg in ('-e', name)]
+    patterns = [arg for name in sorted(set(names.values())) for arg in ('-e', name)]
     refs = git('grep', '-IzF', *patterns, 'HEAD', base, '--', ':/', check=False)
     if refs.returncode not in (0, 1):
         return set(names)  # can't rule out a CI invocation
@@ -1305,8 +1298,8 @@ def ci_scripts(touched, base='HEAD'):
             called += text + '\n'
 
     def mentioned(name):  # also python -mtool
-        return re.search(rf'(?:(?<!\w)|-\w*m){re.escape(name)}' + ('' if name.endswith('.') else r'(?!\w)'), called)
-    return {p for p, found in names.items() if any(map(mentioned, found)) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+        return re.search(rf'(?:(?<!\w)|-\w*m){re.escape(name)}(?!\w)', called)
+    return {p for p, name in names.items() if ALWAYS_RUN.search(p) or mentioned(name)}
 
 
 def auto_push_blocks(state, head, now):

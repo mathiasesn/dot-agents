@@ -107,7 +107,10 @@ for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}
                          ({'message': 'You have exceeded a secondary rate limit. Wait.'}, True), ({'message': 'API rate limit exceeded for user'}, True),
                          ({'message': 'Server Error'}, False), ({'data': {'x': None}, 'message': 'Bad credentials'}, False)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, json.dumps(payload), '')):
-        assert ('GitHub rejected the write' in exits(rnd.gql, 'mutation{x(input:{})}')) == refused, payload
+        text = exits(rnd.gql, 'mutation{x(input:{})}')
+        assert ('GitHub rejected the write' in text) == refused, payload
+        said = (payload.get('errors') or [payload])[0]
+        assert not refused or all(str(said[k]) in text for k in ('type', 'message') if k in said), text
         assert 'outcome uncertain' in exits(rnd.gql, 'query{x}')
 for payload, rc in (('{"data":{"x":{"id":"1"}}}', 1), ('{"data":{"x":null}}', 0), ('{"data":{"x":{"id":"1"}},"errors":[{"message":"m"}]}', 0)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], rc, payload, '')):
@@ -847,7 +850,7 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = approved('post', state, draft)
     assert code == 1 and 'left pending' in text and writes == ['addPullRequestReview', 'ThreadReply']
     text = go('gather', url, dest)[1]
-    assert 'Correction during posting' in text and 'Do not ask the author to submit' in text
+    assert 'Correction during posting' in text and 'Before you ask the author to submit' in text
     for command in ('check', 'post'):  # gather has seen the correction, but the staged reply has not
         code, text = approved(command, state, draft) if command == 'post' else go('check', state, draft)
         assert code == 1 and 'changed after its reply was staged' in text and 'discard' in text
@@ -1553,6 +1556,11 @@ with tempfile.TemporaryDirectory() as tmp:
         go('gather', url, dest)
         assert 'changed since approval' in exits(go, 'post', state, draft, old) and not writes, (half, where)
 
+    for ids, where in (({}, 'stopped half way'), ({'T1': None}, 'stopped half way'), ({'T1': 'x'}, 'is staged, and not submitted yet')):
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            assert rnd.say_unfinished({'pending': 'p', 'text': {'replies': {'T1': 'Fixed'}, 'summary': 'Done', 'ids': ids}}, [])
+        assert where in shown.getvalue(), (ids, shown.getvalue())
+
     for event in ('gather', 'no gather', 'MERGED', 'CLOSED'):
         world(one())
         go('gather', url, dest)
@@ -1564,7 +1572,8 @@ with tempfile.TemporaryDirectory() as tmp:
         if event in ('MERGED', 'CLOSED'):
             pr['state'] = event
         if event != 'no gather':
-            assert 'UNFINISHED' in go('gather', url, dest)[1]
+            text = go('gather', url, dest)[1]
+            assert 'UNFINISHED' in text and 'is staged, and not submitted yet' in text and 'half way' not in text
             write(printed())
         code, text = go('check', state, draft)
         assert code == 0 and (event in ('MERGED', 'CLOSED')) == (event.lower() + ' now' in text), text
@@ -2169,12 +2178,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rnd.ci_scripts(['src/tool.py', 'src/too.py', 'src/other.py']) == {'src/tool.py'}, line
         commit(name, 'run: pip install toolbox && python my_tool.py\n')
         assert not rnd.ci_scripts(['src/tool.py']), line
-    commit('node.yml', 'run: tsx "./job" && node lib && node dist/compiled.js && node \\\n  tools/split\nbranches: [main]\n')
+    commit('node.yml', 'run: tsx "./job" && node lib && node dist/compiled.js && node \\\n  tools/split\n')
     commit('pyproject.toml', '[project.scripts]\nmytool = "entry:start"\n')
-    called = {'job.ts', 'lib/index.mjs', 'src/compiled.ts', 'tools/split.js', 'entry.py', 'mytool.py'}
-    assert rnd.ci_scripts([*called, 'gen.test.js', 'splitter.js', 'web/index.ts', 'src/main.ts']) == called
-    commit('node.yml', 'run: node dist/main.js\n')
-    assert rnd.ci_scripts(['src/main.ts', 'web/index.ts']) == {'src/main.ts'}
+    called = {'job.ts', 'src/compiled.ts', 'tools/split.js', 'entry.py', 'mytool.py'}
+    assert rnd.ci_scripts([*called, 'gen.test.js', 'splitter.js']) == called
+    unnamed = {'main.py', 'src/main.go', 'index.js', 'web/index.ts', 'pkg/__init__.py', '__main__.py', 'scripts/zz1.py', 'script/zz2.py', 'ci/zz3.py', 'x/bin/zz4.py', 'zz5.sh', 'zz6.bash', 'zz7.ps1', 'zz8.cmd', 'zz9.bat'}
+    assert rnd.ci_scripts([*unnamed, 'lib/zz.py', 'domain.go', 'src/main_loop.py']) == unnamed
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
@@ -2205,7 +2214,7 @@ with tempfile.TemporaryDirectory() as tmp:
         x.config.cjs x.config.js x.config.mts x.config.tsx x.jenkinsfile x/GNUmakefile
         Dockerfile-gpu Dockerfile_gpu Dockerfile.go cloudbuild-prod.yaml cloudbuild.prod.yaml buildspec-test.yml lefthook-local.yml Taskfile-ci.yml
         fastlane/Fastfile Earthfile SConstruct SConscript magefile.go Makefile.am karma.conf.js hatch_build.py tasks.py docs/conf.py fabfile.py
-        dev-requirements.txt constraints.txt config/config.exs vitest.workspace.ts jest.setup.js main.go cmd/gen/main.go tools/gen/__main__.py
+        dev-requirements.txt constraints.txt config/config.exs vitest.workspace.ts jest.setup.js
         dangerfile.ts Jakefile.js rakefile.rb makefile.py unknown.tool NEWTOOL data/values.json x.tf vendor/lib.so
     '''.split():
         assert rnd.sensitive(path), path
