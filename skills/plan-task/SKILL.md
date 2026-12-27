@@ -22,7 +22,7 @@ A typical spec takes 10–15 turns.
 
 ## Prerequisites
 
-- A git repo for the task, `python3` 3.11 or newer, and `gh` logged in (for linked PRs and open PRs on the same files).
+- A git repo for the task, `python3` 3.11 or newer, and `gh` 2.88 or newer, logged in (for linked PRs and open PRs on the same files).
 - `~/.claude/TASK-CONTEXT.md`: what counts as task context, and how to read Jira and Confluence.
 - `/ship-spec` (`~/.claude/commands/ship-spec.md`), which implements the approved spec.
 
@@ -104,7 +104,8 @@ at hand-over. Never commit the spec.
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
   reads no other form. Cite a file that is not in git, such as a dependency, without backticks.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
-  folder as `folder/`: the check looks there for the files of the open PRs.
+  folder as `folder/`: the check looks there for the files of the open PRs. Write
+  each file out: a pattern (`test_*.py`) counts as its whole folder, and `**/x.py` as nothing.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.

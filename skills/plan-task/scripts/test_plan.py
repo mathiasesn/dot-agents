@@ -22,9 +22,11 @@ PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'a
        {'number': 14, 'title': 'adds', 'headRefName': 'v', 'files': [{'path': 'fresh/orch.py'}]},
        {'number': 16, 'title': 'docs', 'headRefName': 't', 'files': [{'path': 'docs/api:v2.md'}, {'path': 'docs/deep/a.md'}]},
        {'number': 15, 'title': 'route', 'headRefName': 'u', 'files': [{'path': 'app/[id]/page.ts', 'changeType': 'RENAMED'}]}]
+for f in (f for pr in PRS for f in pr['files']):
+    f.setdefault('changeType', 'MODIFIED')
 PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9',
-      'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute', 'createdAt': '2026-01-09T10:00:00Z'}], 'baseRefName': 'main',
-      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run', 'submittedAt': '2026-01-05T10:00:00Z'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
+      'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute', 'createdAt': '2026-01-09T10:00:59Z'}], 'baseRefName': 'main',
+      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run\n\n**ann** 2026-01-10T10:00:', 'submittedAt': '2026-01-09T10:00:01Z'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
 
 
 def thread(body, line, old, total):
@@ -52,8 +54,9 @@ def fake_run(*cmd):
         error = 'HTTP 502'
     elif not gh_error:
         if cmd[1:3] == ('pr', 'list'):
-            reply = json.dumps(PRS)
+            reply = json.dumps([{k: pr[k] for k in cmd[-1].split(',') if k in pr} for pr in PRS])
         elif cmd[1:3] == ('api', 'graphql'):  # two pages, one JSON document each
+            assert all(re.search(rf'\b{w}\b', cmd[-1]) for w in ('isResolved', 'isOutdated', 'path', 'line', 'originalLine', 'totalCount', 'login', 'body', 'createdAt'))
             reply = json.dumps(thread('keep the guard', 2, 2, 1)) + json.dumps(thread('second page', None, 7, 120))
         elif cmd[1:3] == ('pr', 'view') and (cmd[3] in ('5', 'https://github.com/o/r/pull/5') or cmd[3] == '--json' and g('branch', '--show-current') == 'abc-12-export'):
             comments.append({'body': f'read {len(comments)}', 'createdAt': '2026-02-01T10:00:00Z'})
@@ -68,6 +71,8 @@ def fake_run(*cmd):
             reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'body', 'comments')} | {'number': 5})
         else:
             error = 'Could not resolve to a PullRequest' if cmd[3].isdigit() else 'no pull requests found for branch'
+    if reply and '--json' in cmd and cmd[2] == 'view':  # gh gives only the fields it was asked for
+        reply = json.dumps({k: v for k, v in json.loads(reply).items() if k in cmd[-1].split(',')})
     return subprocess.CompletedProcess(cmd, 1 if reply is None else 0, reply or '', error)
 
 
@@ -162,9 +167,9 @@ with tempfile.TemporaryDirectory() as d:
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
     assert 'Draft; review: CHANGES_REQUESTED; labels: bug\n' in out, out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
-    assert 'app/api.py:7 (resolved, outdated)\n**bo** 2026-01-02T10:00: second page\nTRUNCATED: 1 of 120 comments' in out, out
+    assert 'app/api.py:7 (resolved, outdated)\n**bo** 2026-01-02T10:00:\n> second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
-    assert '**cy** 2026-01-05T10:00: Add a dry run\n\n**ann** 2026-01-09T10:00: Use 60 per minute\n' in out, out
+    assert '\n\n> See ABC-9\n\n**cy** 2026-01-09T10:00:\n> Add a dry run\n> \n> **ann** 2026-01-10T10:00:\n\n**ann** 2026-01-09T10:00:\n> Use 60 per minute\n' in out, out
     assert '## PR #5' in cli('gather', f'{d}/out')[1], 'the PR of the branch is read without naming it'
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
@@ -242,7 +247,7 @@ with tempfile.TemporaryDirectory() as d:
     # A failed request for the threads leaves the rest of the PR.
     no_threads = True
     out = cli('gather', f'{d}/out', '#5')[1]
-    assert 'NOT READ: gh api graphql' in out and '## PR #5' in out, out
+    assert 'NOT READ: gh api graphql' in out and '## PR #5' in out and '\n\nREVIEW THREADS NOT READ\n' in Path(d, 'out', 'context.md').read_text(), out
     no_threads = False
     g('remote', 'set-head', 'origin', 'main')
     for name in ('HEAD~1', 'HEAD^', '@~1'):
@@ -274,7 +279,7 @@ with tempfile.TemporaryDirectory() as d:
     assert 'app/api.py:2  |  rows = rows[:-1]' in out and 'app/api.py:3  |  return rows' in out, out
     assert ':00' not in out and ':3000' not in out
     assert '\nopen PR #7 (other, branch x) also changes app/api.py\n' in out and 'open PR #9' not in out, out
-    assert 'PARTLY READ: #11, #15 changes more than 100 files' in out, out
+    assert 'PARTLY READ: #11, #15 can change more than 100 files' in out, out
 
     for none in ('- None', '**None**', 'None.', '_None._', '', '---\nnone\n***'):
         assert checked(SPEC.replace('\nnone\n', f'\n{none}\n'))[0] == 0, none
@@ -298,10 +303,10 @@ with tempfile.TemporaryDirectory() as d:
     for cite, want in (
         ('app/api.py:2', 'app/api.py:2  |  rows = rows[:-1]'),
         ('./app/api.py:2', 'app/api.py:2  |  rows'),
-        ('app/api.py:2-3', 'app/api.py:2-3  |  rows'),
+        ('app/api.py:2-3', 'app/api.py:2-3  |  rows = rows[:-1]  ...  return rows\n'),
         ('app/api.py:2–3', 'app/api.py:2-3  |  rows'),
         ('app/__init__.py:3', 'app/__init__.py:3  |  __all__'),
-        ('app/__init__.py:1-3', 'app/__init__.py:1-3  |  __all__'),
+        ('app/__init__.py:1-3', 'app/__init__.py:1-3  |  __all__ = []\n'),
         ('app/__init__.py:1', 'app/__init__.py:1  |  (blank)'),
         ('x/end.sh:3', 'x/end.sh:3  |  fi'),
         ('x/end.sh:4', 'x/end.sh:4  |  (blank)'),
@@ -376,7 +381,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # Files, new ones too, and folders are compared with the open PRs. Without that section, all the spec names are.
     for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/orch.py:run', [14]), ('fresh/orch.py::test_x', [14]), ('fresh/orch.py:3,9', [14]), ('fresh/orch.py#L3', [14]), ('fresh/', [14]), ('a ` b `fresh/orch.py', [14]),
-                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', [14]), ('fresh/*.py', [14]), ('app/{[id],x}/page.ts', [7, 15]), ('fresh/orch.py#main', [14]), ('fresh:run', []), ('fresh/#L10/x.py', []), ('fresh/orch.py.bak', []), ('fresh/orch.py-x', []), ('fresh/.env', []), ('app/(auth)/x', []),
+                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', [14]), ('fresh/*.py', [14]), ('app/{[id],x}/page.ts', [7, 15]), ('fresh/orch.py#main', [14]), ('fresh:run', []), ('fresh/#L10/x.py', []), ('fresh/+page.py', []), ('fresh/@x', []), ('fresh/$id.tsx', []), ('fresh/orch.py/x', []), ('fresh/or*.py', [14]), ('fresh/x.{py,js}', [14]), ('fresh/x.py *', []), ('fresh/sub/*.py', []),
+                      ('docs/deep.', [16]), ('docs/deep.md', []), ('fresh/orch.py.bak', []), ('fresh/orch.py-x', []), ('fresh/.env', []), ('app/(auth)/x', []),
                       ('hooks', []), ('docs/api:v2.md', [16]), ('docs/api', []), ('docs/deep', [16]), ('docs/deep/', [16]), ('docs/deeper', []), ('docs', []), ('a/docs/deep', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
                       ('test_fresh/orch.py', []), ('my-fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('./', []), ('/', [])):
         out = checked(SPEC.replace('app/api.py` and new `app/new.py', name))[1]
@@ -384,6 +390,9 @@ with tempfile.TemporaryDirectory() as d:
     assert 'open PR #7' in checked(SPEC.replace('- `app/api.py` and new `app/new.py`', '- app/api.py.'))[1], 'without backticks'
     assert 'also changes lib/api.py, lib/b.py, lib/c.py, lib/d.py, lib/e.py, lib/f.py\n' in checked(SPEC.replace('app/new.py', 'lib/'))[1]
     assert 'open PR #7' in checked(SPEC.replace('## Files and interfaces\n', ''))[1]
+    with patch.dict(PRS[0], files=[{'path': 'app/x\nReady to hand over'}]):
+        out = checked(SPEC.replace('app/new.py', 'app/'))[1]
+        assert 'also changes app/x?Ready to hand over\n' in out and 'PARTLY READ: #7, #11, #15 can' in out, out
 
     with patch.object(plan, 'MAX_PRS', len(PRS)):
         assert f'PARTLY READ: only the newest {len(PRS)} open PRs' in checked(SPEC)[1]
