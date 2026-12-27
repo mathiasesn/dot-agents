@@ -23,8 +23,21 @@ HUMAN_SOURCES = {"typed", "queued", "suggestion_accepted"}
 BLOCKS = re.compile(r"<(system-reminder|pasted_content|ide_opened_file|ide_selection)\b.*?</\1\b[^>]*>", re.DOTALL)
 # Only at the start, where the app writes it: a message can also quote one.
 COMMAND = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-name>/?([^<\s]+)</command-name>", re.DOTALL)
+# What else the app writes in the user's rows, by name: a user can paste <my-element> too. Their own words can follow.
+APP_BLOCKS = re.compile(
+    r"\A(?:\s*<(command-(?:message|name|args)|local-command-[a-z]+|bash-(?:input|stdout|stderr)|task-notification|ci-monitor-event|side-sessions-event"
+    r"|preview-annotation-context|create-pr-command)\b[^>]*>.*?</\1\b[^>]*>)+\s*",
+    re.DOTALL,
+)
+# Its rows without a closing tag, and its notice.
+APP_TEXT = re.compile(r"<(?:artifact-content|bash|local-command)-|\[Request interrupted")
 # A short plain word after "**Token:**" is prose. A scheme is not: the secret comes after it.
 PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
+# A type hint: str, str | None, Dict[str, str]. From the first bracket to the last is one piece: matching each pair can take forever.
+NAMES = r"[\w.]+(?:\s*\|\s*[\w.]+)*"
+TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
+# What code reads or compares instead of a secret. A default value after the name can be one.
+NOT_A_VALUE = r"(?!None(?:[\s,;:)]|\Z)|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[][\"'][^\"'\n]*[\"'][)\]](?:[\s,;:)]|\Z))"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
@@ -40,8 +53,8 @@ SECRET = re.compile(
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
-    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]*(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*[\w.\[\]]+(?:\s*\|\s*[\w.\[\]]+)*\s+=(?!=)|[:=](?:`*(?![*`])|[*`]+(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?:`*(?![*`])|[*`]+(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)" + NOT_A_VALUE + r"(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
@@ -138,7 +151,8 @@ def collect(root: Path, since: datetime, project: str):
                 if command := COMMAND.match(text):
                     commands.append((path.stem, command[1]))
                     continue
-                if text and not text.startswith(("<", "[Request interrupted")):
+                text = APP_BLOCKS.sub("", text)
+                if text and not APP_TEXT.match(text):
                     messages.append((path.stem, text))
     return messages, answers, commands, bad
 

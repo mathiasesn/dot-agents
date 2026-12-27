@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -349,6 +350,8 @@ class RecallTests(unittest.TestCase):
             ("image", self.row("", message={"content": [image]}), "USER: [attachment]"),
             ("queued image", self.row("", kind="attachment", attachment=note), "USER: [attachment]"),
             ("arrow", self.row("<- that one"), "USER: <- that one"),
+            ("whole element", self.row("<user-card>a</user-card>"), "USER: <user-card>a</user-card>"),
+            ("element first", self.row("<my-element></my-element> does not render"), "USER: <my-element></my-element> does not render"),
             ("element", self.row("<my-button> does not render"), "USER: <my-button> does not render"),
             ("preview", self.row("<preview-annotation-context>noise</preview-annotation-context>\nyes, drop it"), "USER: yes, drop it"),
             ("editor", self.row("<ide_selection>noise</ide_selection>\nkeep it", entrypoint="claude-vscode", promptSource="sdk"), "USER: keep it"),
@@ -408,7 +411,62 @@ class RecallTests(unittest.TestCase):
         self.dialog("asking")
         self.log("newer", self.row("fix the docs", timestamp="2026-06-03T10:00:00.000Z"))
         rest = self.recall("--limit", "1")[1].split("open questions only")[1]
-        self.assertIn("- asking 2026-06-02\n  - 06-02T10:00 ASKED, NOT ANSWERED: Drop the old table?\n", rest)
+        self.assertIn("- asking 2026-06-02 migrate it\n  - 06-02T10:00 ASKED, NOT ANSWERED: Drop the old table?\n", rest)
+
+    def test_only_a_question_the_agent_ends_with_is_shown(self):
+        long = "\n".join(f"{n}. Option {n}: " + "rewrite the exporter " * 8 for n in range(1, 8))
+        for text, shown in [
+            ("Done. First one? Second one?", "Second one?"),
+            ("Shall I drop `a?`?", "Shall I drop `a?`?"),
+            (f"Looked at it.\n\nWhich one should I take?\n\n{long}", "Which one should I take? 1. Option 1"),
+            ("**Which one?**\n\n- a\n  with more\n- b\n", "**Which one?** - a with more - b"),
+            ("Two things:\n1. Drop the table?\n2. Keep the flag?", "Drop the table? 2. Keep the flag?"),
+            ("Apply this?\n```\ndrop table a;\n```", "Apply this?"),
+            ("All set. Want me to delete it? This can't be undone.", "Want me to delete it? This can't"),
+            ('He asked "why?" and I fixed it. All done.', None),
+            ("I ran `grep -c 'a? b' f`. All good.", None),
+            ("I ran this:\n\n```\ngrep 'a? b' f\n```\n\nAll checks pass.", None),
+            ("Why did it fail? The lock was stale. Fixed.", None),
+            ("Honestly? Not much changed.", None),
+            ("It uses user?.name now, or a ?? b. All done.", None),
+            ("Which one?\n- a\n- b\n\nI took a, and it works.", None),
+            ("## What changed?\n- the cache", None),
+        ]:
+            with self.subTest(text[:40]):
+                self.log("a", self.row("migrate it"), self.row(text, kind="assistant"))
+                for args in (("--limit", "0"), ()):
+                    out = self.recall(*args)[1]
+                    self.assertIn(shown or "", out)
+                    if args:
+                        self.assertEqual("agent's last question: " + (shown or "") in out, shown is not None)
+                # Not said twice when the last words have it.
+                self.assertEqual("last question" in out, "Option 7" in text)
+
+    def test_long_messages_are_searched_fast(self):
+        start = time.perf_counter()
+        for text in ("a " * 100_000, "a?b" * 60_000, "a? " * 60_000, "- a?\n" * 40_000, "`" * 100_001):
+            r.last_question(r.Session("a", last=(STAMP, "agent", text, None)))
+        self.assertLess(time.perf_counter() - start, 5)
+
+    def test_last_words_answered_elsewhere_say_so(self):
+        label = "agent's last words (the user replied elsewhere): Merge it?"
+        ask = self.row("Merge it?", kind="assistant")
+        for name, rows, shown in [
+            ("elsewhere", [ask, self.row("yes, merge it", cwd=self.other)], True),
+            ("here", [ask, self.row("yes, merge it")], False),
+            ("short", [ask, self.row("yes")], False),
+            ("open", [ask, self.row("/exit")], False),
+        ]:
+            with self.subTest(name):
+                self.log("a", self.row("tidy up"), *rows)
+                out = self.recall()[1]
+                self.assertEqual(label in out, shown)
+                self.assertIn("Merge it?", out)
+        self.log("a", self.row("tidy up"), ask)
+        self.age("a", 1_800_000_000)
+        self.log("fork", ask, self.row("yes, merge it"))
+        self.age("fork", 1_800_000_001)
+        self.assertIn(label, self.recall()[1])
 
     def test_plain_questions_of_sessions_shown_by_title_only(self):
         options = "1. Drop it. 2. Keep it behind a flag, " + "for now " * 40
@@ -443,7 +501,7 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn("last question", out)
         self.log("asking")
         self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), self.event("agent_message", message="Drop it?"))
-        self.assertIn("agent's last question: Drop it?", self.recall("--limit", "0")[1])
+        self.assertIn("- cdx 2026-06-02 migrate it\n  - 06-02T10:00 agent's last question: Drop it?", self.recall("--limit", "0")[1])
         said = [self.event("agent_message", message="Drop it?"), self.event("user_message", message="leave it")]
         self.codex("cdx", self.repo, *said)
         self.assertNotIn("last question", self.recall("--limit", "0")[1])
@@ -470,7 +528,7 @@ class RecallTests(unittest.TestCase):
         self.assertIn(line, both)
         self.assertNotIn("migrate it", both)
         self.assertNotIn("branches: early", both)
-        self.assertIn(f"- old 2026-05-01  #9\n  {line}", old)
+        self.assertIn(f"- old 2026-05-01 migrate it #9\n  {line}", old)
         self.assertIn("- #9 merged", old)
         self.assertEqual(out.count("NOT ANSWERED"), 2)
         for hidden in ("an old message", "leave it"):
@@ -644,6 +702,8 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.live_worktrees([str(self.repo)], prs), [f"{line}; PR #7 merged"])
         prs[0].update(state="OPEN", isDraft=True)
         self.assertEqual(r.live_worktrees([str(self.repo)], prs), [f"{line}; PR #7 draft"])
+        prs[0].update(state="CLOSED")
+        self.assertEqual(r.live_worktrees([str(self.repo)], prs), [f"{line}; PR #7 closed"])
         # Someone else's PR from a branch with the same name.
         self.assertEqual(r.live_worktrees([str(self.repo)], [self.pr(7, branch="main")]), [line])
 
@@ -769,6 +829,13 @@ class RecallTests(unittest.TestCase):
         trees = [str(self.repo), str(self.repo / "wt/side")]
         self.assertEqual(r.live_worktrees(trees, []), ["- every worktree and branch is clean and pushed"])
         (self.repo / "wt/note.txt").write_text("x")
+        self.assertIn("[main]: 1 uncommitted (wt/)", r.live_worktrees(trees, [])[0])
+        # Its name is not a pattern: wt/ab is work of the main checkout.
+        (self.repo / "wt/note.txt").unlink()
+        self.git("worktree", "add", "-q", "--detach", "wt/a[b]")
+        trees.append(str(self.repo / "wt/a[b]"))
+        self.assertEqual(r.live_worktrees(trees, []), ["- every worktree and branch is clean and pushed"])
+        (self.repo / "wt/ab").write_text("x")
         self.assertIn("[main]: 1 uncommitted (wt/)", r.live_worktrees(trees, [])[0])
 
     def test_a_failed_git_check_is_never_clean(self):

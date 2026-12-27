@@ -26,6 +26,8 @@ from pathlib import Path
 # Log parsing and secret masking are shared with /retro.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "retro" / "scripts"))
 from mine_sessions import (  # noqa: E402
+    APP_BLOCKS,
+    APP_TEXT,
     BLOCKS,
     COMMAND,
     HEADLESS,
@@ -52,12 +54,13 @@ HOUSEKEEPING = re.compile(
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
 NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
-# What the app writes in the user's rows: <bash-stdout>, <preview-annotation-context> and the like. The user's own words can follow.
-APP_BLOCKS = re.compile(r"\A(?:\s*<([a-z]+(?:-[a-z]+)+)\b[^>]*>.*?</\1\b[^>]*>)+\s*", re.DOTALL)
-# Its rows without a closing tag, and its notice.
-APP_TEXT = re.compile(r"<(?:artifact-content|bash|local-command)-|\[Request interrupted")
-# A sentence that ends in a question mark, which a URL's does not.
-QUESTION = re.compile(r"(?:[^.!?]|[.!?](?=\S))*\?(?![\w=&/])")
+# Code, where a question mark asks nothing.
+CODE = re.compile(r"(```|~~~).*?(?:\1|\Z)|`[^`\n]*`", re.DOTALL)
+SENTENCE = re.compile(r"\S(?:[^.!?]|[.!?](?![*_)]*(?:\s|\Z)))*(?:[.!?][*_)]*|\Z)")
+# A question the agent goes on to answer itself, or a single word: "Honestly? Not much."
+RHETORICAL = re.compile(r"\W*(?:(?:why|how|hvorfor|hvordan)\b|\S+\Z)", re.IGNORECASE)
+# A line of a list of options: a bullet, a number, a table row, or indented under one.
+OPTION = re.compile(r"\s+\S|[-*•]\s|\||\**\(?(?:\d{1,2}|[A-Za-z])[.)]")
 # Events that only help to decide which questions are open. They are never shown.
 HIDDEN = ("copied", "elsewhere", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
@@ -507,16 +510,38 @@ def open_questions(session: Session) -> list[str]:
     return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.open]
 
 
-def last_question(session: Session) -> list[str]:
-    """What the agent asked in plain text at the end of its last message, the options after it included."""
-    text = clean(session.last[2], sys.maxsize)[-700:] if session.last else ""
-    asked = list(QUESTION.finditer(text))
-    return [f"- {session.last[0][5:16]} agent's last question: {clean(text[asked[-1].start() :], 240)}"] if asked else []
+def last_question(session: Session) -> str:
+    """The plain-text question the agent's last message ends with, its options included. "" when it ends in anything else."""
+    text = redact(session.last[2]) if session.last else ""
+    # Without its code, but with every character in the same place.
+    plain = CODE.sub(lambda m: (" " if m[1] else "x") * len(m[0]), text)
+    at, start = len(plain), None
+    # From the end: past the options, to the last line that is not one.
+    for line in reversed(plain.splitlines(keepends=True)):
+        at -= len(line)
+        option = not line.strip() or OPTION.match(line)
+        asked = [m for m in SENTENCE.finditer(line) if re.search(r"(?<!\?)\?[*_)]*\Z", m[0])]
+        # A question ends its line, or has only a remark after it in the last one.
+        asked = [m for m in asked if m.end() == len(line.rstrip()) or not (option or RHETORICAL.match(m[0]))]
+        if asked and not line.lstrip().startswith(("#", ">")):
+            start = at + asked[-1].start()
+        if not option:
+            break
+    return "" if start is None else clean(text[start:], 240)
+
+
+def request(session: Session) -> str:
+    """The first thing the user asked for."""
+    return next((e[2] for e in session.events if e[1] in ("user", "answer") and not (SMALL_TALK.fullmatch(e[2]) or HOUSEKEEPING.fullmatch(e[2]))), "")
 
 
 def title_line(session: Session, slug: str) -> str:
-    head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title, 100)} {pr_names(session, slug)}".rstrip()
-    return "\n".join([head, *(f"  {line}" for line in open_questions(session) or last_question(session))])
+    # Codex gives its sessions no title.
+    head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
+    asked = open_questions(session)
+    if not asked and (question := last_question(session)):
+        asked = [f"- {session.last[0][5:16]} agent's last question: {question}"]
+    return "\n".join([head, *(f"  {line}" for line in asked)])
 
 
 def digest(session: Session, topic, slug: str) -> str:
@@ -541,11 +566,18 @@ def digest(session: Session, topic, slug: str) -> str:
     closing = said[-1] if said else None
     if topic and (on_topic := next((e for e in reversed(said[:-1]) if topic.search(e[2])), None)):
         out.append(f"- {on_topic[0][5:16]} agent on the topic: {around(on_topic[2], topic, 400)}")
-    if closing:
-        out.append(f"- {closing[0][5:16]} agent's last words: {clean(closing[2], 500, tail=True)}")
-    # A short reply ("no") to those last words.
     spoke = max((i for i, e in enumerate(session.events) if e[1] == "agent"), default=-1)
-    for at, kind, text in session.events[spoke + 1 :]:
+    after = session.events[spoke + 1 :]
+    if closing:
+        words = clean(closing[2], 500, tail=True)
+        # Answered in a fork or from another folder, so the reply is not in this block.
+        elsewhere = " (the user replied elsewhere)" if not session.last and last_reply(after) < 0 else ""
+        out.append(f"- {closing[0][5:16]} agent's last words{elsewhere}: {words}")
+        # Long options after a question push it out of those words.
+        if (question := last_question(session)).rstrip("…") not in words:
+            out.append(f"- {closing[0][5:16]} agent's last question: {question}")
+    # A short reply ("no") to those last words.
+    for at, kind, text in after:
         if kind in ("user", "answer") and SMALL_TALK.fullmatch(text):
             out.append(f"- {at[5:16]} {WHO[kind]} (after that): {clean(text, 240)}")
     return "\n".join(out + open_questions(session))

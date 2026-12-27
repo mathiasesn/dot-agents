@@ -69,7 +69,7 @@ class MineSessionsTests(unittest.TestCase):
     def test_messages_typed_in_vs_code(self):
         code = {"promptSource": "sdk", "entrypoint": "claude-vscode"}
         file = "<ide_opened_file>The user opened a.py</ide_opened_file>"
-        _, out, _ = self.run_main({"a": [row("1", f"{file}\nrename it", **code), row("2", "task done", origin={"kind": "peer"}, **code)], "b": [row("3", "rename it")]})
+        _, out, _ = self.run_main({"a": [row("1", f"{file}\nrename it", **code), row("2", "task done", origin={"kind": "peer"}, **code), row("4", "noise", promptSource="system", entrypoint="claude-vscode")], "b": [row("3", "rename it")]})
         self.assertIn("2 messages in 2 sessions", out)
         self.assertIn("2    2 sessions  rename it", out)
 
@@ -143,6 +143,16 @@ class MineSessionsTests(unittest.TestCase):
         self.assertIn("/retro", out)
         self.assertNotIn("/clear", out)
 
+    def test_words_next_to_what_the_app_writes(self):
+        block = "<preview-annotation-context>noise</preview-annotation-context>"
+        texts = [f"{block}\nrename it", "<user-card>a</user-card>", block, "<bash-stdout>noise</bash-stdout>", "<local-command-stdout>noise", "[Request interrupted by user]"]
+        sessions = {name: [row(f"{name}{i}", text) for i, text in enumerate(texts)] for name in "ab"}
+        _, out, _ = self.run_main(sessions)
+        self.assertIn("4 messages in 2 sessions", out)
+        self.assertIn("2 sessions  rename it", out)
+        self.assertIn("2 sessions  <user-card>", out)
+        self.assertNotIn("noise", out)
+
     def test_keeps_prose_about_secrets(self):
         for text in (
             "`GH_TOKEN` is unset in CI",
@@ -152,9 +162,16 @@ class MineSessionsTests(unittest.TestCase):
             "**Password:** never, ever reuse one",
             "deploy to ASIA_PACIFIC_SOUTHEAST_1",
             "the secret-key rotation",
+            "password = None",
+            'token = os.environ["GH_TOKEN"]',
+            'token = os.getenv("GH_TOKEN")',
         ):
             with self.subTest(text):
                 self.assertEqual(m.redact(text), text)
+
+    def test_keeps_a_default_of_none(self):
+        self.assertIn("None", m.redact("def f(token: str = None):"))
+        self.assertIn("os.Getenv", m.redact('token := os.Getenv("TOKEN")'))
 
     def test_masks_secrets(self):
         for text, secret in [
@@ -188,6 +205,12 @@ class MineSessionsTests(unittest.TestCase):
             ("'password' => 'fakevalue1'", "fakevalue1"),
             ('password: str = "fakevalue1"', "fakevalue1"),
             ('password: str | None = "fakevalue1"', "fakevalue1"),
+            ('password: Union[str, None] = "fakevalue1"', "fakevalue1"),
+            ('password: Dict[str, List[str]]="fakevalue1"', "fakevalue1"),
+            ('password: list[str] | dict[str, str] | None = "fakevalue1"', "fakevalue1"),
+            ('password: Annotated[str, Field(min_length=8)] = "fakevalue1"', "fakevalue1"),
+            ('token = os.getenv("TOKEN","fakevalue1")', "fakevalue1"),
+            ("password: None-fakevalue1", "fakevalue1"),
             ("login --password = fakevalue1", "fakevalue1"),
             ("login --password=fakevalue1", "fakevalue1"),
             ("secret-key: fakevalue1", "fakevalue1"),
@@ -220,6 +243,9 @@ class MineSessionsTests(unittest.TestCase):
     def test_a_long_separator_line_is_masked_fast(self):
         start = time.perf_counter()
         m.redact("-" * 20_000)
+        m.redact("secret_" * 5_000)
+        m.redact("token: str[]" * 5_000)
+        m.redact("password: " + "a[]|" * 5_000)
         self.assertLess(time.perf_counter() - start, 2)
 
     def test_empty_period_and_missing_root(self):
