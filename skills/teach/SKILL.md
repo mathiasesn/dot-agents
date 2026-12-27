@@ -1,6 +1,6 @@
 ---
 name: teach
-description: "Explains a change, a subsystem or the agent's own choices plainly, so a person actually understands it. Runs how and why and weaves what they find into one explanation, built up diagram by diagram. Use for 'teach me this', 'help me really understand X', 'convince me this fixes the cause'."
+description: "Use for 'teach me this', 'help me really understand X', 'convince me this fixes the cause'. Explains a change, a subsystem or the agent's own choices plainly, so a person actually understands it. Runs how and why and weaves what they find into one explanation, built up diagram by diagram."
 argument-hint: "<what to understand>"
 disable-model-invocation: true
 ---
@@ -24,8 +24,9 @@ For your own choices in this conversation, the record is the conversation: say w
 
 - **Smallest complete answer first.** A sentence or two that answers the question. Name the thing the way a senior engineer would say it out loud, then tie it to this case. In a conversation, stop there or after the next layer, and let them respond.
 - **Then build up:** the problem it solves, how it works, the deeper reasons, the edge cases. Walk through what happens when someone does the thing (opens a long chat, scrolls up). A list of functions and constants is reference, not teaching.
-- **Draw it in steps.** With three or more moving parts, draw a short series where each diagram redraws the last and adds one part: A to B, then B to C, then the way back. One diagram with everything in it is reference. A single simple point needs no diagram. Follow the format rules in `../show-me/SKILL.md`: a terminal shows Mermaid as raw source, so use text diagrams there. For something spatial, like layout, overlap or scroll position, make a small HTML page outside the repo, open it and give its full path.
+- **Draw it in steps.** With three or more moving parts, draw a short series where each diagram redraws the last and adds one part: A to B, then B to C, then the way back. One diagram with everything in it is reference. A single simple point needs no diagram. Follow the format rules in `../show-me/SKILL.md`: a terminal shows Mermaid as raw source, so use text diagrams there, each in a ```text block. For something spatial, like layout, overlap or scroll position, make a small HTML page outside the repo, open it and give its full path.
 - **Show the real thing** (the diff, the code, a run) when that lands faster than words.
+- **No section headers in the reply.** The steps above are directions to you. Join the layers with plain sentences.
 - **Keep it a conversation.** Offer to go deeper or move on, and follow their lead. With nobody there to answer, give the whole explanation and put the offer at the end.
 
 ## Wording
@@ -33,6 +34,6 @@ For your own choices in this conversation, the record is the conversation: say w
 - Plain spoken English in normal sentence case, short sentences, no em dashes. Tight, not terse: cut filler, keep the part that makes it click.
 - State the mechanism, not a metaphor or a preview of what is coming. Aim for this density: "Virtualization runs in two parts, one for rendering and one for loading from disk. When an item scrolls out past the buffer, both its DOM node and its in-memory data are evicted."
 - One name per concept, kept throughout.
-- No framing labels ("the key insight", "at its core", "TL;DR"), no "this is the tricky part", no quizzes, no tidy closers. These steps are directions to you, so don't print them as headers.
+- No framing labels ("the key insight", "at its core", "TL;DR"), no "this is the tricky part", no quizzes, no tidy closers.
 
-Reply with the explanation itself, never a report on what you did.
+Reply with the explanation itself, never a report on what you did. The one exception is the `git status` check from `how`: if files changed, or the check wasn't done, say so in one line.
