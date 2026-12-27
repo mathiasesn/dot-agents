@@ -473,7 +473,8 @@ def say_unfinished(old, reviews, is_open=True):
     elif old.get('submitted'):
         print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but '
               f"without the quote marks:\n{saved_draft(old['submitted']['text'], replies=False)}\n"
-              'Only a description the user settled themselves can go. For a new reply, finish this first, then run gather again for a second review.')
+              'Only a description the user settled themselves can go.'
+              + (' For a new reply, finish this first, then run gather again for a second review.' if is_open else ''))
     elif old.get('by_hand') and not is_open:
         print('UNFINISHED: you submitted a different review by hand. The PR is closed, so the only way to finish the round is to keep what you published: run accept.')
     elif old.get('by_hand'):
@@ -529,9 +530,10 @@ def gather(arg, dest):
         if any(old.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand')):
             reviews = snapshot.fetch_list(f'repos/{repo}/pulls/{n}/reviews')
             by_hand = find_sent(old, reviews)
-            if by_hand:
-                old.update(pending=None, by_hand={**(old.get('by_hand') or {}), by_hand['node_id']: old['text']})
-            say_unfinished(old, reviews, is_open=False)
+            if by_hand:  # nothing is saved, so the exact text can still be restored
+                print(f'UNFINISHED: {by_hand_problem(by_hand)}')
+            else:
+                say_unfinished(old, reviews, is_open=False)
             print(f'Use this JSON: {checkpoint}')
         return 4
     snapshot.need_full_history()
@@ -850,6 +852,9 @@ def unsent_problems(state, reviews):
         written = [r['body']] if r.get('body') else []
         written += [body for tid, cid, body in r['unsent']
                     if not cid or sent.get('ids', {}).get(tid) != cid or sent['replies'][tid] != body.replace('\r\n', '\n')]
+        if not ours and state.get('creating') and not r.get('body') and not r['unsent']:
+            return [f"you have an empty unsubmitted review, which post may have created before it lost GitHub's answer: {r['html_url']}. "
+                    'The author discards it on GitHub; then run post again']
         if not ours:
             return ['you have an unsubmitted review that this script did not start or cannot identify. Inspect it on GitHub first.']
         if written:
@@ -1132,8 +1137,8 @@ def post(path, draft, approved):
                 if key not in slots:
                     continue
                 i = slots[key]
-                # An identical retry tomorrow still belongs to the original log date.
-                if i == len(rows) or row != {**rows[i], 'date': row.get('date')}:
+                # An identical retry, tomorrow or from another clone, still belongs to the original row.
+                if i == len(rows) or row != {**rows[i], 'date': row.get('date'), 'repo': row.get('repo')}:
                     print(f'Log conflict: decision {i + 1} for {sent["url"]} already differs. Reconcile the draft with {LOG} and retry.')
                     return 1
                 recorded.add(key)
@@ -1249,11 +1254,11 @@ def discard(path):
 
 
 def module_names(path):
-    """What `python -m` calls a file: its last two parts, since a source root can come before them."""
+    """What `python -m` can call a file. A source root can come before the package, so only the end of the path counts."""
     if not path.endswith('.py'):
         return []
     parts = re.sub(r'/__(?:main|init)__$', '', path[:-3]).split('/')
-    return ['.'.join(parts[-2:]) if len(parts) > 1 else f'-m {parts[0]}']
+    return [f'-m {parts[-1]}', *(['.'.join(parts[-2:])] if len(parts) > 1 else [])]
 
 
 def ci_scripts(touched, base='HEAD'):

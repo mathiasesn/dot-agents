@@ -408,7 +408,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews[-1]['body'] = 'a summary by hand'
     assert 'did not start' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
     reviews[-1]['body'] = ''
-    assert 'cannot identify' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
+    assert 'The author discards it on GitHub; then run post again' in approved('post', state, draft)[1] and writes == ['addPullRequestReview']
     reviews.pop()  # the author inspected and discarded it on GitHub
     # New author comments stale the draft too. Re-gather before simulating an older matching reply.
     threads[0]['comments']['nodes'].append(say(10, 'me', 'Actually not fixed'))
@@ -451,6 +451,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert code == 1 and 'Log conflict' in text and not rnd.load(state)['done']
         assert json.loads(open(log).read()) == rows[0]
     write(original)
+    real_rows = rnd.log_rows
+    with patch.object(rnd, 'log_rows', lambda *a: [{**row, 'repo': 'clone-two'} for row in real_rows(*a)]):  # resumed from another clone
+        assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
+    rnd.save(state, {**rnd.load(state), 'done': False})
     assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
     # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
     comments += [{'id': 12, 'user': {'login': 'bo', 'type': 'User'}, 'body': 'this blocks merge', 'created_at': '2026-12-10T00:00:00Z'},
@@ -1542,6 +1546,16 @@ with tempfile.TemporaryDirectory() as tmp:
         text = go('gather', url, dest)[1]
         assert 'Threads to answer (1)' in text and 'what about four?' in text
 
+    # The answer to the creation is lost, then merged: post cannot finish that either.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone')
+    fail_on.append('lost id')
+    exits(approved, 'post', state, draft)
+    pr['state'] = 'MERGED'
+    code, text = go('gather', url, dest)
+    assert code == 4 and 'cannot finish it; to start over' in text and 'run check and post' not in text
+
     # Partly staged, then merged: nothing more is written, and check names the way out.
     world(one(), two())
     go('gather', url, dest)
@@ -1798,7 +1812,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert go('check', state, draft)[0] == (1 if by_hand else 0)  # nothing is left to push, so where the head is does not matter
         pr['state'] = 'MERGED'
         code, text = go('gather', url, dest)
-        assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text and 'draft what' not in text, text
+        assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text and 'draft what' not in text and 'second review' not in text, text
+        assert ('restores the exact text' in text) == by_hand
         if by_hand:
             assert go('accept', state)[0] == 0
             write('=== summary\n(accepted)\n=== log\n{"title": "a"}')
@@ -1807,6 +1822,23 @@ with tempfile.TemporaryDirectory() as tmp:
         polls.clear()
         code, text = go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])
         assert code == 0 and text.endswith('the PR is merged\n') and not polls, text
+
+    # Merged with a mistyped summary: restoring it works just as well. Once gather counted it as another review, only accept is left.
+    for regathered in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone')
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6
+        reviews[-1].update(state='COMMENTED', body='Dnoe')
+        if regathered:
+            go('gather', url, dest)
+        pr['state'] = 'MERGED'
+        text = go('gather', url, dest)[1]
+        assert ('the only way to finish the round is to keep what you published: run accept' in text) == regathered
+        if not regathered:
+            reviews[-1]['body'] = rnd.load(state)['text']['review_body']
+            assert 'the review is out' in go('gather', url, dest)[1] and approved('post', state, draft)[0] == 0
 
     # The review is out, commits are held back and a bot pushes: check still gives the token that finishes the round.
     world(one())
@@ -2032,7 +2064,8 @@ with tempfile.TemporaryDirectory() as tmp:
     os.makedirs('.github/workflows', exist_ok=True)
     commit('.github/workflows/build.yml', 'on: push\njobs:\n  build:\n    steps:\n      - run: python build.py && bash wrap.sh && python test_build.py\n')
     commit('wrap.sh', 'python helper.py\npython -m tools.gen && python -m top && python -m pack\n')
-    assert rnd.ci_scripts(['src/tools/gen.py', 'top.py', 'pack/__main__.py', 'tools/other.py']) == {'src/tools/gen.py', 'top.py', 'pack/__main__.py'}
+    run_as_module = {'src/tools/gen.py', 'top.py', 'src/top.py', 'pack/__main__.py', 'pack/__init__.py', 'src/pack/__main__.py', 'src/pack/__init__.py'}
+    assert rnd.ci_scripts([*run_as_module, 'tools/other.py', 'hel.py', 'src/hel.py']) == run_as_module
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
