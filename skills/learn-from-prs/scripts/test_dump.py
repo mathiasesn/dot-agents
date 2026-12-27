@@ -2,6 +2,7 @@
 """Regression tests for skills/learn-from-prs/scripts/dump.sh."""
 
 import os
+import signal
 import stat
 import subprocess
 import tempfile
@@ -64,6 +65,15 @@ case "$cmd $sub" in
     fi
     ;;
   "pr view")
+    if [ "${FAKE_GH_MODE:-}" = "fail_view" ]; then
+      echo "HTTP 502" >&2
+      exit 1
+    fi
+    if [ "${FAKE_GH_MODE:-}" = "kill_view" ]; then
+      echo "# partial"
+      kill "$(ps -o ppid= -p "$PPID" | tr -d ' ')" "$PPID"  # dump.sh, then its fetch subshell
+      exit 1
+    fi
     jq -r "$query" <<< '{"title":"PR","author":{"login":"alice"},"state":"MERGED","body":"body","reviews":[],"comments":[]}'
     ;;
   "api --paginate")
@@ -124,6 +134,18 @@ class DumpShTests(unittest.TestCase):
             "prev/repo\t9\tauthored\tme\tOPEN\tPrev\n",
         )
         self.assertEqual((outdir / "failed.txt").read_text(), "prev/repo#9\n")
+
+    def test_interrupted_fetch_removes_existing_index(self):
+        proc, outdir = self._run_dump("kill_view", ["acme/widget"], pre_create_index=True)
+        self.assertEqual(proc.returncode, -signal.SIGTERM, proc.stderr)
+        self.assertFalse((outdir / "index.tsv").exists(), "old index.tsv must not describe half-written dumps")
+        self.assertFalse((outdir / "failed.txt").exists())
+
+    def test_failed_pr_fetch_is_listed(self):
+        proc, outdir = self._run_dump("fail_view", ["acme/widget"], pre_create_index=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((outdir / "failed.txt").read_text(), "acme/widget#1\n")
+        self.assertIn("failed=1", proc.stdout)
 
     def test_null_and_empty_author_preserve_index_columns(self):
         proc, outdir = self._run_dump("null_author", ["acme/widget"])

@@ -29,6 +29,8 @@ fetch() {  # fetch <repo> <n>: one PR's dump; a failure is recorded, never fatal
   } > "$out/${repo//\//_}-$n.txt" 2>&1
   [ $ok = 1 ] || echo "$repo#$n" >> "$out/failed.txt.tmp"
 }
+# From here the old PR files are overwritten, so the old index no longer describes them.
+rm -f "$out/index.tsv" "$out/failed.txt"
 while IFS=$'\t' read -r repo n _; do
   fetch "$repo" "$n" &
   while [ "$(jobs -r | wc -l)" -ge 8 ]; do wait -n || true; done
