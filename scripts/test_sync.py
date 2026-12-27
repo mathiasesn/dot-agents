@@ -1,5 +1,6 @@
 """Tests for sync.py and the git hooks. Run: python3 scripts/test_sync.py"""
 
+import errno
 import importlib.util
 import json
 import os
@@ -134,6 +135,32 @@ class SyncTest(unittest.TestCase):
                 syncer.ensure_symlink(dst, src)
         self.assertEqual(dst.read_text(), "separate")
         self.assertEqual(syncer.actions, [])
+
+    def test_unexpected_inspection_errors_propagate_in_preview(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        syncer = module.Syncer(dry_run=True)
+        with patch.object(Path, "lstat", side_effect=OSError(errno.EIO, "io")):
+            with self.assertRaises(OSError) as caught:
+                syncer._can_inspect(self.home)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+
+    def test_preview_continues_past_file_as_parent(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        skills = codex / "skills"
+        skills.write_text("not a directory")
+        result = self.sync("--dry-run", "--only", "codex")
+        self.assertIn(f"cannot inspect {skills / 'handoff'}", result.stderr)
+        self.assertNotIn(f"{skills}/", result.stdout)
+        self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+        self.assertIn("Done.", result.stdout)
+        result = self.sync("--only", "codex", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("NotADirectoryError", result.stderr)
+        self.assertNotIn("Done.", result.stdout)
+        self.assertEqual(skills.read_text(), "not a directory")
 
     def test_preview_continues_past_inaccessible_parent(self):
         locked = self.home / "locked"

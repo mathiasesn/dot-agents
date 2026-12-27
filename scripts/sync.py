@@ -80,13 +80,13 @@ class Syncer:
     def _can_inspect(self, path: Path, *, follow_symlinks: bool = False) -> bool:
         try:
             path.stat() if follow_symlinks else path.lstat()
-        except PermissionError as e:
+        except (PermissionError, NotADirectoryError) as e:
             if not self.dry_run:
                 raise
             print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
             return False
         except OSError as e:
-            if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            if e.errno not in (errno.ENOENT, errno.ELOOP):
                 raise
         return True
 
