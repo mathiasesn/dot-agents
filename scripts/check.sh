@@ -55,6 +55,7 @@ if command -v skillevaluator >/dev/null; then
   out=$(mktemp)
   trap 'rm -rf "$se_out" "$out"' EXIT
   failed=0
+  shopt -s dotglob
   for skill_dir in skills/*; do
     [ -f "$skill_dir/SKILL.md" ] || continue
     if ! skillevaluator tier1 "$skill_dir" --no-llm -r cli -o "$se_out" \
@@ -66,6 +67,7 @@ if command -v skillevaluator >/dev/null; then
       echo "PASS: skillevaluator tier1 $skill_dir"
     fi
   done
+  shopt -u dotglob
   [ "$failed" -eq 0 ] || exit 1
 elif [ "${REQUIRE_SKILLEVALUATOR:-0}" = "1" ]; then
   echo "ERROR: skillevaluator not found on PATH" >&2
