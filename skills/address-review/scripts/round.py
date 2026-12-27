@@ -64,12 +64,14 @@ pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage 
 # and go test print: "=== FAILURES ===", "=== warnings summary ===", "=== RUN   TestFoo". Nor indented code: "    == replies)".
 WORD = r'(?:repl(?:y|ies)|summary|description|logs?)'
 TYPO = re.compile(rf'^[ \t]*(?:(?:^==|===+)[ \t]*{WORD}(?![\w/.-]).*|==+.*PRRT_.*|===+[ \t]*[a-z]+[ \t:]*|===+[^=\n]*[ \t]{WORD}[ \t:]*)$', re.MULTILINE | re.IGNORECASE)
+# A PR description has headings of its own, so there only a line that is a marker but for its punctuation, or names a thread.
+TYPO_IN_DESCRIPTION = re.compile(r'[ \t]*==+(?:[ \t]*(?:summary|description|log)[ \t:=]*|.*PRRT_.*)', re.IGNORECASE)
 FEEDS = ('thread', 'review', 'comment')
 STAMP = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
 POINT = rf'(?:{STAMP})?(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{{12}})*(?: from: {STAMP})?)?'
 SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \| ({POINT}))? -->\s*\Z')
 # What a push can run before anyone has read it can't be listed by name: every tool brings its own files. So the other way
-# around: only plain source, docs and data count as ordinary. Any other kind of file asks first.
+# around: only plain source, docs and tabular data count as ordinary. Any other kind of file asks first.
 PLAIN = re.compile(r'\.(?:py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|astro|css|scss|sass|less|html?|go|rs|java|kt|scala|swift|c|h|cc|cpp|cxx|hpp|m|mm|rb|php|cs|fs|vb|ex|erl|lua|r|jl|dart'
                    r'|hs|ml|clj|zig|sql|graphql|proto|md|mdx|rst|adoc|csv|tsv|jsonl|snap|po|png|jpe?g|gif|svg|ico|webp|pdf|woff2?|ttf|mp[34])$'
                    r'|(?:^|/)(?:README|LICENSE|NOTICE|CHANGELOG|AUTHORS|\.gitignore|\.editorconfig)$', re.IGNORECASE)
@@ -216,10 +218,10 @@ def excerpt(t, head):
     if text.returncode and not removed and t['line']:
         return '    (the file is gone at the PR head)'
     if removed or not t['line']:
-        hunk = (t['comments']['nodes'][0].get('diffHunk') or '').splitlines()[-AROUND:]
+        hunk = (t['comments']['nodes'][0].get('diffHunk') or '').split('\n')[-AROUND:]
         why = 'on a removed line' if removed else 'outdated: find it by content'
         return f'    ({why}. Written on:)\n' + '\n'.join('    ' + x for x in hunk)
-    lines = text.stdout.splitlines()
+    lines = text.stdout.removesuffix('\n').split('\n')  # as git counts: splitlines also breaks on a form feed
     lo, hi = max(1, t['line'] - AROUND), min(len(lines), t['line'] + AROUND)
     return '\n'.join(f"    {i}{'>' if i == t['line'] else ' '} {lines[i - 1]}" for i in range(lo, hi + 1))
 
@@ -705,7 +707,7 @@ def parse_draft(text):
                 sys.exit(f'draft: "=== {head}" is there twice')
             sections[head] = []
             continue
-        elif TYPO.fullmatch(line):
+        elif (TYPO_IN_DESCRIPTION if head == 'description' else TYPO).fullmatch(line):
             under = f' under "=== {head}"' if head else ''
             sys.exit(f'draft: "{line.strip()}"{under} is not a marker, and would be posted as text')
         sections.setdefault(head, []).append(line)

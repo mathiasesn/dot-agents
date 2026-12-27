@@ -54,6 +54,10 @@ for typo in ('=== summary ===', '=== reply', '=== replies T1', '=== Description:
 for quoted in ('=== RUN   TestFoo', '=== FAILURES ===', '===== test session starts =====', '=== short test summary info ===', '=== warnings summary ===',
                '=== RUN   TestFoo/summary', '=== logs/app.py ===', 'a == b', '        == replies)'):
     assert quoted in rnd.parse_draft(f'=== summary\nDone\n{quoted}\nx')[1]['summary']
+for heading in ('=== Audit log', '== Summary of changes ==', '== Replies ==', '=== Usage'):
+    assert heading in rnd.parse_draft(f'=== summary\nDone\n=== description\nIntro\n{heading}\nx')[1]['description']
+for typo in ('== summary', '==== Log ===', '===description:', '=== rely PRRT_1'):
+    assert 'not a marker' in exits(rnd.parse_draft, f'=== summary\nDone\n=== description\nIntro\n{typo}\nx'), typo
 assert 'draft: "=== replies PRRT_1" is not' in exits(rnd.parse_draft, '=== replies PRRT_1')
 assert rnd.parse_draft('=== summary\nTitle\n=====\na === b')[1]['summary'].endswith('a === b')
 assert 'ambiguous' in exits(rnd.parse_draft, '=== summary\n```example```\n=== log\nprivate\n```')
@@ -1119,6 +1123,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'NOTHING TO DO' not in text and 'after mark' in text
     gone = thread('T1', [{**say(1, 'ann', 'x'), 'diffHunk': '+old code'}], path='deleted.txt', line=None)
     assert '+old code' in rnd.excerpt(gone, fixed)
+    paged = commit('paged.txt', 'a\fb\x1dc\nmarked\nlast\n')
+    assert rnd.excerpt(thread('T1', [say(1, 'ann', 'x')], path='paged.txt', line=2), paged).endswith('    2> marked\n    3  last')
+    g('reset', '-q', '--hard', 'HEAD~1')
     assert 'file is gone' in rnd.excerpt(thread('T1', [say(1, 'ann', 'x')], path='deleted.txt', line=1), fixed)
     with open(ctx, 'w') as f:
         f.write('## Intent\n\nno discussion heading yet\n')
@@ -1156,6 +1163,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'late blocker' in go('gather', url, dest)[1]
     assert approved('post', state, draft)[0] == 0 and reviews[-1]['body'] == prepared
     assert 'late blocker' in go('gather', url, dest)[1]
+
+    # The hidden line names only comments from the PR's last update on, however many came before. It has to fit in a review body.
+    world()
+    pr['updatedAt'] = '2026-12-03T00:00:00Z'
+    comments.extend({'id': i, 'user': {'login': 'bo'}, 'body': f'page {i}', 'created_at': f'2026-12-0{i}T00:00:00Z'} for i in (1, 2, 3, 4))
+    go('gather', url, dest)
+    assert rnd.re.findall(r'comment-(\d)-', rnd.load(state)['marker']) == ['3', '4']
+    del pr['updatedAt']
 
     # A comment changes after its page was read but before a newer page advanced the checkpoint.
     world()
