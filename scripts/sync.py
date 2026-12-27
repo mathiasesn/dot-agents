@@ -7,11 +7,13 @@ Backs up any replaced non-symlink files/dirs to ~/.dot-agents-backup/<timestamp>
 
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,8 +95,20 @@ class Syncer:
         old = dst.readlink() if dst.is_symlink() else None
         if old == src:
             return
-        if dst.name == src.name and dst.parent.resolve() == src.parent.resolve():
-            return
+        if dst.name == src.name:
+            try:
+                if dst.parent.samefile(src.parent):
+                    return
+                src_stat, dst_stat = src.lstat(), dst.lstat()
+                if os.path.samestat(src_stat, dst_stat) and (
+                    stat.S_ISDIR(src_stat.st_mode) or src_stat.st_nlink == 1
+                ):
+                    return
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                if e.errno != errno.ELOOP:
+                    raise
         if old is not None:
             if self.dry_run:
                 self.log(f"  [dry-run] relink {dst} (was -> {old}) -> {src}")
