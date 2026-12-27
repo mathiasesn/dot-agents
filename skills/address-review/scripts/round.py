@@ -69,24 +69,23 @@ STAMP = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
 POINT = rf'(?:{STAMP})?(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{{12}})*(?: from: {STAMP})?)?'
 SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \| ({POINT}))? -->\s*\Z')
 # What a push can run before anyone has read it can't be listed by name: every tool brings its own files. So the other way
-# around: only plain source, docs, text and data count as ordinary. Any other kind of file asks first.
-PLAIN = re.compile(r'\.(?:py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|astro|css|scss|sass|less|html?|go|rs|java|kt|scala|swift|c|h|cc|cpp|cxx|hpp|m|mm|rb|php|cs|fs|vb|exs?|erl|lua|r|jl|dart'
-                   r'|hs|ml|clj|zig|sql|graphql|proto|md|mdx|rst|txt|adoc|csv|tsv|jsonl|snap|po|png|jpe?g|gif|svg|ico|webp|pdf|woff2?|ttf|mp[34])$'
+# around: only plain source, docs and data count as ordinary. Any other kind of file asks first.
+PLAIN = re.compile(r'\.(?:py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|astro|css|scss|sass|less|html?|go|rs|java|kt|scala|swift|c|h|cc|cpp|cxx|hpp|m|mm|rb|php|cs|fs|vb|ex|erl|lua|r|jl|dart'
+                   r'|hs|ml|clj|zig|sql|graphql|proto|md|mdx|rst|adoc|csv|tsv|jsonl|snap|po|png|jpe?g|gif|svg|ico|webp|pdf|woff2?|ttf|mp[34])$'
                    r'|(?:^|/)(?:README|LICENSE|NOTICE|CHANGELOG|AUTHORS|\.gitignore|\.editorconfig)$', re.IGNORECASE)
 # Plain by extension, but a tool loads or runs them by name.
 LOADED = re.compile('(?:^|/)(?:' + '|'.join((
     r'\.(?!gitignore$|editorconfig$|github/.*\.md$)[^/]+(?:/|$)',  # any dot file or folder: CI, hooks, agents, tool settings
-    r'[^/]+\.conf(?:ig)?\.[cm]?[jt]sx?$',
+    r'[^/]+\.(?:conf|config|setup|workspace)\.[cm]?[jt]sx?$',
     r'(?i:(?:docker|make|gulp|grunt|nox|fab|danger|mage|rake|jake)file)\.[^/]+$',
-    r'(?:setup|hatch_build|tasks|conf)\.py$', r'build\.(?:rs|zig)$', r'mix\.exs$', r'Package\.swift$',
-    r'requirements(?:/[^/]*|[^/]*)\.txt$', r'CMakeLists\.txt$',
+    r'(?:setup|hatch_build|tasks|conf)\.py$', r'build\.(?:rs|zig)$', r'Package\.swift$',
+    r'main\.go$', r'__main__\.py$',  # run by the name of their folder, or a dot
 )) + ')')
 NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|CODEOWNERS|LICENSE)$')
 # Only names that a test runner collects: gen_spec.py is a script.
 TEST = re.compile(r'(?:^|/)(?:tests?/|test_[^/]*\.py$)|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|_spec\.rb$')
 # Changed files that nothing can run, wherever they are named.
 DOC = re.compile(r'\.(?:md|rst|png|jpe?g|gif|svg|ico|webp|pdf)$', re.IGNORECASE)
-JS = re.compile(r'\.[cm]?[jt]sx?$')
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
 
 
@@ -1278,40 +1277,36 @@ def sensitive(path):
     return bool(LOADED.search(path)) or not PLAIN.search(path)
 
 
-def js_name(path):
-    """The name that node can run a file by: without its extension, and a folder for its index file."""
-    return os.path.basename(re.sub(r'/index$', '', JS.sub('', path))) if JS.search(path) else ''
-
-
-def module_parts(path):
-    """The name that `python -m` can call a file by. A source root can come before the package, so only its end counts."""
-    return re.sub(r'/__(?:main|init)__$', '', path[:-3]).split('/')[-2:] if path.endswith('.py') else []
+def run_names(path):
+    """What CI can call a file by: its name without extension, which also fits a module, an entry point or compiled output.
+    A file that stands for its folder goes by the folder's name."""
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    if stem in ('index', 'main', '__init__', '__main__'):  # too common as a word
+        return [n for n in (stem + '.', os.path.basename(folder)) if n]
+    return [stem]
 
 
 def ci_scripts(touched, base='HEAD'):
     """Flag likely entry points even when CI calls them indirectly or builds a path at runtime. CI runs the merge with
-    the base, so what the base calls counts too."""
-    candidates = [p for p in touched if not DOC.search(p) and not TEST.search(p)]
-    if not candidates:
+    the base, so what the base calls counts too. How each tool names its scripts can't be listed, so any mention counts."""
+    names = {p: run_names(p) for p in touched if not DOC.search(p) and not TEST.search(p)}
+    if not names:
         return set()
-    names = {os.path.basename(p) for p in candidates} | {part for p in candidates for part in [*module_parts(p)[-1:], js_name(p)] if part}
-    patterns = [arg for name in ('-m', *sorted(names)) for arg in ('-e', name)]  # -m can be on the line before its module
+    patterns = [arg for name in sorted({n for found in names.values() for n in found}) for arg in ('-e', name)]
     refs = git('grep', '-IzF', *patterns, 'HEAD', base, '--', ':/', check=False)
     if refs.returncode not in (0, 1):
-        return set(candidates)  # can't rule out a CI invocation
+        return set(names)  # can't rule out a CI invocation
     called = ''
     for line in refs.stdout.split('\n'):  # <ref>:<path> NUL <text>
         name, _, text = line.partition('\0')
         path = name.partition(':')[2]
         if sensitive(path) and not NOT_RUN.search(path):
             called += text + '\n'
-    def as_module(p):  # also -mtool, -Im tool, and lists: "-m", "tool"
-        parts = module_parts(p)
-        return (len(parts) > 1 and '.'.join(parts) in called) or (parts and re.search(
-            rf'(?<![\w-])-[A-Za-z]*m[\s"\'\\,\[\]-]*{re.escape(parts[-1])}\b', called))
-    def by_node(p):  # node tools/gen
-        return js_name(p) and re.search(rf'\b(?:node|nodemon|tsx|ts-node|bun|deno)\b[^\n&|;]*[\s/"\']{re.escape(js_name(p))}(?![\w.-])', called)
-    return {p for p in candidates if os.path.basename(p) in called or as_module(p) or by_node(p) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+
+    def mentioned(name):  # also python -mtool
+        return re.search(rf'(?:(?<!\w)|-\w*m){re.escape(name)}' + ('' if name.endswith('.') else r'(?!\w)'), called)
+    return {p for p, found in names.items() if any(map(mentioned, found)) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
 
 
 def auto_push_blocks(state, head, now):

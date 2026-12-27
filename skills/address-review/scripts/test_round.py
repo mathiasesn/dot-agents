@@ -2083,7 +2083,7 @@ with tempfile.TemporaryDirectory() as tmp:
     g('reset', '-q', '--hard', fixed)
 
     g('reset', '-q', '--hard', workflow)
-    g('mv', '.github/workflows/ci.yml', 'ordinary.txt')
+    g('mv', '.github/workflows/ci.yml', 'ordinary.csv')
     g('commit', '-qm', 'move workflow')
     with patch.object(rnd.snapshot, 'gh', fake_gh):
         assert '.github/workflows/ci.yml' in str(rnd.auto_push_blocks(rnd.load(state), workflow, ([], [], [])))
@@ -2116,7 +2116,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Every shared branch asks, and so does a PR whose head is its own base.
     world()
     go('gather', url, dest)
-    commit('ordinary.txt', 'change')
+    commit('ordinary.csv', 'change')
 
     def blocks(since=fixed, **changed):
         saved = rnd.load(state)
@@ -2135,15 +2135,15 @@ with tempfile.TemporaryDirectory() as tmp:
     base_was = g('rev-parse', 'refs/remotes/origin/main')
     g('switch', '-q', '--detach', base_was)
     os.makedirs('.github/workflows', exist_ok=True)
-    commit('.github/workflows/base.yml', 'on: pull_request\njobs:\n  x:\n    steps:\n      - run: ./run_all\n')
+    commit('.github/workflows/base.yml', 'on: pull_request\njobs:\n  x:\n    steps:\n      - run: python run_all.py\n')
     g('update-ref', 'refs/remotes/origin/main', commit('uv.lock', 'base\n'))
     g('switch', '-q', 'fix/a')
     g('merge', '-q', '--no-ff', '-m', 'merge base', 'refs/remotes/origin/main')
-    commit('ordinary.txt', 'change')
+    commit('ordinary.csv', 'change')
     assert not blocks()
     g('reset', '-q', '--hard', fixed)
-    commit('run_all', 'changed\n')
-    assert '(run_all)' in blocks()
+    commit('run_all.py', 'changed\n')
+    assert '(run_all.py)' in blocks()
     g('reset', '-q', '--hard', fixed)
     ours = commit('uv.lock', 'ours\n')
     real_run(['git', 'merge', '-q', 'refs/remotes/origin/main'], capture_output=True, check=False)
@@ -2167,10 +2167,14 @@ with tempfile.TemporaryDirectory() as tmp:
                        ('ci.yml', 'run: python -mtool'), ('ci.yml', 'args:\n  - -m\n  - tool'), ('ci.yml', "run: python -m 'tool.sub'")):
         commit(name, line + '\n')
         assert rnd.ci_scripts(['src/tool.py', 'src/too.py', 'src/other.py']) == {'src/tool.py'}, line
-        commit(name, 'run: git commit -m "x" && ls --system tool && pip install my-m tool\n')
+        commit(name, 'run: pip install toolbox && python my_tool.py\n')
         assert not rnd.ci_scripts(['src/tool.py']), line
-    commit('node.yml', 'run: node tools/gen && tsx "./job" && node lib && node elsewhere.js && echo skip\n')
-    assert rnd.ci_scripts(['tools/gen.js', 'job.ts', 'lib/index.mjs', 'skip.ts', 'gen.test.js', 'tools/generate.js', 'src/elsewhere.ts']) == {'tools/gen.js', 'job.ts', 'lib/index.mjs'}
+    commit('node.yml', 'run: tsx "./job" && node lib && node dist/compiled.js && node \\\n  tools/split\nbranches: [main]\n')
+    commit('pyproject.toml', '[project.scripts]\nmytool = "entry:start"\n')
+    called = {'job.ts', 'lib/index.mjs', 'src/compiled.ts', 'tools/split.js', 'entry.py', 'mytool.py'}
+    assert rnd.ci_scripts([*called, 'gen.test.js', 'splitter.js', 'web/index.ts', 'src/main.ts']) == called
+    commit('node.yml', 'run: node dist/main.js\n')
+    assert rnd.ci_scripts(['src/main.ts', 'web/index.ts']) == {'src/main.ts'}
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
@@ -2179,8 +2183,8 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
-    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'src/a.tsx', 'README', 'x/LICENSE', 'src/profile.py', 'src/upload_file.py', 'logo.PNG', '.gitignore', 'a/.editorconfig', '.github/ISSUE_TEMPLATE/bug.md',
-                 'src/makefiles.py', 'src/environment.py', 'src/lockfile.txt'):
+    for path in ('docs/prod.rst', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'src/a.tsx', 'README', 'x/LICENSE', 'src/profile.py', 'src/upload_file.py', 'logo.PNG', '.gitignore', 'a/.editorconfig', '.github/ISSUE_TEMPLATE/bug.md',
+                 'src/makefiles.py', 'src/environment.py', 'src/lockfile.py', 'cmd/domain.go'):
         assert not rnd.sensitive(path), path
     for path in '''
         .appveyor.yml .babelrc.js .cargo/config .claude/skills/a.md .devcontainer/devcontainer.json .drone.yml .envrc .eslintrc
@@ -2201,6 +2205,7 @@ with tempfile.TemporaryDirectory() as tmp:
         x.config.cjs x.config.js x.config.mts x.config.tsx x.jenkinsfile x/GNUmakefile
         Dockerfile-gpu Dockerfile_gpu Dockerfile.go cloudbuild-prod.yaml cloudbuild.prod.yaml buildspec-test.yml lefthook-local.yml Taskfile-ci.yml
         fastlane/Fastfile Earthfile SConstruct SConscript magefile.go Makefile.am karma.conf.js hatch_build.py tasks.py docs/conf.py fabfile.py
+        dev-requirements.txt constraints.txt config/config.exs vitest.workspace.ts jest.setup.js main.go cmd/gen/main.go tools/gen/__main__.py
         dangerfile.ts Jakefile.js rakefile.rb makefile.py unknown.tool NEWTOOL data/values.json x.tf vendor/lib.so
     '''.split():
         assert rnd.sensitive(path), path
@@ -2212,7 +2217,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rnd.ci_scripts([f'run_{i}', 'other']) == {f'run_{i}'}, runner
     commit('names.sh', 'test -f SKILL.md && test -f logo.PNG\n')
     assert not rnd.ci_scripts(['x/SKILL.md', 'logo.PNG'])
-    for i, other in enumerate(('.github/CODEOWNERS', 'LICENSE', 'notes.txt', '.claude/notes.md', 'package-lock.json')):  # these run nothing
+    for i, other in enumerate(('.github/CODEOWNERS', 'LICENSE', 'notes.csv', '.claude/notes.md', 'package-lock.json')):  # these run nothing
         os.makedirs(os.path.dirname(other) or '.', exist_ok=True)
         commit(other, f'idle_{i}\n')
         assert not rnd.ci_scripts([f'idle_{i}']), other
@@ -2226,7 +2231,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The remote advertises fix/a even when origin/HEAD is absent or points at main.
     g('-C', '../o/r', 'symbolic-ref', 'HEAD', 'refs/heads/fix/a')
     go('gather', url, dest)
-    commit('ordinary.txt', 'change')
+    commit('ordinary.csv', 'change')
     write('=== reply T1\nFixed\n=== summary\nDone')
     for cached in ('--delete', 'main'):
         g('remote', 'set-head', 'origin', cached)
