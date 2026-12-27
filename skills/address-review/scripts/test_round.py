@@ -96,6 +96,13 @@ for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestR
                 '{"data":{"addPullRequestReviewThreadReply":{"comment":null}},"errors":[{"type":"FORBIDDEN"}]}'):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{addPullRequestReviewThreadReply(input:{})}')
+# Turned away before anything ran: safe to retry. Any other message leaves the outcome open.
+for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}, True), ({'message': 'Bad credentials', 'status': '401'}, True),
+                         ({'message': 'You have exceeded a secondary rate limit. Wait.'}, True), ({'message': 'API rate limit exceeded for user'}, True),
+                         ({'message': 'Server Error'}, False), ({'data': {'x': None}, 'message': 'Bad credentials'}, False)):
+    with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, json.dumps(payload), '')):
+        assert ('GitHub rejected the write' in exits(rnd.gql, 'mutation{x(input:{})}')) == refused, payload
+        assert 'outcome uncertain' in exits(rnd.gql, 'query{x}') or 'errors' in payload
 for payload, rc in (('{"data":{"x":{"id":"1"}}}', 1), ('{"data":{"x":null}}', 0), ('{"data":{"x":{"id":"1"}},"errors":[{"message":"m"}]}', 0)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], rc, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{x(input:{})}')
@@ -452,8 +459,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert json.loads(open(log).read()) == rows[0]
     write(original)
     real_rows = rnd.log_rows
-    with patch.object(rnd, 'log_rows', lambda *a: [{**row, 'repo': 'clone-two'} for row in real_rows(*a)]):  # resumed from another clone
+    with (patch.object(rnd, 'log_rows', lambda *a: [{**row, 'repo': 'clone-two'} for row in real_rows(*a)]),  # resumed from another clone
+          patch.object(rnd.fcntl, 'flock', wraps=rnd.fcntl.flock) as lock):  # every PR's round writes this file
         assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
+        assert [c.args[1] for c in lock.call_args_list] == [rnd.fcntl.LOCK_EX]
     rnd.save(state, {**rnd.load(state), 'done': False})
     assert approved('post', state, draft)[0] == 0 and len(open(log).readlines()) == 1
     # Written while the draft waited, so older than my review: still on the next round's list, also after my own comment.
@@ -550,6 +559,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all('publishedAt' in query for query in (rnd.snapshot.THREADS, rnd.snapshot.REPLIES))
     tied['comments']['nodes'][0]['publishedAt'] = '2026-12-12T00:00:00Z'
     assert rnd.unread(tied, '2026-12-10T00:00:00Z', 'me')
+
+    # A comment that the last round covered comes back only when the URL names it.
+    world(revs=[seen(2, 'me', '2026-12-06')])
+    comments.extend({'id': i, 'user': {'login': 'bo', 'type': 'User'}, 'body': body, 'created_at': '2026-12-02T00:00:00Z'} for i, body in ((40, 'first remark'), (41, 'second remark')))
+    text = go('gather', url, dest)[1]
+    assert 'first remark' not in text and 'NOTHING TO DO' in text
+    text = go('gather', url + '#issuecomment-40', dest)[1]
+    assert 'first remark' in text and 'second remark' not in text and 'NOTHING TO DO' not in text
 
     # A new comment in a resolved thread is shown in full. In a first round, threads that were settled without me are not.
     world(thread('T3', [say(4, 'ann', 'crash'), {**say(5, 'ann', 'STILL CRASHES'), 'createdAt': '2026-12-10T00:00:00Z'}], resolved=True),
@@ -1816,6 +1833,7 @@ with tempfile.TemporaryDirectory() as tmp:
         code, text = go('gather', url, dest)
         assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text and 'draft what' not in text and 'second review' not in text, text
         assert ('restores the exact text' in text) == by_hand
+        assert not by_hand or 'before any other gather' in text
         if by_hand:
             assert go('accept', state)[0] == 0
             write('=== summary\n(accepted)\n=== log\n{"title": "a"}')
@@ -1834,7 +1852,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert approved('post', state, draft)[0] == 6
         reviews[-1].update(state='COMMENTED', body='Dnoe')
         if regathered:
-            go('gather', url, dest)
+            assert 'restoring its text no longer finishes it' in go('gather', url, dest)[1]
         pr['state'] = 'MERGED'
         text = go('gather', url, dest)[1]
         assert ('the only way to finish the round is to keep what you published: run accept' in text) == regathered
@@ -1855,14 +1873,24 @@ with tempfile.TemporaryDirectory() as tmp:
             reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
         g('switch', '-q', 'base-work')
         assert 'run this from its worktree' in go('check', state, draft)[1]
+        if not submitted:
+            write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nbadsha')
+            assert 'description: - banned word' in go('check', state, draft)[1]
+            pr['state'] = 'MERGED'
+            assert go('check', state, draft)[0] == 0
+            write('=== reply T1\nFixed\n=== summary\nDone')
         pr['state'] = 'MERGED'
         code, text = go('check', state, draft)
         assert code == 0 and 'Commits to push:\nnone' in text, text
         assert approved('post', state, draft)[0] == 0
-        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+        # The checkout may lack the commits that the description names. The author applies the edit, or drops it.
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nbadsha')
         rnd.save(state, {**rnd.load(state), 'done': False})
+        assert go('check', state, draft)[0] == 0
         code, text = approved('post', state, draft)
-        assert code == 1 and 'the PR is merged now' in text and 'worktree' not in text
+        assert code == 1 and 'They apply it on GitHub, or take' in text and 'worktree' not in text
+        pr['body'] = 'badsha'
+        assert approved('post', state, draft)[0] == 0
 
     # The review is out, commits are held back and a bot pushes: check still gives the token that finishes the round.
     world(one())
@@ -2105,7 +2133,8 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
     assert not rnd.SENSITIVE.search('docs/prod.txt')
-    for path in ('netlify.toml', 'vercel.json', 'render.yaml', 'amplify.yml', 'fly.toml', 'wrangler.jsonc', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
+    for path in ('.gitmodules', 'deno.json', 'deno.lock', 'mix.exs', 'app/app.csproj', 'Directory.Packages.props', 'packages.lock.json', 'NuGet.Config', 'Package.swift',
+                 'pubspec.yaml', 'environment.yml', '.mise.toml', '.tool-versions', 'flake.lock', 'netlify.toml', 'vercel.json', 'render.yaml', 'amplify.yml', 'fly.toml', 'wrangler.jsonc', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
                  '.woodpecker.yml', '.woodpecker/test.yaml', '.semaphore/semaphore.yml', '.teamcity/settings.kts', 'requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path

@@ -76,6 +76,8 @@ SENSITIVE = re.compile(
     r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook[^/]*\.ya?ml$|tox\.ini$|noxfile\.py$|(?i:\.?taskfile[^/]*\.ya?ml)$|'
     r'azure-pipelines[^/]*\.ya?ml$|bitbucket-pipelines\.ya?ml$|(?:cloudbuild|buildspec)[^/]*\.(?:ya?ml|json)$|\.?appveyor\.ya?ml$|\.drone\.ya?ml$|'
     r'netlify\.toml$|vercel\.json$|render\.ya?ml$|amplify\.ya?ml$|fly\.toml$|wrangler\.(?:toml|jsonc?)$|\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
+    r'\.gitmodules$|deno\.(?:jsonc?|lock)$|mix\.(?:exs|lock)$|[^/]+\.(?:cs|fs|vb)proj$|Directory\.[^/]+\.(?:props|targets)$|packages\.(?:config|lock\.json)$|(?i:nuget\.config)$|'
+    r'Package\.(?:swift|resolved)$|pubspec\.(?:yaml|lock)$|environment\.ya?ml$|\.?mise\.toml$|\.tool-versions$|flake\.(?:nix|lock)$|'
     r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
@@ -106,9 +108,13 @@ def gql(query, **variables):
     match = re.search(r'\{(\w+)\(input:', query)
     mutation = match and match[1]
     if (isinstance(errors, list) and errors and data in (None, {}, {mutation: None})
-            and all(isinstance(e, dict) and e.get('type') in ('FORBIDDEN', 'UNAUTHORIZED')
+            and all(isinstance(e, dict) and e.get('type') in ('FORBIDDEN', 'UNAUTHORIZED', 'RATE_LIMITED')
                     and e.get('path') in (None, [], [mutation]) for e in errors)):
-        raise RejectedWrite(f"GitHub rejected the write ({errors[0]['type']}). Correct access and retry the same command.")
+        raise RejectedWrite(f"GitHub rejected the write ({errors[0]['type']}). Correct access, or wait for the rate limit, and retry the same command.")
+    # Turned away before GitHub ran anything: the answer is only a message.
+    message = response.get('message') if isinstance(response, dict) and not response.keys() & {'data', 'errors'} else None
+    if mutation and isinstance(message, str) and re.match(r'Bad credentials|(?:You have exceeded a secondary|API) rate limit', message):
+        raise RejectedWrite(f'GitHub rejected the write ({message[:200]}). Correct access, or wait for the rate limit, and retry the same command.')
     if r.returncode or errors or not isinstance(data, dict) or not any(data.values()):
         sys.exit(f'GitHub write outcome uncertain: {(r.stderr or r.stdout).strip()[:500]}\n'
                  'Inspect the pending review in GitHub with the author. Do not resend unconfirmed replies.')
@@ -340,7 +346,7 @@ def review_node(rid, me):
 def by_hand_problem(r, text):
     body = '\n'.join('> ' + line for line in (text.get('review_body') or text['summary']).split('\n'))
     return (f"the review was submitted by hand with different replies, summary or checkpoint: {r['html_url']}\n"
-            '  Either the author restores the exact text on GitHub and you rerun post, or, if they want to keep what they published, run accept.\n'
+            '  Either the author restores the exact text on GitHub and you rerun post before any other gather, or, if they want to keep what they published, run accept.\n'
             '  To answer the remaining threads in another review instead, which needs an open PR, run gather.\n'
             f'  The exact summary is, without the quote marks:\n{body}')
 
@@ -480,7 +486,7 @@ def say_unfinished(old, reviews, is_open=True):
     elif old.get('by_hand') and not is_open:
         print('UNFINISHED: you submitted a different review by hand. The PR is closed, so the only way to finish the round is to keep what you published: run accept.')
     elif old.get('by_hand'):
-        print('UNFINISHED: you submitted a different review by hand. If you want to keep what you published, run accept first. Otherwise draft what '
+        print('UNFINISHED: you submitted a different review by hand. This round now treats it as separate, so restoring its text no longer finishes it. If you want to keep what you published, run accept first. Otherwise draft what '
               f"is left, with the log of its draft, and run check and post again. That draft was, without the quote marks:\n{saved_draft([*old['by_hand'].values()][-1])}")
     else:
         return False
@@ -745,7 +751,7 @@ def all_staged(state):
     return bool(state.get('pending')) and all(state['text']['ids'].get(t) for t in state['text']['replies'])
 
 
-def problems(state, replies, rest, now, posting):
+def problems(state, replies, rest, now, posting, closed):
     """What is wrong with the draft, and what is only worth knowing."""
     threads, reviews, comments, body = now
     bad = []
@@ -780,7 +786,7 @@ def problems(state, replies, rest, now, posting):
         return [*bad, f'{GUARD} is missing, so the draft was not linted'], []
     for name, text in [*replies.items(), ('summary', rest['summary'])]:
         bad += lint(name, text)
-    bad += description_problems(state, rest, body)
+    bad += description_problems(state, rest, body, closed)
     notes = newer(state) if sent_already else []
     seen = set(state['seen'])
     current = said_by_others(threads, reviews, comments, state['me'] if sent_already else None)
@@ -868,10 +874,11 @@ def unsent_problems(state, reviews):
     return []
 
 
-def description_problems(state, rest, body):
+def description_problems(state, rest, body, closed=False):
     if 'description' not in rest:
         return []
-    bad = lint('description', rest['description'], '--sha-check')
+    # A closed PR can be finished from a checkout that never had its commits.
+    bad = lint('description', rest['description'], *([] if closed else ['--sha-check']))
     if same(body) not in (same(state['pr']['body']), same(rest['description'])):
         bad.append('the description changed on GitHub since gather: run gather again and redo the edit on the current one, or take "=== description" out if the user settles it themselves. '
                    'Leave the replies and the summary as they are. Show the revised description and ask again before posting')
@@ -938,7 +945,7 @@ def staged_problems(state, replies, rest, pr, now):
     notes += [f"{t['id']} has no reply in the staged review: that is for the next round" for t in threads
               if t['id'] not in replies and not t['isResolved'] and login(t['comments']['nodes'][-1]['author']) != state['me']]
     if 'description' in rest:
-        bad += lint('description', rest['description'], '--sha-check')
+        bad += lint('description', rest['description'], *([] if closed else ['--sha-check']))
         if same(body) not in (same(state['pr']['body']), same(rest['description'])):
             notes.append('the description changed on GitHub: once the review is submitted, redo the edit on the current one')
     return bad, notes
@@ -964,7 +971,7 @@ def check(state, replies, rest, posting=False, planned=None):
             return None
         require_account(state)
         return pr, now, state['text']['head']
-    bad, notes = problems(state, replies, rest, now, posting)
+    bad, notes = problems(state, replies, rest, now, posting, pr['state'] != 'OPEN')
     if by_hand:
         bad.insert(0, by_hand_problem(by_hand, state['text']))
     lost = lost_review(state, now[1])
@@ -1160,7 +1167,7 @@ def post(path, draft, approved):
     if 'description' in rest and same(body) != same(rest['description']):
         bad = []
         if pr['state'] != 'OPEN':
-            bad.append(f"the PR is {pr['state'].lower()} now: ask before going on")
+            bad.append(f"the PR is {pr['state'].lower()} now: ask the author whether they still want this edit. They apply it on GitHub, or take \"=== description\" out; then run check and post again")
         elif out('branch', '--show-current') != state['pr']['headRefName']:
             bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
         else:

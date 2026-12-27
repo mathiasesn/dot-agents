@@ -264,6 +264,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all('id fullDatabaseId' in q and 'pullRequestReview{fullDatabaseId}' in q for q in (snapshot.THREADS, snapshot.REPLIES))
     text = snap()[1]
     assert 'PENDING REVIEW' in text and 'draft.txt' not in text and 'Your open threads (2)' in text, text
+    with open(os.path.join(tmp, 'out', 'pr-9.json')) as f:  # an agent reads this file
+        saved = json.load(f)
+    assert any(r['state'] == 'PENDING' for r in saved['reviews']) and not any('unsent' in r for r in saved['reviews'])
     unsent.clear()
     ts.pop()
     # Only inline comments from me so far: the whole PR, and it says why.
