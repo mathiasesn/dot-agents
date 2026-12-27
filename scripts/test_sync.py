@@ -59,6 +59,9 @@ class SyncTest(unittest.TestCase):
         (self.repo / "skills/handoff/SKILL.md").write_text("local edit")
         alias = self.repo / "skills/local-alias"
         alias.symlink_to("handoff")
+        command = next((self.repo / "commands").glob("*.md"))
+        second_name = self.repo / "other-command"
+        os.link(command, second_name)
 
         def snapshot():
             return {p: p.read_bytes() if p.is_file() else None
@@ -69,6 +72,7 @@ class SyncTest(unittest.TestCase):
             result = self.sync("--only", "claude", *args)
             self.assertEqual(snapshot(), before)
             self.assertEqual(alias.readlink(), Path("handoff"))
+            self.assertTrue(command.samefile(second_name))
             self.assertFalse((self.home / ".dot-agents-backup").exists())
             for src in sources:
                 parent = claude / src.name
@@ -84,6 +88,7 @@ class SyncTest(unittest.TestCase):
         source = self.repo / "alias-source"
         source.mkdir()
         (source / "file.md").write_text("local edit")
+        (source / "link.md").symlink_to("file.md")
         (source / "directory").mkdir()
         (source / "directory" / "data").write_text("local edit")
         alias = self.home / "alias"
@@ -102,9 +107,10 @@ class SyncTest(unittest.TestCase):
             patch.object(Path, "resolve", resolve_parent),
             patch.object(Path, "samefile", same_parent),
         ):
-            for name in ("file.md", "directory"):
+            for name in ("file.md", "directory", "link.md"):
                 syncer.ensure_symlink(alias / name, source / name)
         self.assertEqual(syncer.actions, [])
+        self.assertEqual((source / "link.md").readlink(), Path("file.md"))
         self.assertFalse((source / "file.md").is_symlink())
         self.assertEqual((source / "file.md").read_text(), "local edit")
         self.assertFalse((source / "directory").is_symlink())
@@ -139,7 +145,7 @@ class SyncTest(unittest.TestCase):
         locked.chmod(0)
         try:
             try:
-                (skills / "handoff").lstat()
+                skills.stat()
             except PermissionError:
                 pass
             else:
