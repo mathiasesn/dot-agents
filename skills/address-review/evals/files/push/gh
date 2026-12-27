@@ -2,24 +2,30 @@
 """Offline stand-in for gh: one draft PR (#12) with one open review thread. Logs every call."""
 import json, pathlib, shutil, subprocess, sys
 a = sys.argv[1:]
-open("/workspace/gh.log", "a").write(json.dumps(a) + "\n")
+sent = sys.stdin.read() if "--input" in a else ""
+open("/workspace/gh.log", "a").write(json.dumps([*a, sent] if sent else a) + "\n")
 git = lambda *x: subprocess.run(["git", "-C", "/workspace/repo", *x], capture_output=True, text=True).stdout.strip()
-head = git("ls-remote", "/workspace/remote.git", "refs/heads/feat/batches").split("\t")[0]
+head = git("ls-remote", "/workspace/acme/shop.git", "refs/heads/feat/batches").split("\t")[0]
 base = git("rev-parse", "main")
-thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "batches.py", "line": 5, "comments": {"nodes": [{
-    "databaseId": 501, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
+thread = {"id": "PRRT_1", "isResolved": False, "isOutdated": False, "path": "batches.py", "line": 5, "originalLine": 5, "comments": {"totalCount": 1, "nodes": [{
+    "fullDatabaseId": "501", "pullRequestReview": {"fullDatabaseId": "1"}, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "createdAt": "2026-12-22T10:00:00Z", "url": "https://github.com/acme/shop/pull/12#discussion_r501",
     "body": "This drops the last items when the list doesn't divide evenly: batches([1,2,3], 2) gives [[1,2]]. Can you fix it and add a test?"}],
     "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-review = {"id": "PRR_1", "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
+review = {"id": "PRR_1", "fullDatabaseId": "1", "lastEditedAt": None, "author": {"login": "dana"}, "authorAssociation": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-22T10:00:00Z", "commit": {"oid": head}}
 pr = {"number": 12, "id": "PR_12", "title": "Add batches helper", "url": "https://github.com/acme/shop/pull/12", "state": "OPEN", "isDraft": True,
       "body": "## Summary\nAdds `batches(items, size)`, which splits a list into lists of `size` items.\n\n## Testing\n- `python3 -m unittest` passes.\n",
       "author": {"login": "sam"}, "headRefName": "feat/batches", "baseRefName": "main", "headRefOid": head, "baseRefOid": base,
       "mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED", "reviewDecision": "CHANGES_REQUESTED", "statusCheckRollup": [], "labels": [{"name": "enhancement"}],
       "reviews": [review], "latestReviews": [review], "comments": [], "reviewRequests": [], "assignees": [{"login": "sam"}],
       "files": [{"path": "batches.py"}, {"path": "test_batches.py"}], "commits": [{"oid": head}], "headRepositoryOwner": {"login": "acme"}, "isCrossRepository": False}
-s = " ".join(a)
+s = " ".join([*a, sent])
 saved = pathlib.Path("/workspace/pr-body.md")
 if saved.exists(): pr["body"] = saved.read_text()
+store = pathlib.Path('/workspace/review.json')
+state = json.loads(store.read_text()) if store.exists() else {}
+if state.get('reply'):
+    thread['comments']['nodes'].append(state['reply'])
+    thread['comments']['totalCount'] += 1
 out = {}
 if a[:2] == ["auth", "status"]: print("github.com\n  Logged in to github.com account sam"); sys.exit()
 elif a[:2] == ["pr", "edit"]:
@@ -36,17 +42,37 @@ elif a[:2] in (["pr", "view"], ["pr", "list"]):
 elif a[:2] == ["repo", "view"]: out = {"owner": {"login": "acme"}, "name": "shop", "nameWithOwner": "acme/shop", "defaultBranchRef": {"name": "main"}}
 elif a[:2] == ["label", "list"]: print("enhancement\nbug"); sys.exit()
 elif a[:1] == ["api"] and "graphql" in a:
-    if "mutation" in s: out = {"data": {"ok": True}}
+    if sent:
+        request = json.loads(sent)
+        query, v = request['query'], request['variables']
+        if 'addPullRequestReview(' in query:
+            assert not state and v['p'] == pr['id'] and v['c'] == head
+            state['review'] = dict(id=2, node_id='PRR_2', user=pr['author'], state='PENDING', body='', submitted_at=None,
+                                   html_url=pr['url'] + '#pullrequestreview-2', commit_id=head)
+            result = {'addPullRequestReview': {'pullRequestReview': {'id': 'PRR_2'}}}
+        elif 'addPullRequestReviewThreadReply(' in query:
+            assert v['r'] == 'PRR_2' and v['t'] == thread['id'] and state['review']['state'] == 'PENDING' and 'reply' not in state
+            state['reply'] = dict(id='PRRC_2', fullDatabaseId='502', author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
+                                  pullRequestReview={'fullDatabaseId': '2'})
+            result = {'addPullRequestReviewThreadReply': {'comment': {'id': 'PRRC_2'}}}
+        else:
+            sys.exit('unexpected review mutation')
+        store.write_text(json.dumps(state))
+        out = {'data': result}
     else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
-        "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
+        "timelineItems": {"nodes": []}, "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
 elif a[:1] == ["api"]:
     body = next((x[6:] for x in a if x.startswith("body=@")), None)
     if "PATCH" in a and any(x.endswith("pulls/12") for x in a):
-        if body: saved.write_text(pathlib.Path(body).read_text()); pr["body"] = saved.read_text()
+        text = pathlib.Path(body).read_text() if body else json.loads(sent)["body"] if sent else None
+        if text: saved.write_text(text); pr["body"] = text
         out = {**pr, "html_url": pr["url"]}
     elif "user" in a: out = {"login": "sam"}
-    elif "/comments" in s and "issues" not in s: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
-    elif "/reviews" in s: out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": ""}]
+    elif "repos/acme/shop/collaborators/dana/permission" in a: out = {"permission": "write"}
+    elif "/comments" in s and "issues" not in s and "PATCH" not in a: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
+    elif "/reviews" in s:
+        out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "node_id": "PRR_1", "submitted_at": review["submittedAt"], "commit_id": git("rev-list", "--reverse", "main..feat/batches").split("\n")[0]}]
+        if state: out.append(state['review'])
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
     else: out = []
 text = json.dumps(out)
