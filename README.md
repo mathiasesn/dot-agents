@@ -95,6 +95,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`how`](skills/how/SKILL.md) | Explains how a part of the codebase works, from a read-only pass over the code (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
+| [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 **Fix and verify**
 
