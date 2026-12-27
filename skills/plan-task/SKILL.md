@@ -92,11 +92,12 @@ Then apply every row that matches the change:
 ### 3. Write the spec
 
 Write it once, complete, to `<specs dir>/<slug>.md` from the template below; `<slug>` is the task title
-in kebab-case. If writing there is blocked, use `specs/` in the current checkout with a
-`specs/.gitignore` containing `*`, and say so at hand-over. Never commit the spec.
+in kebab-case. If writing there is blocked, use the same folder in the current checkout (`specs/`, or
+`specs/plan-task/` if `gather` printed that) with a `.gitignore` containing `*` in that folder, and say so
+at hand-over. Never commit the spec.
 
-- It must stand alone: the reader may be a new session on another machine. Use repo-relative paths,
-  and copy in any fact that lives only in this conversation or the scratchpad.
+- It must stand alone: the reader may be a new session on another machine. Use repo-relative paths
+  (`../other-app/src/x.py:3` for a sibling repo), and copy in any fact that lives only in this conversation or the scratchpad.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -140,6 +141,7 @@ Pass the same `--base` as in step 1. Then, in one edit:
 - fix everything under `FIX`;
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
 - open the citations under `NOT CHECKED` yourself, and the PRs under `PARTLY READ`;
+- confirm that each existing function, command and flag the spec names is real, with one `git grep` at the base;
 - correct names listed as not at the base, unless the change creates them;
 - put open PRs that really overlap in `## Rollout`, with the merge order.
 

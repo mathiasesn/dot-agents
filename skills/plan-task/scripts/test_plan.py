@@ -19,8 +19,10 @@ PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'a
        {'number': 8, 'title': 'known', 'headRefName': 'y', 'files': [{'path': 'app/api.py'}]},
        {'number': 9, 'title': 'elsewhere', 'headRefName': 'z', 'files': [{'path': 'lib/api.py'}]},
        {'number': 10, 'title': 'own', 'headRefName': 'abc-12-export', 'files': [{'path': 'app/api.py'}]},
-       {'number': 11, 'title': 'hooks', 'headRefName': 'w', 'files': [{'path': 'hooks/pre-commit'}], 'changedFiles': 314}]
-PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9, utf-8',
+       {'number': 11, 'title': 'hooks', 'headRefName': 'w', 'files': [{'path': 'hooks/pre-commit'}], 'changedFiles': 314},
+       {'number': 13, 'title': 'fork', 'headRefName': 'abc-12-export', 'isCrossRepository': True, 'files': [{'path': 'app/api.py'}]},
+       {'number': 14, 'title': 'adds', 'headRefName': 'v', 'files': [{'path': 'fresh/orch.py'}]}]
+PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9, utf-8, ISO-8601',
       'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute'}], 'baseRefName': 'main',
       'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
 
@@ -32,11 +34,14 @@ def thread(body, line, old, total):
 
 
 gh_error = ''  # what gh says when it can't answer anything
+pr_state = 'OPEN'
+calls = []
 
 
 def fake_run(*cmd):
     if cmd[0] != 'gh':
         return real_run(*cmd)
+    calls.append(' '.join(cmd))
     reply, error = None, gh_error
     if not gh_error:
         if cmd[1:3] == ('pr', 'list'):
@@ -44,7 +49,9 @@ def fake_run(*cmd):
         elif cmd[1:3] == ('api', 'graphql'):  # two pages, one JSON document each
             reply = json.dumps(thread('keep the guard', 2, 2, 1)) + json.dumps(thread('second page', None, 7, 120))
         elif cmd[1:3] == ('pr', 'view') and cmd[3] in ('5', 'https://github.com/o/r/pull/5', 'abc-12-export'):
-            reply = json.dumps(PR)
+            reply = json.dumps(PR | {'state': pr_state})
+        elif cmd[1:3] == ('pr', 'view') and cmd[4:6] == ('-R', 'ghe.example.com/a/b'):
+            reply = json.dumps(PR | {'number': 6, 'title': 'TE-123 add', 'url': 'https://ghe.example.com/a/b/pull/6'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '12':
             reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'body', 'comments')} | {'number': 12})
         else:
@@ -82,7 +89,8 @@ none
 ```
 '''
 FILES = {'app/api.py': 'def export():\n    rows = rows[:-1]\n    return rows\n', 'lib/api.py': 'def export():\n    pass\n',
-         'hooks/pre-commit': 'one\ntwo\n', 'app/(auth)/[id].ts': 'page\n', 'docs/café.md': '\n\nthird\n', 'Makefile': 'all:\n'}
+         'hooks/pre-commit': 'one\ntwo\n', 'app/(auth)/[id].ts': 'page\n', 'docs/café.md': '\n\nthird\n', 'Makefile': 'all:\n',
+         'bin/web': 'run\n', '.env.example': 'X=1\n', 'docs/my file.md': 'a\nspaced\n', 'x/deploy.sh': 'x\n'}
 
 
 def commit(name, text):
@@ -105,6 +113,8 @@ with tempfile.TemporaryDirectory() as d:
     for path, content in FILES.items():
         commit(path, content)
     Path('app/latin1.py').write_bytes(b'caf\xe9 = 1\n')
+    for link, target in (('CLAUDE.md', 'docs/café.md'), ('linked', 'app'), ('away', '/nowhere')):
+        os.symlink(target, link)
     old = commit('app/b.py', 'b = 1\n')
     g('push', '-q', 'origin', 'main')
     g('clone', '-q', '../origin.git', '../other')
@@ -119,7 +129,7 @@ with tempfile.TemporaryDirectory() as d:
     specs = Path(d, 'repo', 'specs')
     code, out = cli('gather', f'{d}/out', '#5')
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
-    assert 'Jira: possible, from the branch name: ABC-12; also mentioned: ABC-9\n' in out, out
+    assert 'Jira: possible, from the branch or title: ABC-12; also mentioned: ABC-9\n' in out, out
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
     assert 'app/api.py:7 (resolved, outdated)\n**bo**: second page\nTRUNCATED: 1 of 120 comments' in out, out
@@ -128,6 +138,18 @@ with tempfile.TemporaryDirectory() as d:
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
     assert '## Issue #12' in cli('gather', f'{d}/out', '12')[1]
+
+    # A PR in another repository or on GitHub Enterprise is read there. A key in a title counts, one in a host name doesn't.
+    calls.clear()
+    out = cli('gather', f'{d}/out', 'https://ghe.example.com/a/b/pull/6', 'https://my-team-1.atlassian.net/browse/ABC-45')[1]
+    assert '## PR #6' in out and 'Jira: ABC-45; possible, from the branch or title: ABC-12, TE-123;' in out, out
+    assert any('graphql --hostname ghe.example.com' in c and 'owner=a -f repo=b' in c for c in calls), calls
+    pr_state = 'MERGED'
+    assert '## PR #5' not in cli('gather', f'{d}/out')[1], 'only an open PR of the branch is context'
+    pr_state = 'OPEN'
+    PR['body'] += 'x' * 12000
+    out = cli('gather', f'{d}/out', '#5')[1]
+    assert 'cut: read the rest in' in out and 'second page' not in out and 'second page' in Path(d, 'out', 'context.md').read_text()
 
     # The base is what origin has now, not the local branch that is behind it.
     for args in ((), ('--base', 'main')):
@@ -141,9 +163,17 @@ with tempfile.TemporaryDirectory() as d:
     g('push', '-q', 'origin', f'{old}:refs/heads/development')
     assert f'Base: origin/development at {old[:9]}\n' in cli('gather', f'{d}/out')[1]
     assert f'Base: origin/main at {new[:9]}\n' in cli('gather', f'{d}/out', '--base', 'main')[1]
-    g('push', '-q', 'origin', ':development')
+    g('-C', '../other', 'push', '-q', 'origin', ':development')
+    assert f'Base: origin/main at {new[:9]}\n' in cli('gather', f'{d}/out')[1], 'a branch deleted on origin is not the base'
+    previous = g('rev-parse', 'HEAD~1')
+    for name in ('HEAD~1', 'HEAD^', '@~1'):
+        assert f'Base: {name} at {previous[:9]}\n' in cli('gather', f'{d}/out', '--base', name)[1], name
+    os.rename('../origin.git', '../gone.git')
+    assert 'FETCH FAILED' in cli('gather', f'{d}/out')[1]
+    os.rename('../gone.git', '../origin.git')
 
     spec = specs / 'x.md'
+    (specs / 'older.md').write_text('old\n')
 
     def checked(text, *args):
         spec.write_text(text)
@@ -155,24 +185,56 @@ with tempfile.TemporaryDirectory() as d:
     assert ':00' not in out and ':3000' not in out
     assert 'NOT AT THE BASE (fine for new files, otherwise fix the name): app/new.py' in out
     assert 'NOT IN THE SPEC: open PR #7' in out and '\nopen PR #8' in out and '#9' not in out and '#10' not in out, out
+    assert 'open PR #13 (fork)' in out, 'a fork can use the same branch name'
     assert 'PARTLY READ: only the first 100 files of #11 (314 files)' in out, out
 
     # "none" with a note is still none, and installed dependencies are not in git.
     code, out = checked(SPEC.replace('\nnone\n', '\n- (none: all settled)\n').replace('\ng\n', '\n`node_modules/h3/index.mjs:71`, `:73`\n'))
-    assert code == 0 and 'node_modules/h3/index.mjs:71' not in out, out
-    for none in ('**None**', 'None.', 'No open questions.'):
+    assert code == 0 and all(f'node_modules/h3/index.mjs:{n}  |  an installed package' in out for n in (71, 73)), out
+    for none in ('**None**', 'None.', 'No open questions.', '', '---\nnone\n***', '### Deferred\nnone', 'None (see Defaults)', 'None — all settled.',
+                 '_(none — resolved.)_', '_None -- resolved._', '_None. Ready for sign-off._', 'none. Scope settled: SSO is out.'):
         assert checked(SPEC.replace('\nnone\n', f'\n{none}\n'))[0] == 0, none
 
     # The code is read at the base, not from disk.
     Path('app/api.py').write_text('changed\n')
     assert 'app/api.py:2  |  rows = rows[:-1]' in checked(SPEC)[1]
 
-    # Each way to write a correct citation: (what the spec says, what the check shows).
+    # Each way to write a correct citation: (what the spec says, what the check shows). The spec has no other citation.
+    plain = SPEC.replace('`app/api.py:2` drops the row (`:3`)', 'It drops the row')
+    g('update-index', '--add', '--cacheinfo', f'160000,{old},vendor/lib')
+    g('commit', '-qm', 'submodule')
     for cite, want in (
         ('(app/api.py:2)', 'app/api.py:2  |  rows'),
         ('[the export](app/api.py:2)', 'app/api.py:2  |  rows'),
         ('[app/api.py:2]', 'app/api.py:2  |  rows'),
         ('app/api.py:2:5', 'app/api.py:2  |  rows'),
+        ('handler(app/api.py:2)', 'app/api.py:2  |  rows'),
+        ('rows[app/api.py:2]', 'app/api.py:2  |  rows'),
+        ('+app/api.py:2', '- app/api.py:2  |  rows'),
+        ('_app/api.py:2_', '- app/api.py:2  |  rows'),
+        ('CLAUDE.md:3', 'CLAUDE.md:3  |  third'),
+        ('linked/api.py:2', 'linked/api.py:2  |  rows'),
+        ('docs/my file.md:2', 'docs/my file.md:2  |  spaced'),
+        # Other ways to write the line number.
+        ('app/api.py:1,3', 'app/api.py:3  |  return rows'),
+        ('app/api.py:2, 3', 'app/api.py:3  |  return rows'),
+        ('app/api.py:2–3', 'app/api.py:2-3  |  rows'),
+        ('app/api.py#L2-L3', 'app/api.py:2-3  |  rows'),
+        ('[x](app/api.py#L2)', 'app/api.py:2  |  rows'),
+        ('app/api.py:L2', 'app/api.py:2  |  rows'),
+        ('**app/api.py**:2', 'app/api.py:2  |  rows'),
+        ('`app/api.py`:2', 'app/api.py:2  |  rows'),
+        ('"app/api.py":2', 'app/api.py:2  |  rows'),
+        ('| app/api.py |:2|', 'app/api.py:2  |  rows'),
+        ('app/api.py (line 2)', 'app/api.py:2  |  rows'),
+        ('app/api.py:2:return', 'app/api.py:2  |  rows'),
+        ('app/api.py:2::test_x', 'app/api.py:2  |  rows'),
+        ('app/api.py:2abc', 'app/api.py:2abc'),
+        # A line number whose file is unclear is listed, whatever stands between.
+        ('app/api.py:2 on postgres:16 at :99', 'app/api.py:99  |  the file has 3 lines'),
+        ('app/api.py:2, then helpers.py at :99', 'helpers.py:99  |  not a file'),
+        ('line 99', '- :99  |  no file is named'),
+        ('vendor/lib/x.py:3', 'vendor/lib/x.py:3  |  in a submodule'),
         (f'{d}/wt/app/api.py:2', 'app/api.py:2  |  rows'),
         ('(app/(auth)/[id].ts:1)', 'app/(auth)/[id].ts:1  |  page'),
         ('hooks/pre-commit:2', 'hooks/pre-commit:2  |  two'),
@@ -181,12 +243,20 @@ with tempfile.TemporaryDirectory() as d:
         ('`app/api.py:1`, then `hooks/pre-commit` (`:2`)', 'hooks/pre-commit:2  |  two'),
         ('app/api.py. The return at :3', 'app/api.py:3  |  return rows'),
         # Not in this repository, or not a file at all: never a reason to stop.
+        ('$HOME/x.py:3', '$HOME/x.py:3  |  outside'),
+        ('connect to web:3000', 'web:3000  |  the file has 1 lines'),
+        ('api.example.sh:443', 'api.example.sh:443  |  not a file'),
+        ('db.example:5432', 'db.example:5432  |  not a file'),
+        ('ghcr.io/org/app.py:12', 'ghcr.io/org/app.py:12  |  not a file'),
+        ('specs/older.md:12', 'specs/older.md:12  |  a local spec'),
+        ('`away`, `:1`', 'away:1  |  a link'),
+        ('./app/api.py:2', 'app/api.py:2  |  rows'),
         ('../sibling/x.py:3', '../sibling/x.py:3  |  outside'),
         ('~/notes/x.py:3', '~/notes/x.py:3  |  outside'),
         ('db.internal:5432', 'db.internal:5432  |  not a file'),
         ('`app/api.py:1` listens on `:8080`', 'app/api.py:8080  |  the file has 3 lines'),
     ):
-        code, out = checked(SPEC.replace('\ng\n', f'\nsee {cite}.\n'))
+        code, out = checked(plain.replace('\ng\n', f'\nsee {cite}.\n'), '--base', 'HEAD')
         assert code == 0 and want in out, (cite, out)
 
     # Each of these must stop the hand-over.
@@ -195,6 +265,18 @@ with tempfile.TemporaryDirectory() as d:
         ('api.py:2', 'gone.py:2', 'app/gone.py:2: no such file'),
         ('app/api.py:2', 'gone.py:2', 'gone.py:2: no such file'),
         ('app/api.py:2', 'Makefile:9', 'Makefile:9: the file has 1 lines'),
+        ('api.py:2', 'api.py:0', 'app/api.py:0: the file has 3 lines'),
+        ('api.py:2', 'api.py:3-2', 'app/api.py:3-2: the file has 3 lines'),
+        ('api.py:2', 'api.py#L99', 'app/api.py:99: the file has 3 lines'),
+        ('app/api.py:2', 'CLAUDE.md:9', 'CLAUDE.md:9: the file has 3 lines'),
+        ('\nn\n', '\n\n', 'section empty: Non-goals'),
+        ('\nnone\n', '\nNone, except whether to drop the table\n', 'open question: None, except'),
+        ('\nnone\n', '\nnone; the limit still needs a decision\n', 'open question: none; the'),
+        ('\nnone\n', '\nNone (the limit is still TBD)\n', 'open question: None (the'),
+        ('\nnone\n', '\nNone (which limit?)\n', 'open question: None (which'),
+        ('\nnone\n', '\nNone: to be decided\n', 'open question: None: to be'),
+        ('\nnone\n', '\nnone. The limit is 10 or 100\n', 'open question: none. The'),
+        ('\nnone\n', '\n### Pick the limit\n', 'open question: ### Pick'),
         ('## Non-goals\n', '', 'section missing: Non-goals'),
         ('\nnone\n', '\n- [ ] Which limit?\n', 'open question: - [ ] Which limit?'),
         ('\nnone\n', '\nNone of the callers retry\n', 'open question: None of the callers'),
@@ -208,6 +290,20 @@ with tempfile.TemporaryDirectory() as d:
     # Files without an extension, or named in a link, count for the overlap with open PRs.
     for name in ('`hooks/pre-commit`', '(hooks/pre-commit)', '[hook](hooks/pre-commit)'):
         assert 'open PR #11' in checked(SPEC.replace('`app/new.py`', name))[1], name
+
+    # New files, folders and patterns are compared too. Without that section, every file the spec names is.
+    for name, prs in (('fresh/orch.py', [14]), ('`orch.py`', [14]), ('fresh/', [14]), ('fresh/*.py', [14]), ('linked/api.py', [7, 8, 13])):
+        out = checked(SPEC.replace('`app/api.py` and new `app/new.py`', name))[1]
+        assert [n for n in (7, 8, 9, 13, 14) if f'open PR #{n} ' in out] == prs, (name, out)
+    assert 'NOT COMPARED' in checked(SPEC.replace('app/api.py', 'api.py'))[1]
+    assert 'open PR #7' in checked(SPEC.replace('## Files and interfaces\n', ''))[1]
+
+    with patch.object(plan, 'MAX_PRS', len(PRS)):
+        assert f'PARTLY READ: only the newest {len(PRS)} open PRs' in checked(SPEC)[1]
+
+    # A code block is closed by a fence like the one that opened it.
+    nested = '````md\n```\n````\n'
+    assert checked(SPEC.replace('## Goals\n', nested + '## Goals\n'))[0] == 0
 
     # Two files share the name: say so, unless the spec names one of them in full.
     assert 'api.py:2  |  AMBIGUOUS: app/api.py, lib/api.py' in checked(SPEC.replace('app/api.py', 'api.py'))[1]
@@ -232,6 +328,14 @@ with tempfile.TemporaryDirectory() as d:
     Path('specs/new_spec.rb').write_text('x\n')
     assert g('status', '--porcelain') == '?? specs/new_spec.rb'
     assert Path('specs/plan-task/.gitignore').read_text() == '*\n'
+
+    os.chdir(d)
+    g('init', '-q', '-b', 'main', 'new')
+    os.chdir('new')
+    commit('a.py', 'x\n')
+    Path('specs').mkdir()
+    Path('specs/a_spec.rb').write_text('x\n')
+    assert f'Specs: {d}/new/specs/plan-task\n' in cli('gather', f'{d}/out')[1], 'own files not in git yet count too'
 
     # The git dir of a bare repository or a submodule is in no checkout: use the current one.
     os.chdir(d)
