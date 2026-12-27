@@ -113,7 +113,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vets a performance number with seven questions before you report or act on it (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`review-pr`](skills/review-pr/SKILL.md) | Reviews someone else's PR, reproducing every finding at the PR head |
-| [`address-review`](skills/address-review/SKILL.md) | Handles a new reviewer round on your own PR: fix or push back with proof, reply as one review |
+| [`address-review`](skills/address-review/SKILL.md) | Handles a new reviewer round on your own PR: fix or push back with proof, and prepare one review for you to submit |
 | [`prs`](skills/prs/SKILL.md) | Lists your open PRs and what each needs next, or the PRs waiting on your review |
 
 **Learn and improve**
@@ -149,7 +149,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`implementer`](agents/implementer.md) | Implements one scoped subtask delegated by the orchestrator |
 | [`reviewer`](agents/reviewer.md) | Reviews or live-tests a change for `/orchestrate` |
 | [`comment-sicko`](agents/comment-sicko.md) | A deranged comment-hater that savors deletion and condemns workaround code |
-| [`review-worker`](agents/review-worker.md) | Slim agent for `/full-review`: context review and proving findings, without the skill listing |
+| [`review-worker`](agents/review-worker.md) | Slim agent for `/full-review`, `/review-pr` and `/address-review`: context review and proving findings, without the skill listing |
 | [`review-clerk`](agents/review-clerk.md) | Cheapest agent for `/full-review`: merges findings and re-runs proofs, without edit tools or `CLAUDE.md` |
 | [`pr-miner`](agents/pr-miner.md) | Read-only subagent that mines dumped PR text for review lessons without shell or write tools |
 
