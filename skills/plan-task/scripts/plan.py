@@ -16,14 +16,14 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 REQUIRED = ('Problem / Why', 'Goals', 'Non-goals', 'Acceptance criteria', 'Open questions')
 # The only form of a citation: `path:line` or `path:start-end`, in backticks, with the full path from the root of the repository.
 CITATION = re.compile(r'`([^`\s:]+):(\d+)(?:[-–](\d+))?`')
 THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){
 reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine
-comments(first:100){totalCount nodes{author{login} body}}}}}}}"""
+comments(first:100){totalCount nodes{author{login} body createdAt}}}}}}}"""
 MAX_PRS = 200
 PR_URL = re.compile(r'(?:^|//)(?:www\.)?([\w.:-]+)/([^/\s]+)/([^/\s]+)/(pull|issues)/(\d+)')  # any host: GitHub Enterprise too
 
@@ -132,7 +132,9 @@ def specs_dir(root):
 
 
 def said(items):
-    return [f"**{(c.get('author') or {}).get('login', '?')}**: {c['body'].strip()}" for c in items if (c.get('body') or '').strip()]
+    """What people wrote, oldest first: a later comment can replace an earlier decision."""
+    dated = sorted(((c.get('createdAt') or c.get('submittedAt') or '')[:16], i, c) for i, c in enumerate(items))
+    return [f"**{(c.get('author') or {}).get('login', '?')}** {when}: {c['body'].strip()}" for when, _, c in dated if (c.get('body') or '').strip()]
 
 
 def describe(ref):
@@ -152,7 +154,7 @@ def describe(ref):
     d = pr or gh_json('issue', 'view', number, *where, '--json', base)
     if not d:
         return None
-    if not pr and '/pull/' in d['url']:
+    if not pr and PR_URL.search(d['url'])[4] == 'pull':
         return describe(d['url'])  # the /issues/ link of a PR
     parts = [f"## {'PR' if pr else 'Issue'} #{d['number']} ({d['state'].lower()}): {d['title']}", d['url']]
     if pr:
@@ -161,7 +163,7 @@ def describe(ref):
                      + ', '.join(f['path'] for f in d['files'][:30]) + (', ...' if count > 30 else ''))
         parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
                                 'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none')]))
-    parts += [d['body'].strip(), *said(d['comments']), *said(d.get('reviews') or [])]
+    parts += [d['body'].strip(), *said(d['comments'] + (d.get('reviews') or []))]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
         pages = gh_json('api', 'graphql', '--hostname', host, '--paginate', '-f', f'owner={owner}', '-f', f'repo={name}', '-F', f"n={d['number']}",
@@ -200,10 +202,8 @@ def gather(a):
             refs.append(ref)
         else:
             print(f'NOT READ: {ref} is not a GitHub PR or issue, read it with another tool')
-    if re.fullmatch(r'#?\d+', branch):
-        print(f'NOT READ: the PR of branch {branch}, because gh takes that name for a PR number: name the PR by its own number')
-    elif branch:
-        r = run('gh', 'pr', 'view', branch, '--json', 'url,state')
+    if branch:
+        r = run('gh', 'pr', 'view', '--json', 'url,state')  # without the name: gh takes 24 for PR #24, and misses a PR from a fork
         if r.returncode == 0:
             refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN']
         elif 'no pull requests found' not in r.stderr:
@@ -295,20 +295,23 @@ def check(a):
     prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,files,changedFiles')
     not_compared = '' if prs is not None else ' The open PRs could not be read: say so at hand-over.'
     prs = prs or []
-    # What the spec will change: the files and folders it names there, exactly as GitHub writes them. Any word between two backticks is a name,
-    # so that a stray backtick hides none. app/x.py:run and app/x.py#L3 name app/x.py.
-    named = {re.sub(r'(:(?!//)|#L\d).*', '', n).removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
-    named = {n for n in named if re.search(r'\w', n)}
-    touched = {f['path'] for pr in prs for f in pr['files'] if any(f['path'] == n or f['path'].startswith(n + '/') for n in named)}
-    if not not_compared:
-        print(f"\nLooked in the open PRs for these files and folders (a pattern never matches): {', '.join(sorted(named)) or 'none'}")
+    # The spec names a file by its path, or by a folder above it: folder/ or folder/sub. Searching for what is in the PRs needs no rules
+    # about how the spec writes a name.
+    names = secs.get('Files and interfaces') or text
+
+    def named(path):
+        ways = [(path, re.escape(path))]
+        ways += [(d, re.escape(d) + ('/?' if '/' in d else '/') + '(?!#)') for d in map(str, PurePosixPath(path).parents) if d != '.']
+        return any(plain in names and re.search(rf'(?<![\w/.-])(\./)?{way}(?![\w/\[(@$-]|\.\w)', names) for plain, way in ways)
+
+    print()
     for pr in prs:
-        if both := sorted(touched & {f['path'] for f in pr['files']}):
+        if both := sorted(f['path'] for f in pr['files'] if named(f['path'])):
             print(f"open PR #{pr['number']} ({pr['title'][:80]}, branch {pr['headRefName']}) also changes {', '.join(both)}")
-    # GitHub lists at most 100 files per PR.
-    if cut := [f"#{p['number']} ({p['changedFiles']} files)" for p in prs if p.get('changedFiles', 0) > len(p['files'])]:
-        print(f"PARTLY READ: only the first 100 files of {', '.join(cut)} were compared. "
-              "List the rest: gh api --paginate 'repos/{owner}/{repo}/pulls/<n>/files' --jq '.[].filename'")
+    # GitHub lists at most 100 files per PR, and a renamed file only by its new name.
+    if cut := [f"#{p['number']}" for p in prs if p.get('changedFiles', 0) > len(p['files']) or any(f.get('changeType') == 'RENAMED' for f in p['files'])]:
+        print(f"PARTLY READ: {', '.join(cut)} changes more than 100 files or renames some, and those were not all compared. "
+              "List them: gh api --paginate 'repos/{owner}/{repo}/pulls/<n>/files' --jq '.[] | .filename, .previous_filename // empty'")
     if len(prs) == MAX_PRS:
         print(f'PARTLY READ: only the newest {MAX_PRS} open PRs were compared')
     if not bad:

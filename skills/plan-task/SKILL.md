@@ -104,7 +104,7 @@ at hand-over. Never commit the spec.
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
   reads no other form. Cite a file that is not in git, such as a dependency, without backticks.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
-  folder too: the check looks for those in the open PRs. A pattern (`*.py`) never matches.
+  folder as `folder/`: the check looks there for the files of the open PRs.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -152,7 +152,6 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - confirm that what the spec says exists is real: files with `git ls-tree -r --name-only --full-tree <SHA> <path> <path>`, which
   leaves out a path that is not there, and functions, commands and flags with one
   `git grep -n --full-name <pattern> <SHA> -- :/`;
-- see that every file the change touches is in the list it `Looked in the open PRs for`, itself or by its folder;
 - put open PRs that really overlap in `## Rollout`, with the merge order. The PR of the current branch
   overlaps too, unless the task continues it.
 
@@ -201,6 +200,7 @@ Anything the user raises becomes a new open question: return to step 4.
 | --- | --- |
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
 | `origin can't be read` | Ask the user to fix the access. If they want to go on without it, ask which branch, run it again with `--base <SHA>` from `git rev-parse origin/<branch>`, and say at hand-over that the base can be old |
+| `no such base: HEAD` | The repo has no commits yet: ask the user to make the first one |
 | `NO SPECS FOLDER` | Fix the reason shown, or ask the user for a folder outside the repo |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
