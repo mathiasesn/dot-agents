@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory() as tmp:
     writes, fail_on, created_on, late = [], [], [], []  # late: a PR head that GitHub shows only after a wait
 
     account = 'me'
-    polls = []
+    polls, node_reads, sleeps, allow_submit = [], [], [], [False]
 
     def fake_gh(*a):
         if a[:2] == ('api', 'user'):
@@ -195,6 +195,9 @@ with tempfile.TemporaryDirectory() as tmp:
                                                                        'timelineItems': {'nodes': []}, 'reviews': {'nodes': edits}}}}})
         if '/reviews' in a[-1] and 'omit' in fail_on:
             return '[]'
+        if '/reviews' in a[-1] and 'omit once' in fail_on:
+            fail_on.remove('omit once')
+            return '[]'
         if '/reviews' in a[-1] and 'pending once' in fail_on:
             fail_on.remove('pending once')
             return json.dumps([{**reviews[-1], 'state': 'PENDING', 'body': ''}])
@@ -208,6 +211,8 @@ with tempfile.TemporaryDirectory() as tmp:
             query = next(x for x in cmd if x.startswith('query='))
             assert 'node(id:$id)' in query and 'fullDatabaseId' in query
             r = next((r for r in reviews if f"id={r['node_id']}" in cmd), None)
+            if r:
+                node_reads.append(r['node_id'])
             if not r:  # as gh answers for a deleted review
                 return subprocess.CompletedProcess(cmd, 1, '{"data":{"node":null},"errors":[{"type":"NOT_FOUND","path":["node"]}]}', 'gh: Could not resolve')
             node = {'id': r['node_id'], 'fullDatabaseId': str(r['id']), 'state': r['state'], 'body': r['body'], 'url': r['html_url'], 'author': r['user']}
@@ -215,14 +220,33 @@ with tempfile.TemporaryDirectory() as tmp:
         sent = json.loads(kw['input'])
         assert 'PATCH' not in cmd, 'a concurrent description edit would be lost'
         q, v = sent['query'], sent['variables']
-        assert 'submitPullRequestReview' not in q and 'deletePullRequestReview' not in q
-        kind = next(k for k in ('ThreadReply', 'addPullRequestReview') if k in q)
+        assert 'deletePullRequestReview' not in q
+        kind = next(k for k in ('ThreadReply', 'addPullRequestReview', 'submitPullRequestReview', 'updatePullRequest') if k in q)
+        if kind in ('submitPullRequestReview', 'updatePullRequest'):
+            assert allow_submit[0], f'{kind} called without --submit'
         if kind == 'ThreadReply' and v['t'] == 'T4' and 'denied' in fail_on:
             fail_on.remove('denied')
             return subprocess.CompletedProcess(cmd, 1, '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestReviewThreadReply"]}]}', 'denied')
         if kind == 'addPullRequestReview' and 'refused' in fail_on:
             fail_on.remove('refused')
             return subprocess.CompletedProcess(cmd, 1, '{"data":{"addPullRequestReview":null},"errors":[{"type":"FORBIDDEN","path":["addPullRequestReview"]}]}', 'denied')
+        if kind == 'submitPullRequestReview':
+            r = next((x for x in reviews if x['node_id'] == v.get('r')), None)
+            assert r and r['state'] == 'PENDING'
+            assert set(v) == {'r', 'b'} and 'pullRequestReviewId:$r,event:COMMENT,body:$b' in q
+            assert 'pullRequestReview{id fullDatabaseId state body url}' in q
+            if 'submit refused' in fail_on:
+                fail_on.remove('submit refused')
+                return subprocess.CompletedProcess(cmd, 1, '{"data":{"submitPullRequestReview":null},"errors":[{"type":"FORBIDDEN","path":["submitPullRequestReview"]}]}', 'denied')
+        if kind == 'updatePullRequest':
+            assert set(v) == {'p', 'b'} and v['p'] == pr['id'] and 'pullRequestId:$p,body:$b' in q
+            assert 'pullRequest{id body}' in q
+            if 'desc refused' in fail_on:
+                fail_on.remove('desc refused')
+                return subprocess.CompletedProcess(cmd, 1, '{"data":{"updatePullRequest":null},"errors":[{"type":"FORBIDDEN","path":["updatePullRequest"]}]}', 'denied')
+            if 'desc timeout unapplied' in fail_on:
+                fail_on.remove('desc timeout unapplied')
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout before update')
         if kind in fail_on:
             fail_on.remove(kind)
             return subprocess.CompletedProcess(cmd, 1, '', 'HTTP 502')
@@ -236,10 +260,51 @@ with tempfile.TemporaryDirectory() as tmp:
                 threads.append(thread('private', [{**say(55, 'me', 'Not ready', i), 'id': 'private'}]))
             if 'pending body' in fail_on:
                 reviews[-1]['body'] = 'Still drafting'
+            if 'wrong author' in fail_on:
+                reviews[-1]['user'] = {'login': 'ann', 'type': 'User'}
             if 'lost id' in fail_on:
                 fail_on.remove('lost id')
                 return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {kind: {'pullRequestReview': {'id': f'R{i}'}}}}), '')
+        if kind == 'submitPullRequestReview':
+            if 'still pending' in fail_on:
+                fail_on.remove('still pending')
+            else:
+                r.update(state='COMMENTED', body=v['b'])
+            if 'bad review body' in fail_on:
+                fail_on.remove('bad review body')
+                r['body'] = v['b'].replace('\n\n<!-- round-seen:', ' altered\n\n<!-- round-seen:')
+                assert r['body'] != v['b']
+            if 'bad submitted reply' in fail_on:
+                fail_on.remove('bad submitted reply')
+                for t in threads:
+                    for c in t['comments']['nodes']:
+                        if (c.get('pullRequestReview') or {}).get('databaseId') == r['id']:
+                            c['body'] += ' altered'
+            if 'lag review' in fail_on:
+                fail_on.remove('lag review')
+                fail_on.append('pending once')
+            if 'omit review' in fail_on:
+                fail_on.remove('omit review')
+                fail_on.append('omit once')
+            if 'edit desc after submit' in fail_on:
+                fail_on.remove('edit desc after submit')
+                pr['body'] = 'Edited on GitHub after submit'
+            if 'lost submit' in fail_on:
+                fail_on.remove('lost submit')
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout after submit')
+            node = {'id': r['node_id'], 'fullDatabaseId': str(r['id']), 'state': 'COMMENTED', 'body': v['b'], 'url': r['html_url']}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'submitPullRequestReview': {'pullRequestReview': node}}}), '')
+        if kind == 'updatePullRequest':
+            if 'bad desc readback' in fail_on:
+                fail_on.remove('bad desc readback')
+                pr['body'] = 'Mismatched body on GitHub'
+            else:
+                pr['body'] = v['b']
+            if 'desc timeout applied' in fail_on:
+                fail_on.remove('desc timeout applied')
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout after update')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'data': {'updatePullRequest': {'pullRequest': {'id': pr['id'], 'body': v['b']}}}}), '')
         assert reviews[-1]['state'] == 'PENDING' and v['r'] == reviews[-1]['node_id'] and 'pullRequestReviewId:$r' in q
         if kind == 'ThreadReply':
             assert 'pullRequestReviewThreadId:$t,body:$b' in q and 'comment{id}' in q
@@ -255,8 +320,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 comment['body'] += ' edited'
             if 'close' in fail_on:
                 pr['state'] = 'CLOSED'
+            if 'merge' in fail_on:
+                pr['state'] = 'MERGED'
             if 'force push' in fail_on:
                 pr['headRefOid'] = first
+            if 'forward push' in fail_on:
+                fail_on.remove('forward push')
+                pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'forward')
             if 'correction' in fail_on:
                 fail_on.remove('correction')
                 threads[0]['comments']['nodes'][0]['body'] = 'Correction during posting'
@@ -266,12 +336,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
     log = os.path.join(tmp, 'log.jsonl')
 
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if late:
+            pr.update(headRefOid=late.pop())
+
     def go(*argv, buf=None):
         if buf is None:
             buf = io.StringIO()
-        with (patch.object(rnd.snapshot, 'gh', fake_gh), patch.object(rnd.subprocess, 'run', fake_run), patch.object(rnd, 'LOG', log),
-              patch.object(rnd, 'GUARD', guard), patch.object(rnd.time, 'sleep', lambda _: late and pr.update(headRefOid=late.pop())), contextlib.redirect_stdout(buf)):
-            code = rnd.main(list(argv))
+        was = allow_submit[0]
+        allow_submit[0] = '--submit' in argv
+        try:
+            with (patch.object(rnd.snapshot, 'gh', fake_gh), patch.object(rnd.subprocess, 'run', fake_run), patch.object(rnd, 'LOG', log),
+                  patch.object(rnd, 'GUARD', guard), patch.object(rnd.time, 'sleep', fake_sleep), contextlib.redirect_stdout(buf)):
+                code = rnd.main(list(argv))
+        finally:
+            allow_submit[0] = was
         return code, buf.getvalue()
 
     def approved(command, path, draft):
@@ -2424,6 +2504,268 @@ with tempfile.TemporaryDirectory() as tmp:
     g('clone', '-q', '--depth', '1', '-b', 'fix/a', f'file://{tmp}/o/r', '../shallow')
     os.chdir('../shallow')
     assert 'shallow' in exits(go, 'gather', url, dest)
+    os.chdir('../clone')
+
+    # --submit: stage, re-verify, submit as COMMENT, read back, log, update PR description, read back and poll checks in one run.
+    def submit_post(path=state, draft_file=draft, after=False):
+        saved = rnd.load(path)
+        target = saved['text']['head'] if saved.get('pending') else (late[0] if late else pr['headRefOid'])
+        with open(draft_file, 'rb') as f:
+            digest = rnd.approval_token(saved, target, hashlib.sha256(f.read()).hexdigest())
+        return go(*(('post', path, draft_file, digest, '--submit') if after else ('post', '--submit', path, draft_file, digest)))
+
+    # Happy path (--submit before and after positional args), idempotent rerun, unknown flag rejection and summary-only round.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nUpdated body\n=== log\n{"title": "t1", "decision": "applied"}\n')
+    tok = token()
+    polls.clear()
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 0 and reviews[-1]['html_url'] in text and 'MERGEABLE' in text, text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
+    assert reviews[-1]['state'] == 'COMMENTED' and reviews[-1]['body'] == f"Done\n\n<!-- round-seen: {rnd.load(state)['marker']} -->"
+    assert pr['body'] == 'Updated body' and 'mergeable,statusCheckRollup' in polls
+    saved = rnd.load(state)
+    assert saved['done'] and saved['pending'] is None and saved['submitted']['url'] == reviews[-1]['html_url'] and saved['submitted']['logged']
+    assert [json.loads(x)['title'] for x in open(log)] == ['t1']
+    # Rerunning post --submit is idempotent with no new writes or log rows.
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    assert len(open(log).readlines()) == 1
+
+    # --submit after <token>.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nAfter body\n')
+    tok = token()
+    code, text = go('post', state, draft, tok, '--submit')
+    assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'After body' and rnd.load(state)['done']
+
+    # Unknown flags and missing token with --submit exit non-zero without writing.
+    writes.clear()
+    assert exits(go, 'post', '--bogus', state, draft, tok)
+    assert exits(go, 'post', state, draft, tok, '--bogus')
+    assert exits(go, 'post', '--submit', state, draft)
+    assert not writes
+
+    # Summary-only (0 inline replies) round with --submit.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'looks good?')])
+    go('gather', url, dest)
+    write('=== summary\nAll good')
+    code, text = submit_post()
+    assert code == 0 and writes == ['addPullRequestReview', 'submitPullRequestReview'], writes
+    assert reviews[-1]['state'] == 'COMMENTED' and reviews[-1]['body'] == f"All good\n\n<!-- round-seen: {rnd.load(state)['marker']} -->"
+    assert rnd.load(state)['done']
+
+    # Pre-submit stops: head moved (force-push or forward push), PR closed or merged during staging.
+    submit_full = '=== reply T1\nFixed\n=== summary\nDone\n=== description\nNew body\n=== log\n{"title": "a"}\n'
+    for change in ('force push', 'forward push', 'close', 'merge'):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        fail_on.append(change)
+        code, text = submit_post()
+        assert code == 1 and 'PR closed or head changed' in text, (change, text)
+        if change == 'forward push':
+            assert pr['headRefOid'] != fixed and rnd.still_on_pr(rnd.load(state), fixed, pr['headRefOid'])
+        assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply'], (change, writes)
+        assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
+
+    # Resuming an already-complete staged review with --submit stops when the PR is MERGED or head moved forward.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6 and rnd.all_staged(rnd.load(state))
+    pr['state'] = 'MERGED'
+    code, text = submit_post()
+    assert code == 1 and 'NOT READY' in text, text
+    assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
+    assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
+    pr['state'] = 'OPEN'
+    pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'forward-resume')
+    assert rnd.still_on_pr(rnd.load(state), fixed, pr['headRefOid'])
+    code, text = submit_post()
+    assert code == 1 and 'NOT READY' in text and reviews[-1]['state'] == 'PENDING'
+    assert writes == ['addPullRequestReview', 'ThreadReply'] and not open(log).read() and not rnd.load(state)['done']
+
+    # Pre-submit stops: pending review reply edited/missing/extra, non-empty body, or owned by another login.
+    for change in ('edited reply', 'missing', 'extra', 'pending body', 'wrong author'):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        fail_on.append(change)
+        code, text = submit_post()
+        assert code == 1 and 'Nothing submitted' in text, (change, text)
+        assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply'], (change, writes)
+        assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
+
+    # Pre-submit stop: answered thread changed during staging.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('correction')
+    code, text = submit_post()
+    assert code == 1 and 'left pending' in text, text
+    assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
+    assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
+
+    # Submit write refused (RejectedWrite) -> rerun post --submit finishes with exit 0 and no duplicate writes.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nDesc after refusal\n=== log\n{"title": "a"}\n')
+    fail_on.append('submit refused')
+    err = exits(submit_post)
+    assert 'GitHub rejected the write' in err and 'FORBIDDEN' in err, err
+    assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
+    assert not open(log).read() and not rnd.load(state)['done']
+    code, text = submit_post()
+    assert code == 0 and reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Desc after refusal' and rnd.load(state)['done']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
+    assert len(open(log).readlines()) == 1
+
+    # Submit write uncertain timeout after GitHub submitted -> rerun reconciles and finishes without a second submit.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nDesc after timeout\n=== log\n{"title": "a"}\n')
+    fail_on.append('lost submit')
+    err = exits(submit_post)
+    assert 'GitHub write outcome uncertain' in err and 'unconfirmed replies' not in err, err
+    assert reviews[-1]['state'] == 'COMMENTED' and rnd.load(state)['pending'] == reviews[-1]['node_id'] and not rnd.load(state)['done']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'] and not open(log).read() and pr['body'] == 'Body'
+    code, text = submit_post()
+    assert code == 0 and pr['body'] == 'Desc after timeout' and rnd.load(state)['done'] and rnd.load(state)['pending'] is None
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
+    assert len(open(log).readlines()) == 1
+
+    # REST /reviews lags as PENDING or omits review right after submit while GraphQL review_node shows COMMENTED (no sleep).
+    for lag_mode in ('lag review', 'omit review'):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nDesc lag\n=== log\n{"title": "a"}\n')
+        fail_on.append(lag_mode)
+        node_reads.clear()
+        sleeps.clear()
+        code, text = submit_post()
+        assert code == 0 and not fail_on, (lag_mode, text, fail_on)
+        assert node_reads == [reviews[-1]['node_id']] and not sleeps, (lag_mode, node_reads, sleeps)
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+        assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Desc lag' and rnd.load(state)['done']
+        assert len(open(log).readlines()) == 1
+
+    # Review readback mismatch: wrong body, still PENDING on review_node too, or edited submitted reply.
+    for change in ('bad review body', 'still pending', 'bad submitted reply'):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        fail_on.append(change)
+        code, text = submit_post()
+        assert code == 1 and 'NOT READY' in text, (change, text)
+        assert not rnd.load(state)['done'] and rnd.load(state)['pending'] == reviews[-1]['node_id']
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], (change, writes)
+        assert not open(log).read() and pr['body'] == 'Body'
+
+    # Description changed on GitHub since gather: before unstaged post --submit (0 writes), before resuming staged --submit,
+    # and right after submit (review submitted & logged, updatePullRequest NOT called, live body preserved).
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    pr['body'] = 'Edited before post'
+    code, text = submit_post()
+    assert code == 1 and 'description changed on GitHub' in text and not writes
+    assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Edited before post'
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    pr['body'] = 'Edited before submit'
+    code, text = submit_post()
+    assert code == 1 and 'description is NOT updated' in text and 'description changed on GitHub' in text, text
+    assert reviews[-1]['state'] == 'COMMENTED' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    assert len(open(log).readlines()) == 1 and not rnd.load(state)['done'] and pr['body'] == 'Edited before submit'
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('edit desc after submit')
+    code, text = submit_post()
+    assert code == 1 and 'description is NOT updated' in text and 'description changed on GitHub' in text, text
+    assert reviews[-1]['state'] == 'COMMENTED' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    assert len(open(log).readlines()) == 1 and not rnd.load(state)['done'] and pr['body'] == 'Edited on GitHub after submit'
+
+    # updatePullRequest refused or uncertain timeout without applying -> rerun finishes description with no second review write.
+    for trigger, expected_err in (('desc refused', 'GitHub rejected the write'), ('desc timeout unapplied', 'GitHub write outcome uncertain')):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nRecovered desc\n=== log\n{"title": "a"}\n')
+        fail_on.append(trigger)
+        err = exits(submit_post)
+        assert expected_err in err, (trigger, err)
+        if trigger == 'desc timeout unapplied':
+            assert 'unconfirmed replies' not in err, err
+        assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
+        assert len(open(log).readlines()) == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+        code, text = submit_post()
+        assert code == 0 and pr['body'] == 'Recovered desc' and rnd.load(state)['done']
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+        assert len(open(log).readlines()) == 1
+
+    # updatePullRequest uncertain timeout AFTER GitHub applied -> rerun makes 0 writes, sets done=True, returns 0.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nApplied desc\n=== log\n{"title": "a"}\n')
+    fail_on.append('desc timeout applied')
+    err = exits(submit_post)
+    assert 'GitHub write outcome uncertain' in err and 'unconfirmed replies' not in err, err
+    assert pr['body'] == 'Applied desc' and not rnd.load(state)['done']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    code, text = submit_post()
+    assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    assert rnd.load(state)['done'] and pr['body'] == 'Applied desc' and len(open(log).readlines()) == 1
+
+    # Description readback mismatch -> returns 1, done False.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nWanted desc\n=== log\n{"title": "a"}\n')
+    fail_on.append('bad desc readback')
+    code, text = submit_post()
+    assert code == 1 and not rnd.load(state)['done'] and reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Mismatched body on GitHub'
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
+    assert len(open(log).readlines()) == 1
+
+    # Stage-only isolation: post without --submit still exits 6, leaves manual description handoff, and never calls submit/update mutations.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nManual desc\n=== log\n{"title": "a"}\n')
+    tok = token()
+    code, text = go('post', state, draft, tok)
+    assert code == 6 and 'PENDING:' in text and reviews[-1]['state'] == 'PENDING'
+    assert writes == ['addPullRequestReview', 'ThreadReply'] and pr['body'] == 'Body' and not open(log).read() and not rnd.load(state)['done']
+    reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+    code, text = go('post', state, draft, tok)
+    assert code == 1 and 'description is NOT updated' in text and 'manually' in text
+    assert writes == ['addPullRequestReview', 'ThreadReply'] and pr['body'] == 'Body' and not rnd.load(state)['done']
+
     os.chdir('/')
 
 print('ok')
