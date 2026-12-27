@@ -16,7 +16,7 @@ Assume every contributor is an agent that sees only the files it opened, copies 
 - **Source** (`/correct` with a PR, review or incident, or a list of mistakes already found, e.g. by `/retro` or `/learn-from-prs`): take the classes from that source only: every mistake it names, or, when a PR names none, those you find in its diff. Once is enough evidence, because the operator picked it. Skip a claimed mistake that never happened; one that is already fixed still counts.
 - **Single** (the operator just corrected a repeat): the class is the mistake you just made. Skip the search, fix the mistake, and enforce the class in the same change.
 
-On the default branch, create a branch before you edit. Leave uncommitted work you didn't make alone. Commit locally; push only when asked. If a hook shortens command output (e.g. RTK), run `git log`, `git show`, `gh pr diff`, `gh api` and the check you are proving through its raw mode (`rtk proxy <cmd>`), also in a pipe.
+On the default branch, create a branch before you edit. Leave uncommitted work you didn't make alone. Commit locally; push only when asked. If a hook shortens command output (e.g. RTK), run `git log`, `git show`, every `gh` command and the check you are proving through its raw mode (`rtk proxy <cmd>`), also in a pipe.
 
 ## Find the mistake classes
 
@@ -32,7 +32,7 @@ In a sweep, read recent commits, reverts, review comments, agent instruction fil
   repo=$(basename "$(git worktree list --porcelain | sed -n '1{s/^worktree //;s|/\.bare$||;p;}')" .git)
   slug=$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)
   out=$(mktemp)
-  jq -rR --arg repo "$repo" --arg slug "$slug" 'fromjson? | select((.decision == "applied" or .decision == "fix") and (.repo == $repo or ($slug != "" and .repo == $slug))) | [.category, .repo, .target, .date, .title] | @tsv' ~/.claude/review-log.jsonl | tail -n 400 | sort > "$out"
+  jq -rR --arg repo "$repo" --arg slug "$slug" 'fromjson? | (.title // .finding) as $t | select($t and (.decision == "applied" or .decision == "fix") and (.repo == $repo or ($slug != "" and .repo == $slug))) | [.category, .repo, .target // .pr, .date // .ts, $t] | @tsv' ~/.claude/review-log.jsonl | tail -n 400 | sort > "$out"
   wc -l "$out"
   ```
 
