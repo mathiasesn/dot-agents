@@ -999,14 +999,14 @@ with tempfile.TemporaryDirectory() as tmp:
     threads.append(two())
     go('gather', url, dest)
     code, text = go('check', state, draft)
-    assert code == 0 and 'already out' in text and 'T4 has no reply' in text and 'T1 has' not in text, text
+    assert code == 0 and 'already out' in text and 'T4 has feedback' in text and 'T1 has' not in text, text
     write('=== summary\nDone, really\n=== description\nMine, redone')
     assert 'no reply drafted for T4' in approved('post', state, draft)[1]  # another summary makes it a new round
     write('=== summary\nDone\n=== description\nMine, redone')
     assert approved('post', state, draft)[0] == 1 and pr['body'] == 'Edited by a bot'
     pr['body'] = 'Mine, redone'
     code, text = approved('post', state, draft)
-    assert code == 0 and 'T4 has no reply' in text and len(sent_reviews()) == 1 and pr['body'] == 'Mine, redone'
+    assert code == 0 and 'T4 has feedback' in text and len(sent_reviews()) == 1 and pr['body'] == 'Mine, redone'
     # With a new point to answer it is a new round. Without a gather it is not, and check says so like post.
     world(one())
     go('gather', url, dest)
@@ -1308,14 +1308,14 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('omit')  # the review list lags, but the review itself can be read
     text = go('accept', state)[1]
     fail_on.clear()
-    assert 'T4 has no reply' in text and 'T1 has no reply' not in text
+    assert 'T4 has feedback' in text and 'T1 has feedback' not in text
     assert rnd.load(state)['submitted']['text']['replies'] == {'T1': 'Fixed'}
     threads[0]['comments']['nodes'].pop()
     reviews[-1]['body'] += '\n\n' + next(line for line in text.splitlines() if line.startswith('<!-- round-seen:'))
     write('=== summary\n(accepted)')
-    assert 'T4 has no reply' in go('check', state, draft)[1]
+    assert 'T4 has feedback' in go('check', state, draft)[1]
     code, text = approved('post', state, draft)
-    assert code == 0 and 'T4 has no reply' in text
+    assert code == 0 and 'T4 has feedback' in text
     text = go('gather', url, dest)[1]
     assert 'add a test too' not in text and 'Threads to answer (1)' in text
 
@@ -1330,7 +1330,7 @@ with tempfile.TemporaryDirectory() as tmp:
         threads[0]['comments']['nodes'].append(say(71, 'ann', 'not quite', 2))
         go('gather', url, dest)
         text = go('accept', state)[1]
-        assert 'T1 has no reply' in text and '\n<!-- round-seen:' in text and not rnd.load(state)['by_hand']
+        assert 'T1 has feedback' in text and '\n<!-- round-seen:' in text and not rnd.load(state)['by_hand']
         # Its placeholder is never the summary of a new review.
         text = go('gather', url, dest)[1]
         assert '\n> (accepted)\n> === description\n> Mine\n' in text and '> Done' not in text
@@ -1555,6 +1555,8 @@ with tempfile.TemporaryDirectory() as tmp:
     pr['state'] = 'MERGED'
     code, text = go('gather', url, dest)
     assert code == 4 and 'cannot finish it; to start over' in text and 'run check and post' not in text
+    reviews.pop()
+    assert 'If the PR is still open, run gather' in go('discard', state)[1]
 
     # Partly staged, then merged: nothing more is written, and check names the way out.
     world(one(), two())
@@ -1791,14 +1793,14 @@ with tempfile.TemporaryDirectory() as tmp:
     threads.append(mine_last)
     text = go('check', state, draft)[1]
     assert 'new since gather, @bo: Also the README' in text and 'new since gather, @ann: Also size 0' in text
-    assert 'new since gather, @ann in T9: hm' in text and 'My answer' not in text and 'T9 has no reply' not in text and 'in T1' not in text
+    assert 'new since gather, @ann in T9: hm' in text and 'My answer' not in text and 'T9 has feedback' not in text and 'in T1' not in text
     mine_last.update(thread('T9', [say(90, 'ann', 'hm')]))
     assert 'T9 has no reply in the staged review' in go('check', state, draft)[1]
     go('gather', url, dest)
     assert 'new since gather' not in go('check', state, draft)[1]
     # The final post still names the thread that gather listed in between.
     code, text = approved('post', state, draft)
-    assert code == 0 and 'T9 has no reply in the review that is out' in text and 'T1 has no reply' not in text, text
+    assert code == 0 and 'T9 has feedback that the review that is out does not answer' in text and 'T1 has feedback' not in text, text
 
     # Submitted, then someone pushes and merges: gather cannot move this branch any more, and the round can still be finished.
     for by_hand in (False, True):
@@ -1836,9 +1838,31 @@ with tempfile.TemporaryDirectory() as tmp:
         pr['state'] = 'MERGED'
         text = go('gather', url, dest)[1]
         assert ('the only way to finish the round is to keep what you published: run accept' in text) == regathered
-        if not regathered:
+        if not regathered:  # with the text to restore, for a session that has no draft
+            assert '> === reply T1\n> Fixed\n' in text and '> Done\n> \n> <!-- round-seen:' in text, text
+            assert '> <!-- round-seen:' in approved('post', state, draft)[1]
             reviews[-1]['body'] = rnd.load(state)['text']['review_body']
             assert 'the review is out' in go('gather', url, dest)[1] and approved('post', state, draft)[0] == 0
+
+    # Merged, and the branch is gone: a submitted or fully staged review can be finished from any checkout. An open PR needs its branch.
+    for submitted in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write('=== reply T1\nFixed\n=== summary\nDone')
+        fail_on.append('pause')
+        assert approved('post', state, draft)[0] == 6
+        if submitted:
+            reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+        g('switch', '-q', 'base-work')
+        assert 'run this from its worktree' in go('check', state, draft)[1]
+        pr['state'] = 'MERGED'
+        code, text = go('check', state, draft)
+        assert code == 0 and 'Commits to push:\nnone' in text, text
+        assert approved('post', state, draft)[0] == 0
+        write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+        rnd.save(state, {**rnd.load(state), 'done': False})
+        code, text = approved('post', state, draft)
+        assert code == 1 and 'the PR is merged now' in text and 'worktree' not in text
 
     # The review is out, commits are held back and a bot pushes: check still gives the token that finishes the round.
     world(one())
@@ -2066,6 +2090,12 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('wrap.sh', 'python helper.py\npython -m tools.gen && python -m top && python -m pack\n')
     run_as_module = {'src/tools/gen.py', 'top.py', 'src/top.py', 'pack/__main__.py', 'pack/__init__.py', 'src/pack/__main__.py', 'src/pack/__init__.py'}
     assert rnd.ci_scripts([*run_as_module, 'tools/other.py', 'hel.py', 'src/hel.py']) == run_as_module
+    for name, line in (('Dockerfile', 'CMD ["python", "-m", "tool"]'), ('compose.yml', 'command: ["python3","-m","tool"]'), ('ci.yml', 'run: python -Im tool'),
+                       ('ci.yml', 'run: python -mtool'), ('ci.yml', 'args:\n  - -m\n  - tool'), ('ci.yml', "run: python -m 'tool.sub'")):
+        commit(name, line + '\n')
+        assert rnd.ci_scripts(['src/tool.py', 'src/too.py', 'src/other.py']) == {'src/tool.py'}, line
+        commit(name, 'run: git commit -m "x" && ls --system tool && pip install my-m tool\n')
+        assert not rnd.ci_scripts(['src/tool.py']), line
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')

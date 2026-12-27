@@ -337,10 +337,12 @@ def review_node(rid, me):
     return {'node_id': rid, 'id': int(node['fullDatabaseId']), 'state': node['state'], 'body': node['body'], 'html_url': node['url']}
 
 
-def by_hand_problem(r):
+def by_hand_problem(r, text):
+    body = '\n'.join('> ' + line for line in (text.get('review_body') or text['summary']).split('\n'))
     return (f"the review was submitted by hand with different replies, summary or checkpoint: {r['html_url']}\n"
             '  Either the author restores the exact text on GitHub and you rerun post, or, if they want to keep what they published, run accept.\n'
-            '  To answer the remaining threads in another review instead, which needs an open PR, run gather.')
+            '  To answer the remaining threads in another review instead, which needs an open PR, run gather.\n'
+            f'  The exact summary is, without the quote marks:\n{body}')
 
 
 def find_sent(state, reviews, threads=None):
@@ -531,7 +533,7 @@ def gather(arg, dest):
             reviews = snapshot.fetch_list(f'repos/{repo}/pulls/{n}/reviews')
             by_hand = find_sent(old, reviews)
             if by_hand:  # nothing is saved, so the exact text can still be restored
-                print(f'UNFINISHED: {by_hand_problem(by_hand)}')
+                print(f"UNFINISHED: {by_hand_problem(by_hand, old['text'])}\nThe draft was, without the quote marks:\n{saved_draft(old['text'])}")
             else:
                 say_unfinished(old, reviews, is_open=False)
             print(f'Use this JSON: {checkpoint}')
@@ -810,7 +812,7 @@ def already_sent(state, replies, rest):
 def newer(state):
     """Notes on the threads that gather listed after the review was staged or went out, or whose reply the author removed from it."""
     sent = state.get('submitted') or {}
-    return [f'{t} has no reply in the review that is out: finish this round, then run gather for a new one' for t in state['todo']
+    return [f'{t} has feedback that the review that is out does not answer: finish this round, then run gather for a new one' for t in state['todo']
             if sent.get('stale') or ((sent.get('accepted') or state.get('regathered')) and t not in sent['text']['replies'])]
 
 
@@ -956,7 +958,7 @@ def check(state, replies, rest, posting=False, planned=None):
     by_hand = find_sent(state, now[1], now[0])
     if state.get('pending') and not by_hand:
         bad, notes = staged_problems(state, replies, rest, pr, now)
-        if out('branch', '--show-current') != state['pr']['headRefName']:
+        if pr['state'] == 'OPEN' and out('branch', '--show-current') != state['pr']['headRefName']:
             bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
         if not report(bad, notes):
             return None
@@ -964,7 +966,7 @@ def check(state, replies, rest, posting=False, planned=None):
         return pr, now, state['text']['head']
     bad, notes = problems(state, replies, rest, now, posting)
     if by_hand:
-        bad.insert(0, by_hand_problem(by_hand))
+        bad.insert(0, by_hand_problem(by_hand, state['text']))
     lost = lost_review(state, now[1])
     if lost:
         bad.append(lost_problem(lost))
@@ -991,10 +993,12 @@ def check(state, replies, rest, posting=False, planned=None):
             notes.insert(0, closed)
         else:
             bad.insert(0, closed + (f'. Its review may be partly staged; {WAY_OUT}' if state.get('creating') else ''))
-    if out('branch', '--show-current') != state['pr']['headRefName']:
+    if pr['state'] != 'OPEN':
+        pass  # nothing is pushed any more, and the branch may be gone
+    elif out('branch', '--show-current') != state['pr']['headRefName']:
         bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
-        if pr['state'] == 'OPEN' and not already_sent(state, replies, rest):  # otherwise nothing is pushed or staged any more
+        if not already_sent(state, replies, rest):  # otherwise nothing is pushed or staged any more
             bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
                           'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
     elif not posting:
@@ -1096,7 +1100,7 @@ def post(path, draft, approved):
     if state.get('pending'):
         by_hand = find_sent(state, snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews"))
         if by_hand:
-            print(f'NOT READY: {by_hand_problem(by_hand)}')
+            print(f"NOT READY: {by_hand_problem(by_hand, state['text'])}")
             return 1
         save(path, state)
     elif (sent := state.get('submitted')) and already_sent(state, replies, rest) and sent.get('id') and not sent.get('accepted') and not state.get('done'):
@@ -1157,7 +1161,7 @@ def post(path, draft, approved):
         bad = []
         if pr['state'] != 'OPEN':
             bad.append(f"the PR is {pr['state'].lower()} now: ask before going on")
-        if out('branch', '--show-current') != state['pr']['headRefName']:
+        elif out('branch', '--show-current') != state['pr']['headRefName']:
             bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
         else:
             bad += description_problems(state, rest, body)
@@ -1248,17 +1252,14 @@ def discard(path):
         sys.exit(f"the review is still on GitHub ({left['state']}): {left['html_url']}. The author discards it there first; if it is submitted, run post or accept")
     state.update(pending=None, creating=False, text=None, round_id=None)  # no round_id: an old approval must not stage it again
     save(path, state)
-    print('Forgot the unfinished review. Run gather, then check, and ask again before post.'
+    print('Forgot the unfinished review. If the PR is still open, run gather, then check, and ask again before post.'
           + (' Or run accept to keep only the one submitted by hand.' if state.get('by_hand') else ''))
     return 0
 
 
-def module_names(path):
-    """What `python -m` can call a file. A source root can come before the package, so only the end of the path counts."""
-    if not path.endswith('.py'):
-        return []
-    parts = re.sub(r'/__(?:main|init)__$', '', path[:-3]).split('/')
-    return [f'-m {parts[-1]}', *(['.'.join(parts[-2:])] if len(parts) > 1 else [])]
+def module_parts(path):
+    """The name that `python -m` can call a file by. A source root can come before the package, so only its end counts."""
+    return re.sub(r'/__(?:main|init)__$', '', path[:-3]).split('/')[-2:] if path.endswith('.py') else []
 
 
 def ci_scripts(touched, base='HEAD'):
@@ -1267,8 +1268,8 @@ def ci_scripts(touched, base='HEAD'):
     candidates = [p for p in touched if not DOC.search(p) and not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
     if not candidates:
         return set()
-    names = {p: {os.path.basename(p), *module_names(p)} for p in candidates}
-    patterns = [arg for found in names.values() for name in sorted(found) for arg in ('-e', name)]
+    names = {os.path.basename(p) for p in candidates} | {part for p in candidates for part in module_parts(p)[-1:]}
+    patterns = [arg for name in ('-m', *sorted(names)) for arg in ('-e', name)]  # -m can be on the line before its module
     refs = git('grep', '-IzF', *patterns, 'HEAD', base, '--', ':/', check=False)
     if refs.returncode not in (0, 1):
         return set(candidates)  # can't rule out a CI invocation
@@ -1278,7 +1279,11 @@ def ci_scripts(touched, base='HEAD'):
         path = name.partition(':')[2]
         if (SENSITIVE.search(path) or CONFIG.search(path)) and not NOT_RUN.search(path):
             called += text + '\n'
-    return {p for p in candidates if any(name in called for name in names[p]) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+    def as_module(p):  # also -mtool, -Im tool, and lists: "-m", "tool"
+        parts = module_parts(p)
+        return (len(parts) > 1 and '.'.join(parts) in called) or (parts and re.search(
+            rf'(?<![\w-])-[A-Za-z]*m[\s"\'\\,\[\]-]*{re.escape(parts[-1])}\b', called))
+    return {p for p in candidates if os.path.basename(p) in called or as_module(p) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
 
 
 def auto_push_blocks(state, head, now):
@@ -1325,7 +1330,7 @@ def main(argv):
         return gather(argv[1] if len(argv) == 3 else '', argv[-1])
     if argv[:1] == ['check'] and len(argv) == 3:
         state, replies, rest, _, digest = read(*argv[1:])
-        checked = out('rev-parse', 'HEAD')
+        checked, branch = out('rev-parse', 'HEAD'), out('branch', '--show-current')
         ready = check(state, replies, rest, planned=checked)
         if ready:
             pr, now, target = ready
@@ -1336,7 +1341,7 @@ def main(argv):
                 print(f'Not committed, so not in the push:\n{loose}')
             left = unpushed(state, pr['headRefOid']) if pr['state'] == 'OPEN' and snapshot.is_ancestor(pr['headRefOid'], 'HEAD') else []
             blocks = auto_push_blocks(state, pr['headRefOid'], now) if left else []
-            if out('rev-parse', 'HEAD') != checked or out('branch', '--show-current') != state['pr']['headRefName']:
+            if out('rev-parse', 'HEAD') != checked or out('branch', '--show-current') != branch:
                 sys.exit('branch or HEAD changed during check: run check again')
             print(f'Checked SHA: {checked}\nApproval token: {approval_token(state, target, digest)}')
             if blocks:
