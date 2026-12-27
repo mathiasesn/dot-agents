@@ -100,6 +100,9 @@ for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestR
 for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}, True),
                          ({'errors': [{'type': 'RATE_LIMIT', 'code': 'graphql_rate_limit', 'message': 'm'}]}, True), ({'errors': [{'message': 'API rate limit already exceeded for user ID 1.'}]}, True),
                          ({'errors': [{'type': 'RATE_LIMIT'}, {'type': 'INTERNAL'}]}, False), ({'errors': ['Bad credentials']}, False), ({'errors': []}, False), ({}, False),
+                         ({'data': {'x': None}, 'errors': [{'type': 'UNPROCESSABLE', 'path': ['x'], 'message': 'was submitted too quickly'}]}, True), ({'errors': [{'message': 'was submitted too quickly'}]}, True),
+                         *(({'errors': [{'type': t}]}, True) for t in ('UNAUTHORIZED', 'UNPROCESSABLE', 'NOT_FOUND', 'INSUFFICIENT_SCOPES')), ({'errors': [{'type': 'INTERNAL'}]}, False),
+                         ({'errors': [{'message': 'Something went wrong while executing your query'}]}, False), ({'message': 'Server Error after API rate limit check'}, False),
                          ({'errors': [{'type': 'RATE_LIMIT', 'path': ['x', 'comment']}]}, False), ({'data': {'x': {'id': '1'}}, 'errors': [{'type': 'RATE_LIMIT'}]}, False), ({'message': 'Bad credentials', 'status': '401'}, True),
                          ({'message': 'You have exceeded a secondary rate limit. Wait.'}, True), ({'message': 'API rate limit exceeded for user'}, True),
                          ({'message': 'Server Error'}, False), ({'data': {'x': None}, 'message': 'Bad credentials'}, False)):
@@ -579,7 +582,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews.clear()
     text = go('gather', url, dest)[1]
     assert 'Read again' not in text and 'NOTHING TO DO' in text
-    for anchor, shown in (('pullrequestreview-1', True), ('issuecomment-1', False), ('discussion_r5', True), ('discussion_r1', False)):
+    for anchor, shown in (('pullrequestreview-1', True), ('issuecomment-1', False), ('discussion_r5', True), ('discussion_r1', False), ('r5', True), ('r1', False)):
         text = go('gather', f'{url}#{anchor}', dest)[1]
         assert ('Read again (1)' in text) == shown and ('NOTHING TO DO' in text) != shown
         assert not rnd.load(state)['todo']
@@ -2118,6 +2121,9 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     os.makedirs('.github/workflows', exist_ok=True)
     commit('.github/workflows/build.yml', 'on: push\njobs:\n  build:\n    steps:\n      - run: python build.py && bash wrap.sh && python test_build.py\n')
+    commit('specs.yml', 'run: python scripts/gen_spec.py && bash build.spec.sh && python app_spec.py && python test_x.py && go run a_test.go && npx b.spec.ts && ruby c_spec.rb && python tests/d.py && python e_test.py && sh test_data.sh\n')
+    assert rnd.ci_scripts(['scripts/gen_spec.py', 'build.spec.sh', 'app_spec.py', 'test_x.py', 'a_test.go', 'b.spec.ts', 'c_spec.rb', 'tests/d.py', 'e_test.py', 'test_data.sh']) == {
+        'scripts/gen_spec.py', 'build.spec.sh', 'app_spec.py', 'test_data.sh'}
     commit('wrap.sh', 'python helper.py\npython -m tools.gen && python -m top && python -m pack\n')
     run_as_module = {'src/tools/gen.py', 'top.py', 'src/top.py', 'pack/__main__.py', 'pack/__init__.py', 'src/pack/__main__.py', 'src/pack/__init__.py'}
     assert rnd.ci_scripts([*run_as_module, 'tools/other.py', 'hel.py', 'src/hel.py']) == run_as_module
@@ -2135,13 +2141,27 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
-    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'docs/BUILDING'):
+    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'docs/BUILDING', '.gitignore', 'a/.editorconfig', '.github/ISSUE_TEMPLATE/bug.md',
+                 'src/makefiles.py', 'data/fixture.json', 'src/environment.py', 'src/lockfile.txt'):
         assert not rnd.SENSITIVE.search(path), path
-    for path in ('build.rs', 'vite.config.ts', 'eslint.config.js', 'web/vitest.config.mts', '.eslintrc', '.eslintrc.json', '.babelrc.js', '.envrc', 'CMakeLists.txt', 'global.json', 'turbo.json',
-                 'conda-lock.yml', '.devcontainer/devcontainer.json', 'Rakefile', 'gulpfile.js', 'BUILD.bazel', 'build.sbt', '.gitmodules', 'deno.json', 'deno.lock', 'mix.exs', 'app/app.csproj', 'Directory.Packages.props', 'packages.lock.json', 'NuGet.Config', 'Package.swift',
-                 'pubspec.yaml', 'environment.yml', '.mise.toml', '.tool-versions', 'flake.lock', 'netlify.toml', 'vercel.json', 'render.yaml', 'amplify.yml', 'fly.toml', 'wrangler.jsonc', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
-                 '.woodpecker.yml', '.woodpecker/test.yaml', '.semaphore/semaphore.yml', '.teamcity/settings.kts', 'requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
-                 'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
+    for path in '''
+        .appveyor.yml .babelrc.js .cargo/config .claude/skills/a.md .devcontainer/devcontainer.json .drone.yml .envrc .eslintrc
+        .eslintrc.json .gitattributes .github/actions/x/run.js .github/workflows/ci.yml .gitlab-ci.yml .gitmodules .justfile
+        .lefthook-local.yaml .mise.toml .npmrc .semaphore/semaphore.yml .teamcity/settings.kts .tool-versions .woodpecker.yml
+        .woodpecker/test.yaml .yarnrc .yarnrc.yml BUILD BUILD.bazel Brewfile CMakeLists.txt Directory.Packages.props Dockerfile.dev
+        Gemfile Gruntfile.js Justfile MODULE.bazel Makefile NuGet.Config Package.resolved Package.swift Pipfile Podfile Procfile Rakefile
+        Taskfile.ci.yml Taskfile.dist.yaml Vagrantfile.local WORKSPACE a.csproj a.fsproj a.gemspec a.gradle a.kts a.podspec a.props
+        a.targets a.vbproj action.yml actions/setup/action.yaml amplify.yml angular.json any.lock app/app.csproj appveyor.yml
+        azure-pipelines.yml bitbucket-pipelines.yml build.gradle build.rs build.sbt build.xml build.zig buildspec.yml bun.lockb
+        ci.makefile cloudbuild.json cloudbuild.yaml compose.prod.yaml composer.json composer.lock conda-lock.yml deno.json deno.lock
+        docker-compose.yml environment.yml eslint.config.js flake.lock flake.nix fly.toml global.json go.mod go.sum go.work
+        gradle.properties gradle/libs.versions.toml gradle/wrapper/gradle-wrapper.properties gulpfile.js justfile lefthook.ci.yml
+        lefthook.yml lerna.json meson.build mix.exs my.dockerfile netlify.toml new/any.toml noxfile.py npm-shrinkwrap.json nx.json
+        package-lock.json package.json packages.config packages.lock.json pdm.lock pnpm-lock.yaml pnpm-workspace.yaml pom.xml pubspec.yaml
+        pytest.ini render.yaml requirements-dev.txt requirements/dev.in requirements/prod.txt scripts/check.sh settings.gradle.kts
+        setup.cfg setup.py taskfile.yml tox.ini turbo.json vercel.json vite.config.ts web/vitest.config.mts wrangler.jsonc x.cmake
+        x.config.cjs x.config.js x.config.mts x.config.tsx x.jenkinsfile x/GNUmakefile
+    '''.split():
         assert rnd.SENSITIVE.search(path), path
     for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml', 'actions/setup/action.yml',
                                 'composer.json', 'sub/build.gradle', 'pom.xml', 'setup.py', 'sub/package.json', 'sub/run.sh', 'Taskfile.ci.yml', 'build/common.makefile',

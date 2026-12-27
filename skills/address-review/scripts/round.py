@@ -68,23 +68,27 @@ FEEDS = ('thread', 'review', 'comment')
 STAMP = r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})'
 POINT = rf'(?:{STAMP})?(?: keys:(?: (?:comment|review|thread)-\d+-[0-9a-f]{{12}})*(?: from: {STAMP})?)?'
 SEEN = re.compile(rf'(?:\r?\n){{2}}<!-- round-seen: ({POINT})(?: \| ({POINT}) \| ({POINT}))? -->\s*\Z')
-SENSITIVE = re.compile(
-    r'(?:^|/)(?:\.github/(?:workflows|actions)/|\.gitlab-ci\.ya?ml$|\.circleci/|\.buildkite/|\.travis\.ya?ml$|Jenkinsfile$|'
-    r'action\.ya?ml$|\.githooks/|\.husky/|\.pre-commit-config\.ya?ml$|\.claude/|\.agents/|\.mcp\.json$|'
-    r'pyproject\.toml$|uv\.lock$|uv\.toml$|requirements(?:/[^/]*|[^/]*)\.(?:txt|in)$|Pipfile(?:\.lock)?$|poetry\.lock$|setup\.(?:py|cfg)$|'
-    r'(?i:[^/]*makefile|[^/]*justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
-    r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook[^/]*\.ya?ml$|tox\.ini$|noxfile\.py$|(?i:\.?taskfile[^/]*\.ya?ml)$|'
-    r'azure-pipelines[^/]*\.ya?ml$|bitbucket-pipelines\.ya?ml$|(?:cloudbuild|buildspec)[^/]*\.(?:ya?ml|json)$|\.?appveyor\.ya?ml$|\.drone\.ya?ml$|'
-    r'netlify\.toml$|vercel\.json$|render\.ya?ml$|amplify\.ya?ml$|fly\.toml$|wrangler\.(?:toml|jsonc?)$|\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
-    r'\.gitmodules$|deno\.(?:jsonc?|lock)$|mix\.(?:exs|lock)$|[^/]+\.(?:cs|fs|vb)proj$|Directory\.[^/]+\.(?:props|targets)$|packages\.(?:config|lock\.json)$|(?i:nuget\.config)$|'
-    r'Package\.(?:swift|resolved)$|pubspec\.(?:yaml|lock)$|environment\.ya?ml$|\.?mise\.toml$|\.tool-versions$|flake\.(?:nix|lock)$|'
-    r'build\.(?:rs|sbt|xml|zig)$|meson\.build$|CMakeLists\.txt$|[^/]+\.cmake$|(?:BUILD|WORKSPACE|MODULE)(?:\.bazel)?$|Rakefile$|(?i:gulpfile|gruntfile)\.[^/]+$|'
-    r'[^/]+\.config\.[cm]?[jt]s$|\.[a-z-]+rc(?:\.(?:[cm]?js|json|ya?ml))?$|(?:turbo|nx|lerna|angular|global)\.json$|conda-lock\.yml$|\.devcontainer/|'
-    r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
-)
+SENSITIVE = re.compile('(?:^|/)(?:' + '|'.join((
+    # By kind: every dot file or folder (CI, hooks, agents, tool settings), lockfile and build or tool setting.
+    r'\.(?!gitignore$|editorconfig$|github/.*\.md$)[^/]+(?:/|$)',
+    r'[^/]+\.(?:toml|lock|lockb|gradle|kts|cmake|props|targets|csproj|fsproj|vbproj|sbt|gemspec|podspec)$',
+    r'[^/]+\.config\.[cm]?[jt]sx?$',
+    r'(?i:[^/]*(?:makefile|justfile|dockerfile|jenkinsfile))$',
+    r'(?i:rakefile|gulpfile|gruntfile|taskfile|lefthook|dockerfile|podfile|pipfile|gemfile|brewfile|procfile|vagrantfile)(?:\.[^/]+)?$',
+    r'(?:docker-)?compose[^/]*\.ya?ml$',
+    # By name.
+    r'(?:action|azure-pipelines[^/]*|bitbucket-pipelines|cloudbuild|buildspec|appveyor|render|amplify|environment|conda-lock|pubspec|pnpm-lock|pnpm-workspace)\.(?:ya?ml|json)$',
+    r'(?:package|package-lock|npm-shrinkwrap|packages\.lock|composer|deno|vercel|wrangler|turbo|nx|lerna|angular|global)\.jsonc?$',
+    r'requirements(?:/[^/]*|[^/]*)\.(?:txt|in)$',
+    r'setup\.(?:py|cfg)$', r'(?:tox|pytest)\.ini$', r'noxfile\.py$', r'go\.(?:mod|sum|work)$', r'gradle/', r'gradle\.properties$',
+    r'pom\.xml$', r'build\.(?:rs|xml|zig)$', r'meson\.build$', r'CMakeLists\.txt$', r'(?:BUILD|WORKSPACE|MODULE)(?:\.bazel)?$',
+    r'mix\.exs$', r'Package\.(?:swift|resolved)$', r'packages\.config$', r'(?i:nuget\.config)$', r'flake\.nix$', r'scripts/check\.sh$',
+)) + ')')
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
 CONFIG = re.compile(r'\.(?:ya?ml|toml|json|ini|cfg|conf|mk|just|gradle|kts|xml|sh|bash)$|(?:^|/)[^/.]+$')
 NOT_RUN = re.compile(r'\.(?:md|lock|sum)$|(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|CODEOWNERS|LICENSE)$')
+# Only names that a test runner collects: gen_spec.py is a script.
+TEST = re.compile(r'(?:^|/)(?:tests?/|test_[^/]*\.py$)|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.(?:go|py)$|_spec\.rb$')
 # Changed files that nothing can run, wherever they are named.
 DOC = re.compile(r'\.(?:md|rst|png|jpe?g|gif|svg|ico|webp|pdf)$', re.IGNORECASE)
 PROTECTED_BRANCHES = {'main', 'master', 'dev', 'develop', 'development', 'staging', 'stage', 'prod', 'production', 'release'}
@@ -99,8 +103,8 @@ class RejectedWrite(SystemExit):
 
 
 # GitHub has used both spellings of the rate limit, and answers without a type.
-REFUSED = {'FORBIDDEN', 'UNAUTHORIZED', 'RATE_LIMIT', 'RATE_LIMITED'}
-REFUSED_TEXT = re.compile(r'Bad credentials|(?:You have exceeded a secondary|API) rate limit')
+REFUSED = {'FORBIDDEN', 'UNAUTHORIZED', 'INSUFFICIENT_SCOPES', 'NOT_FOUND', 'UNPROCESSABLE', 'RATE_LIMIT', 'RATE_LIMITED'}
+REFUSED_TEXT = re.compile(r'Bad credentials|was submitted too quickly|(?:You have exceeded a secondary|API) rate limit')
 
 
 def gql(query, **variables):
@@ -122,7 +126,7 @@ def gql(query, **variables):
         refusals = [response]
     if mutation and refusals and all(e.get('type') in REFUSED or REFUSED_TEXT.match(str(e.get('message'))) for e in refusals):
         why = refusals[0].get('type') or refusals[0]['message'][:200]
-        raise RejectedWrite(f'GitHub rejected the write ({why}). Correct access, or wait for the rate limit, and retry the same command.')
+        raise RejectedWrite(f'GitHub rejected the write ({why}). Nothing was written. Correct what it names, or wait for the rate limit, and retry the same command.')
     if r.returncode or errors or not isinstance(data, dict) or not any(data.values()):
         sys.exit(f'GitHub write outcome uncertain: {(r.stderr or r.stdout).strip()[:500]}\n'
                  'Inspect the pending review in GitHub with the author. Do not resend unconfirmed replies.')
@@ -568,9 +572,9 @@ def gather(arg, dest):
     merge = snapshot.merge_tree(base, 'HEAD', '--name-only')
     since, unseen, marker = checkpoints([r for r in reviews if r['node_id'] not in (old.get('by_hand') or [])], me, others, pr.get('updatedAt'))
     revisit = {others[k][3] for k in unseen}
-    focus = re.search(r'#(pullrequestreview-|issuecomment-|discussion_r)(\d+)\b', arg or '')
+    focus = re.search(r'#(pullrequestreview-|issuecomment-|discussion_r|r)(\d+)\b', arg or '')
     selected = ''
-    if focus and focus[1] == 'discussion_r':
+    if focus and focus[1] in ('discussion_r', 'r'):  # the Files tab uses #r
         revisit.update(t['id'] for t in threads for c in t['comments']['nodes'] if c['databaseId'] == int(focus[2]))
     elif focus and focus[1] == 'pullrequestreview-':
         selected = f'review-{focus[2]}-'
@@ -1280,7 +1284,7 @@ def module_parts(path):
 def ci_scripts(touched, base='HEAD'):
     """Flag likely entry points even when CI calls them indirectly or builds a path at runtime. CI runs the merge with
     the base, so what the base calls counts too."""
-    candidates = [p for p in touched if not DOC.search(p) and not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
+    candidates = [p for p in touched if not DOC.search(p) and not TEST.search(p)]
     if not candidates:
         return set()
     names = {os.path.basename(p) for p in candidates} | {part for p in candidates for part in module_parts(p)[-1:]}
