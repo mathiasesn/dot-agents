@@ -28,24 +28,27 @@ Use one throwaway container per side, so the sides can't share packages, ports o
 # Do steps 1 to 3 for each side: new, and old for a before and after.
 # 1. Fetch the side into its own new repo in <dir>, the path `mktemp -d` prints.
 #    Use pull/N/head or a full commit SHA, not a branch name. Never run git in a repo folder someone else made: its config can run commands.
+#    For a PR, old is the merge base, not the tip of the target branch, which can hold other people's changes:
+#    gh api 'repos/<owner>/<repo>/compare/<target branch>...<PR head SHA>' -q .merge_base_commit.sha
 git init -q <dir>/<side>
 git -C <dir>/<side> fetch -q '<repo>' '<pull/N/head or full SHA>'
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <dir>/<side> -c core.hooksPath=/dev/null -c core.logAllRefUpdates=false checkout -q --detach FETCH_HEAD
+: > <dir>/<side>/.git/FETCH_HEAD  # it names the path or URL you fetched from
 
-# 2. Start the container from an official image, never the repo's Dockerfile. It stops after 30 minutes. Copy the side in.
+# 2. Start the container from an official image, never the repo's Dockerfile. Copy the side in.
+#    It stops after <seconds>, and you can't extend that: allow for both installs, the build, the profiling and every planned run. 1800 fits a short benchmark.
 docker run -d --rm --init --name <name>-<side> --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
-  --read-only --log-driver none --memory 4g --cpus <half the cores> --pids-limit 256 \
-  --tmpfs /work:size=2g,exec --tmpfs /tmp:size=1g,exec -e HOME=/work -e GOPATH=/work/go -e CARGO_HOME=/work/.cargo --entrypoint sleep <image> 1800
+  --read-only --log-driver none --memory 4g --memory-swap 4g --cpus <half the cores> --pids-limit 256 \
+  --tmpfs /work:size=2g,exec --tmpfs /tmp:size=1g,exec -e HOME=/work -e GOPATH=/work/go -e CARGO_HOME=/work/.cargo --entrypoint sleep <image> <seconds>
 tar -C <dir> -c <side> | docker exec -i <name>-<side> tar -x -C /work
 
-# 3. Install, with install and build scripts off: dependencies, build tools and any profiler you need.
-#    Run all commands in this form. It keeps them off the host's shell, and prints the exit status, then the end of the output.
-docker exec -i -w /work/<side> <name>-<side> sh -c 'cat > /tmp/cmd; sh -e /tmp/cmd > /tmp/out 2>&1 < /dev/null; echo "exit $?"; tail -c 20000 /tmp/out' <<'SANDBOX_END'
+# 3. Install, with install and build scripts off: dependencies, and any build tools and profiler the language's package manager has.
+#    Run all commands in this form. It keeps them off the host's shell, prints the exit status, then the end of the output, and returns that status.
+docker exec -i -w /work/<side> <name>-<side> sh -c 'cat > /tmp/cmd; sh -e /tmp/cmd > /tmp/out 2>&1 < /dev/null; s=$?; echo "exit $s"; tail -c 20000 /tmp/out; exit $s' <<'SANDBOX_END'
 <commands>
 SANDBOX_END
-#    Then cut the network. The second command must print 0.
-docker network disconnect bridge <name>-<side>
-docker inspect -f '{{len .NetworkSettings.Networks}}' <name>-<side>
+#    Then cut the network. This must print 0. An error, or any other number, means the network may still be on.
+docker network disconnect bridge <name>-<side> && docker inspect -f '{{len .NetworkSettings.Networks}}' <name>-<side>
 
 # 4. Build, start any server and run the benchmark, in the same form as step 3. Then clean up.
 #    Start a server as `<server command> > /tmp/server.log 2>&1 &`, or its log overwrites the benchmark's output.
@@ -54,10 +57,11 @@ docker rm -f <name>-<side>
 ```
 
 - Last, delete the fetched code in a command of its own: `rm -rf -- <dir>`. If that is blocked, give the user the path instead.
-- If a network count isn't 0, remove the containers and report **inconclusive**.
+- If cutting the network doesn't print 0, remove the containers and report **inconclusive**.
 - Read the repo's files only in the container, never from `<dir>`: a link in the repo can point at a private file on this machine.
-- Raise the limits if the benchmark needs more, but keep all of them, the same on both sides, and name the CPU limit in the report. Never add a mount, `--privileged`, `--cap-add` or host networking. If a tool can't write its cache, point the cache at `/work`; don't drop `--read-only`.
-- Slim images have no `strace` or `perf`. Use the runtime's own profiler (`cProfile`, `node --cpu-prof`), or `docker top <name>-<side>` for CPU per process.
+- Raise the limits if the benchmark needs more (`--memory` and `--memory-swap` together, so it can't swap), but keep all of them, the same on both sides, and name the CPU limit in the report. Never add a mount, `--privileged`, `--cap-add` or host networking. If a tool can't write its cache, point the cache at `/work`; don't drop `--read-only`.
+- System packages can't be installed. If you need a compiler, use an official image that has one, such as `python:3.12` instead of `python:3.12-slim`. If none has what you need, report **inconclusive**.
+- Slim images have no `strace` or `perf`. Use the runtime's own profiler (`cProfile`, `node --cpu-prof`), or `docker top <name>-<side>` for CPU per process. `node --cpu-prof` writes its file only on a normal exit, so for a server also load a file with `process.on('SIGTERM', () => process.exit())` through `-r`, save `$!` to a file when you start it, and `kill` that PID after the load.
 - `/work` is in memory, and Git LFS files arrive as pointers, without their content. If the claim depends on disk speed or on those files, report **inconclusive**.
 
 ## The questions
