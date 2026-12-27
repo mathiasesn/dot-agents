@@ -54,7 +54,7 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 # A question mark at the end of a word, quotes and emphasis included. A URL's is not.
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
-HIDDEN = ("copied", "elsewhere", "unsure")
+HIDDEN = ("aside", "copied", "elsewhere", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
@@ -232,8 +232,8 @@ def human_events(row: dict, text: str):
             return
     else:
         text = APP_BLOCKS.sub("", text)
-    if text and not APP_TEXT.match(text) and not STEERING.match(text):
-        yield "user", text
+    if text and not APP_TEXT.match(text):
+        yield "aside" if STEERING.match(text) else "user", text
 
 
 def queued_message(row: dict) -> str:
@@ -263,7 +263,7 @@ def dialog_events(block: dict, results: dict):
     # An invalid call never reached the user. Answers come from dialog_answers.
     if not failed or said.startswith("<tool_use_error>"):
         return
-    asked = [q.get("question") or "" for q in block["input"].get("questions") or [] if isinstance(q, dict)]
+    asked = [q.get("question") or "" for q in (block.get("input") or {}).get("questions") or [] if isinstance(q, dict)]
     feedback = FEEDBACK.search(said)
     if feedback and not feedback[1].startswith(NOT_FEEDBACK):
         yield "answer", f"{' / '.join(asked)} → {feedback[1]}"
@@ -356,7 +356,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if (cwd := row.get("cwd")) not in ours:
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if typed or is_human(row):
-                events += ((stamp, "elsewhere", said, None) for _, said in human_events(row, text))
+                events += ((stamp, "elsewhere", said, None) for what, said in human_events(row, text) if what != "aside")
             for block in content if kind == "assistant" and isinstance(content, list) else []:
                 if block.get("name") == "AskUserQuestion" and any(what == "question" for what, _ in dialog_events(block, results)):
                     events.append((stamp, "unsure", cwd, None))
@@ -391,7 +391,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
                     if uid and not any(e[1] == "question" for e in asked_here):
                         settled.setdefault(uid, session.id)  # answered in the dialog: a copy of it may still look open
                 elif block.get("name") in ("Edit", "Write", "NotebookEdit") and not results.get(block.get("id"), (False, ""))[0]:
-                    target = block["input"].get("file_path") or block["input"].get("notebook_path") or ""
+                    where = block.get("input") or {}
+                    target = where.get("file_path") or where.get("notebook_path") or ""
                     if name := repo_path(target, roots, ours):
                         part.files[name] += 1
         elif row.get("isCompactSummary"):
@@ -409,6 +410,14 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         elif event[2]:
             events.append((*event, None))
     events.sort(key=lambda e: e[0])
+    # The answer to /recall is about other work: what the agent said before it are still its last words.
+    aside, kept = False, []
+    for event in events:
+        if event[1] in ("aside", "user", "answer", "elsewhere"):
+            aside = event[1] == "aside"
+        if not (aside and event[1] == "agent"):
+            kept.append(event)
+    events = kept
     replied = last_reply(events)
     session.open = [e for e in events[replied + 1 :] if e[1] == "question"]
     session.last = last_words(events)
@@ -459,6 +468,8 @@ def read_codex(path: Path, roots, slugs: set, since: str):
                 unrelated.add(cwd)
         kind = {"user_message": "user", "agent_message": "agent"}.get(payload.get("type"))
         text = BLOCKS.sub("", payload.get("message") or "").strip() if kind else ""
+        if kind == "user" and not text and (payload.get("images") or payload.get("local_images")):
+            text = "[attachment]"
         if not ours:
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if text and kind == "user":
@@ -865,7 +876,9 @@ def main(argv=None) -> int:
         if alike := sorted(f for f in unrelated if re.search(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", f, re.IGNORECASE)):
             print(f"{len(alike)} of them have its name in their path: {', '.join(clean(f, 200) for f in alike[:5])}{', …' if len(alike) > 5 else ''}")
     if not args.no_live:
-        linked = {pr for s in (*shown, *waiting) for pr in s.prs if isinstance(pr[1], int)}
+        # One message on the topic does not put all PRs of its session on the topic.
+        about = [s for s in (*shown, *waiting) if not topic or s.hits(topic)[0]]
+        linked = {pr for s in about for pr in s.prs if isinstance(pr[1], int)}
         numbers = {n for repo, n in linked if repo == slug}
         elsewhere = {f"{repo}#{n}" for repo, n in linked if repo != slug}
         prs = fetch_prs(numbers)

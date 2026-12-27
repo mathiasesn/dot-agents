@@ -200,6 +200,43 @@ class RecallTests(unittest.TestCase):
         self.assertIn("- mention", out)
         self.assertNotIn("neither", out)
 
+    def test_the_answer_to_recall_is_not_the_sessions_last_words(self):
+        asked = self.row("Should I push it?", kind="assistant")
+        brief = self.row("Brief: all is well.", kind="assistant")
+        self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), brief)
+        self.log("only", self.row(skill("/recall")), brief)
+        out = self.recall()[1]
+        self.assertIn("agent's last words: Should I push it?", out)
+        self.assertNotIn("Brief", out)
+        self.assertNotIn("### only", out)
+        self.log("a", self.row("add the export"), asked, self.row(skill("/recall"), cwd=self.other))
+        self.assertIn("agent's last words: Should I push it?", self.recall()[1])
+        self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), brief, self.row("push"), self.row("Pushed.", kind="assistant"))
+        self.assertIn("agent's last words: Pushed.", self.recall()[1])
+
+    def test_a_codex_reply_can_be_only_an_image(self):
+        asked = self.event("agent_message", message="Drop it?")
+        for images in ({"images": ["x"]}, {"local_images": ["x"]}):
+            with self.subTest(images):
+                self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), asked, self.event("user_message", message="", **images))
+                out = self.recall()[1]
+                self.assertIn("USER: [attachment]", out)
+                self.assertNotIn("may be asking", self.recall("--limit", "0")[1])
+
+    def test_a_tool_call_without_input_does_not_stop_the_brief(self):
+        calls = [{"type": "tool_use", "id": name, "name": name} for name in ("Edit", "AskUserQuestion")]
+        self.log("a", self.row("hello there"), {**self.row("", kind="assistant"), "message": {"content": calls}},
+                 {**self.row(""), "message": {"content": [{"type": "tool_result", "tool_use_id": "AskUserQuestion", "is_error": True, "content": "no"}]}})
+        self.assertIn("hello there", self.recall()[1])
+
+    def test_a_topic_leaves_out_prs_of_sessions_that_only_mention_it(self):
+        link = {"type": "pr-link", "timestamp": STAMP, "prNumber": 7, "prRepository": "me/app", "prUrl": "https://github.com/me/app/pull/7"}
+        self.log("a", self.row("rename the logger"), link, self.row("then the csv"))
+        with mock.patch.object(r, "fetch_prs", return_value=[self.pr(7)]):
+            for args, listed in (((), True), (("--topic", "csv"), False), (("--topic", "#7"), True)):
+                with self.subTest(args):
+                    self.assertEqual("- #7 " in self.recall(*args, live=True)[1], listed)
+
     def test_a_topic_can_be_the_name_of_a_secret(self):
         self.log("a", self.row("the login token is expired after an hour, send it as --api-key abc"))
         for topic in ("token", "api.key"):
@@ -715,6 +752,14 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn("git status failed", out)
         with mock.patch.object(Path, "home", return_value=hub):
             self.assertEqual(r.worktrees()[1], [str(hub / ".bare")])
+        # What is next to a repo named app.git is not its work.
+        projects = self.tmp / "projects"
+        self.git("clone", "-q", "--bare", str(self.repo), str(projects / "app.git"))
+        self.git("worktree", "add", "-q", str(self.tmp / "tree"), "main", cwd=projects / "app.git")
+        (projects / "other").mkdir()
+        os.chdir(self.tmp / "tree")
+        self.log("c", self.row("asked in a neighbour", cwd=projects / "other"))
+        self.assertNotIn("asked in a neighbour", self.recall()[1])
 
     def test_a_failed_worktree_list_is_said(self):
         self.log("a", self.row("hello there"))

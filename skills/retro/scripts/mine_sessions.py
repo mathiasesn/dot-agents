@@ -37,19 +37,22 @@ PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
 NAMES = r"[\w.]+(?:\s*\|\s*[\w.]+)*"
 TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
 # With its prefix (f"") or escaped as in JSON (\\"a\\"). Strings in a row are one value, and so is """text""".
-STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:(?!\\\").)*\\\")+", re.DOTALL)
+STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:\\\\\\\"|(?!\\\").)*\\\")+", re.DOTALL)
 OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
 # The next piece of a bare value, up to a space or a string joined to it (||"x"), and of what is in its brackets.
-BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?|&&|[+=])[\"'])(?:[^\s(\[{|?&+=]+|[|?&+=])")
-# What can join a value to the next one in code: x or "y", a ? "x" : "y", "x" if a else "y".
-JOINED = re.compile(r"\s+(?:or|and|[?:]|if\s[^\n\"']{1,100}?\selse)\s+|\s*(?:\|\||\?\?|&&|[+=])\s*")
+BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?|&&|\+)[\"'])(?:[^\s(\[{|?&+]+|[|?&+])")
 BRACKETED = re.compile(STRING.pattern + r"|[^()\[\]{}\"'\\]+|.", re.DOTALL)
+# The next piece of the rest of a statement: a string (its end can be missing), a word (it's), or one character.
+PIECE = re.compile(r"(?P<string>" + STRING.pattern + r"|(?<![\w\\])[\"']\S+)|(?P<word>\w+(?:['’]\w+)*)|(?P<end>[,;\n]|[.!?](?=\s)(?<=\w.)|(?<=\s)(?:#|//))|.", re.DOTALL)
+OPERATORS = {"or", "and", "not", "if", "else", "in", "is", "await", "new"}
+# A quote that opens a string: not the one in "it's".
+OPENING = re.compile(r"(?<![\w\\])[\"'`]")
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
-# Brackets longer than this, and more joined values than that, are not followed: it keeps masking fast.
-BRACKET_CHARS, VALUES = 500, 10
+# A value is only followed this far, which keeps masking fast.
+VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
 SECRET_NAME = r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)"
@@ -68,10 +71,10 @@ SECRET = re.compile(
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
     # A call with a secret's name and a string: getenv("DB_PASSWORD", "x"), config("DB_PASSWORD", default="x").
-    r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,\s*(?:\w+\s*=\s*)?(?=[bfru]{0,2}[\"'])"
+    r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,[^\"'()]{0,100}?(?=\b[bfru]{1,2}[\"']|[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s+=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?=\S))|://[^/\s:@]*:[^/\s@]+@",
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+|[!&][\w/-]+[ \t]+)?)(?=\S))|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -127,45 +130,68 @@ def normalise(text: str) -> str:
     return re.sub(r"[\s.,;:!?]+", " ", text).strip()
 
 
-def bare_end(text: str, start: int) -> tuple[int, bool]:
-    """Where an unquoted value ends, and whether it has brackets: cfg.get("a", "b")["c"] is one value."""
-    at, depth, brackets, limit = start, 0, False, min(len(text), start + BRACKET_CHARS)
+def bare_end(text: str, start: int, limit: int) -> int:
+    """Where an unquoted value ends. cfg.get("a", "b")["c"] is one value."""
+    at, depth = start, 0
     while at < limit:
         piece = (BRACKETED if depth else BARE).match(text, at, limit)
         if not piece:
-            return at, brackets
-        if piece[0] in ("(", "[", "{"):
-            depth, brackets = depth + 1, True
-        elif depth and piece[0] in (")", "]", "}"):
-            depth -= 1
+            return at
+        depth += (piece[0] in ("(", "[", "{")) - (depth > 0 and piece[0] in (")", "]", "}"))
         at = piece.end()
-    if at == len(text) and not depth:
-        return at, brackets
-    return re.compile(r"\S+").match(text, start).end(), False
+    # Cut off, or a bracket that never closes: the first word.
+    return at if not depth and limit < start + VALUE_CHARS else re.compile(r"\S+").match(text, start).end()
 
 
-def value_end(text: str, start: int) -> int:
-    """Where the value of a label ends, the values joined to it (or "x", + "x") included."""
+def statement_end(text: str, start: int, limit: int) -> int:
+    """Where the last string of the statement that goes on at start ends, or start: or "x", + "x", if a == "b" else "x"."""
+    if not re.compile(r"[\"']").search(text, start, limit):
+        return start
+    at, end, depth, words, string = start, start, 0, 0, False
+    while at < limit:
+        piece = PIECE.match(text, at, limit)
+        if not depth and (piece["end"] or piece[0] in (")", "]", "}")):
+            return end
+        # Two words in a row are prose: password: x then run "make".
+        if not piece[0].isspace():
+            words = words + 1 if piece["word"] and piece[0] not in OPERATORS else 0
+        if words > 1 and not depth:
+            return end
+        depth += (piece[0] in ("(", "[", "{")) - (piece[0] in (")", "]", "}"))
+        string = bool(piece["string"]) or (string and depth > 0) or (string and piece[0] in (")", "]", "}"))
+        at = piece.end()
+        if string and not depth:
+            end = at
+    # Longer than we follow: the rest of the line is likely more of the same.
+    return end if end == start or limit < start + VALUE_CHARS else re.compile(r"[^\n]*").match(text, end).end()
+
+
+def value_end(text: str, label: re.Match) -> int:
+    """Where the value of a label ends, with what is joined to it in code."""
+    start = label.end()
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
-    end = at = start
-    for _ in range(VALUES):
-        string = STRING.match(text, at)
-        stop, code = (string.end(), True) if string else bare_end(text, at)
-        # In "the password is x or y", y is prose. A string, a call and what follows without a space are not.
-        if at == start or code or not text[end].isspace():
-            end = stop
-        more = JOINED.match(text, stop)
-        if not more:
-            break
-        at = more.end()
-    return end
+    # In "x?token=abc" -H "y", the value ends with the string it is in.
+    before = STRING.sub("", text[max(0, start - VALUE_CHARS) : start].rpartition("\n")[2])
+    opened = OPENING.findall(before)
+    closing = re.compile(r"(?<!\\)" + opened[-1]).search(text, start + 1, start + VALUE_CHARS) if opened else None
+    limit = closing.start() if closing else len(text)
+    if string := STRING.match(text, start):
+        end = string.end()
+    else:
+        end = bare_end(text, start, min(limit, start + VALUE_CHARS))
+        # The end of a sentence, or of the brackets the label is in: if (token == x) { ...
+        if text[end - 1] in ".,;:!?" or text[end - 1] in ")]}" and not re.compile(r"[(\[{]").search(text, start, end):
+            return end
+    if re.search(r"\bis\b[\s:=]*\Z", label[0], re.IGNORECASE):
+        return end
+    return statement_end(text, end, min(limit, end + VALUE_CHARS))
 
 
 def redact(text: str) -> str:
     out, at = [], 0
     while found := SECRET.search(text, at):
-        end = value_end(text, found.end()) if found["label"] else found.end()
+        end = value_end(text, found) if found["label"] else found.end()
         if found["label"] and NO_SECRET.fullmatch(text, found.end(), end):
             out.append(text[at:end])
         else:
