@@ -164,6 +164,31 @@ class SyncTest(unittest.TestCase):
         finally:
             locked.chmod(0o700)
 
+    def test_pruning_with_limited_directory_permissions(self):
+        (self.repo / "skills").rename(self.repo / "unused-skills")
+        codex = self.home / ".codex"
+        skills = codex / "skills"
+        skills.mkdir(parents=True)
+        stale = skills / "stale"
+        stale.symlink_to(self.repo / "skills/stale")
+        for mode, blocked in ((0o100, skills), (0o400, stale)):
+            with self.subTest(mode=oct(mode)):
+                skills.chmod(mode)
+                try:
+                    if os.access(skills, os.R_OK | os.X_OK):
+                        self.skipTest("chmod does not restrict this process")
+                    preview = self.sync("--dry-run", "--only", "codex")
+                    self.assertIn(f"cannot inspect {blocked}:", preview.stderr)
+                    self.assertNotIn("unlink stale", preview.stdout)
+                    self.assertIn(str(codex / "AGENTS.md"), preview.stdout)
+                    result = self.sync("--only", "codex", ok=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("PermissionError", result.stderr)
+                finally:
+                    skills.chmod(0o700)
+                self.assertTrue(stale.is_symlink())
+                self.assertFalse((codex / "AGENTS.md").exists())
+
     def test_inaccessible_parent_is_not_source(self):
         repo = self.home / "minimal-repo"
         (repo / "scripts").mkdir(parents=True)
