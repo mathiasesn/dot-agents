@@ -18,11 +18,12 @@ mkdir -p "$deps/commands" "$deps/skills" "$deps/hooks"
 cp "$repo/commands/orchestrate.md" "$deps/commands/"
 cp "$repo/instructions/AGENTS.md" "$repo/instructions/REVIEW.md" "$deps/"
 cp -R "$repo/agents" "$repo/workflows" "$deps/"
-for name in full-review triage-findings no-comments show-me; do
+for name in address-review review-pr full-review triage-findings no-comments show-me; do
   mkdir "$deps/skills/$name"
   (cd "$repo/skills/$name" && tar -cf - --exclude=./evals --exclude=./tests .) | tar -xf - -C "$deps/skills/$name"
 done
-# These aren't in this repo. Without them the agent reports the gap and goes on.
+# These aren't in this repo. Without them the agent reports the gap and goes on, except that round.py won't
+# check or post a draft without pr_post_guard.py and block-destructive-git.py, which it imports.
 for f in TASK-CONTEXT.md hooks/pr_post_guard.py hooks/block-destructive-git.py; do
   if [ -f "$HOME/.claude/$f" ]; then cp "$HOME/.claude/$f" "$deps/$f"; else echo "stage.sh: no ~/.claude/$f, skipped" >&2; fi
 done
