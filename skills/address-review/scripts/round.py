@@ -106,8 +106,8 @@ class RejectedWrite(SystemExit):
 REFUSED = {'FORBIDDEN', 'UNAUTHORIZED', 'INSUFFICIENT_SCOPES', 'NOT_FOUND', 'UNPROCESSABLE', 'RATE_LIMIT', 'RATE_LIMITED'}
 REFUSED_TEXT = re.compile(r'Bad credentials|was submitted too quickly|(?:You have exceeded a secondary|API) rate limit')
 UNCERTAIN_HINTS = {
-    'submitPullRequestReview': 'Inspect the review in GitHub with the author, then rerun post to reconcile or finish the round.',
-    'updatePullRequest': 'The review is posted, but the PR description update outcome is uncertain. Inspect the description in GitHub, then rerun post.',
+    'submitPullRequestReview': 'Inspect the review in GitHub with the author, then rerun post --submit to reconcile or finish the round.',
+    'updatePullRequest': 'The review is posted, but the PR description update outcome is uncertain. Inspect the description in GitHub, then rerun post --submit.',
 }
 DEFAULT_UNCERTAIN_HINT = 'Inspect the pending review in GitHub with the author. Do not resend unconfirmed replies.'
 
@@ -350,6 +350,8 @@ def review_node(rid, me):
     try:
         response = json.loads(r.stdout)
     except ValueError:
+        response = {}
+    if not isinstance(response, dict):
         response = {}
     errors, node = response.get('errors') or [], (response.get('data') or {}).get('node')
     if not node and errors and all(e.get('type') == 'NOT_FOUND' for e in errors):
@@ -1146,7 +1148,7 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
         r = review_node(rid, state['me'])
     if (not r or r['state'] != 'COMMENTED' or not SEEN.search(r.get('body') or '')
             or same(r['body']) != same(text['review_body']) or submitted_changes(state, r['id'], text, threads)):
-        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub, then rerun post or run accept.')
+        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub, then rerun post --submit or run accept.')
         return None
     state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': text}, pending=None)
     save(path, state)
@@ -1218,6 +1220,7 @@ def post(path, draft, approved, submit=False):
     body, head = pr['body'], pr['headRefOid']
     if 'description' in rest and same(body) != same(rest['description']):
         bad = []
+        approved_head = approved.partition(':')[0]
         if submit and state.get('done'):
             bad.append('this round is already finished: run gather and check again before updating the PR description')
         elif pr['state'] != 'OPEN':
@@ -1226,7 +1229,6 @@ def post(path, draft, approved, submit=False):
             bad.append(f"this is not {state['pr']['headRefName']}: run this from its worktree")
         else:
             if submit:
-                approved_head = approved.partition(':')[0]
                 if head != approved_head:
                     if snapshot.is_ancestor(head, approved_head) and snapshot.is_ancestor(approved_head, 'HEAD'):
                         bad.append(f'the approved commit {approved_head} is not on the PR yet: push it first')
@@ -1252,13 +1254,19 @@ def post(path, draft, approved, submit=False):
             print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
                   'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the round.')
             return 1
-        gql('mutation($p:ID!,$b:String!){updatePullRequest(input:{pullRequestId:$p,body:$b}){pullRequest{id body}}}',
-            p=pr['id'], b=rest['description'])
-        after = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body')['body']
-        if same(after) != same(rest['description']):
-            print('The review is posted, but the PR description readback did not match the approved draft. Inspect it in GitHub and rerun post.')
-            return 1
-        print('Updated PR description.')
+        latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'id,body,headRefOid,state')
+        if same(latest['body']) != same(rest['description']):
+            if (latest['state'] != 'OPEN' or latest['headRefOid'] != approved_head
+                    or same(latest['body']) != same(state['pr']['body'])):
+                print('The review is posted, but the description is NOT updated: PR state, head or description changed before writing.')
+                return 1
+            gql('mutation($p:ID!,$b:String!){updatePullRequest(input:{pullRequestId:$p,body:$b}){pullRequest{id body}}}',
+                p=latest['id'], b=rest['description'])
+            after = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'body')['body']
+            if same(after) != same(rest['description']):
+                print('The review is posted, but the PR description readback did not match the approved draft. Inspect it in GitHub and rerun post --submit.')
+                return 1
+            print('Updated PR description.')
     state['done'] = True
     save(path, state)
     if pr['state'] != 'OPEN':  # GitHub no longer works out whether it can merge
@@ -1432,10 +1440,13 @@ def main(argv):
         submit = False
         if args[:1] == ['--submit']:
             submit, args = True, args[1:]
-        elif args[-1:] == ['--submit']:
-            submit, args = True, args[:-1]
-        if any(a.startswith('-') for a in args):
-            sys.exit(__doc__)
+        if args[:1] == ['--']:
+            args = args[1:]
+        else:
+            if not submit and args[-1:] == ['--submit']:
+                submit, args = True, args[:-1]
+            if any(a.startswith('-') for a in args):
+                sys.exit(__doc__)
         if len(args) == 2:
             sys.exit('post requires the approval token from the approved check. Run check and ask before posting.')
         if len(args) == 3:

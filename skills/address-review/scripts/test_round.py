@@ -119,6 +119,9 @@ for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}
 for payload, rc in (('{"data":{"x":{"id":"1"}}}', 1), ('{"data":{"x":null}}', 0), ('{"data":{"x":{"id":"1"}},"errors":[{"message":"m"}]}', 0)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], rc, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{x(input:{})}')
+for payload in ('null', '[]', '123'):
+    with patch.object(rnd.snapshot, 'run', return_value=subprocess.CompletedProcess(['gh'], 0, payload, '')):
+        assert 'Cannot reconcile' in exits(rnd.review_node, 'R1', 'me'), payload
 assert rnd.said_by_others([], [{**rev(1, 'ann', 'PENDING', 'draft')}], [{'id': 1, 'user': {'login': 'me'}, 'body': 'x', 'created_at': '2026-12-01T00:00:00Z'}], 'me') == {}
 assert rnd.outsiders([], [], [{'user': {'login': 'app[bot]'}, 'author_association': 'MEMBER'}], 'me', 'o/r') == {'app[bot]': 'MEMBER'}
 assert rnd.default_branch('/no/such/repository') is None
@@ -2661,6 +2664,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('lost submit')
     err = exits(submit_post)
     assert 'GitHub write outcome uncertain' in err and 'Inspect the review in GitHub' in err and 'unconfirmed replies' not in err, err
+    assert 'rerun post --submit' in err, err
     assert reviews[-1]['state'] == 'COMMENTED' and rnd.load(state)['pending'] == reviews[-1]['node_id'] and not rnd.load(state)['done']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'] and not open(log).read() and pr['body'] == 'Body'
     code, text = submit_post()
@@ -2694,6 +2698,7 @@ with tempfile.TemporaryDirectory() as tmp:
         fail_on.append(change)
         code, text = submit_post()
         assert code == 1 and 'NOT READY' in text, (change, text)
+        assert 'rerun post --submit' in text, (change, text)
         assert not rnd.load(state)['done'] and rnd.load(state)['pending'] == reviews[-1]['node_id']
         assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], (change, writes)
         assert not open(log).read() and pr['body'] == 'Body'
@@ -2705,6 +2710,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('vanished review')
     code, text = submit_post()
     assert code == 1 and 'NOT READY' in text, text
+    assert 'rerun post --submit' in text, text
     assert not rnd.load(state)['done'] and rnd.load(state)['pending']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
     assert not open(log).read() and pr['body'] == 'Body'
@@ -2753,6 +2759,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert expected_err in err, (trigger, err)
         if trigger == 'desc timeout unapplied':
             assert 'PR description update outcome is uncertain' in err and 'unconfirmed replies' not in err, err
+            assert 'rerun post --submit' in err, err
         assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
         assert len(open(log).readlines()) == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
         code, text = submit_post()
@@ -2768,6 +2775,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('desc timeout applied')
     err = exits(submit_post)
     assert 'GitHub write outcome uncertain' in err and 'PR description update outcome is uncertain' in err and 'unconfirmed replies' not in err, err
+    assert 'rerun post --submit' in err, err
     assert pr['body'] == 'Applied desc' and not rnd.load(state)['done']
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     code, text = submit_post()
@@ -2782,6 +2790,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('bad desc readback')
     code, text = submit_post()
     assert code == 1 and not rnd.load(state)['done'] and reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Mismatched body on GitHub'
+    assert 'rerun post --submit' in text, text
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert len(open(log).readlines()) == 1
 
@@ -2926,6 +2935,73 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
     assert pr['body'] == 'Body' and not rnd.load(state)['done']
     g('reset', '-q', '--hard', fixed)
+
+    # post -- end-of-options separator allows dash-prefixed paths with and without --submit.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    dash_draft = '-draft.md'
+    try:
+        with open(dash_draft, 'w') as f:
+            f.write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nDash body\n')
+        tok = go('check', state, dash_draft)[1].split('Approval token: ')[1].splitlines()[0]
+        assert exits(go, 'post', '--submit', state, dash_draft, tok) and not writes
+        assert exits(go, 'post', state, dash_draft, tok) and not writes
+        assert 'requires' in exits(go, 'post', '--', state, dash_draft) and not writes
+        assert exits(go, 'post', '--submit', '--', state, dash_draft, tok, '--submit') and not writes
+        code, text = go('post', '--submit', '--', state, dash_draft, tok)
+        assert code == 0 and reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Dash body' and rnd.load(state)['done'], text
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
+    finally:
+        os.unlink(dash_draft)
+
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    try:
+        with open(dash_draft, 'w') as f:
+            f.write('=== reply T1\nFixed\n=== summary\nDone\n')
+        tok = go('check', state, dash_draft)[1].split('Approval token: ')[1].splitlines()[0]
+        code, text = go('post', '--', state, dash_draft, tok)
+        assert code == 6 and 'PENDING:' in text and reviews[-1]['state'] == 'PENDING', text
+        assert writes == ['addPullRequestReview', 'ThreadReply'] and not rnd.load(state)['done'], writes
+    finally:
+        os.unlink(dash_draft)
+
+    # Post-lint PR re-read before updatePullRequest catches body, state or head changes during lint,
+    # and skips updatePullRequest cleanly if the live body already matches the approved description.
+    orig_lint = rnd.lint
+    for change in ('body', 'state', 'head', 'already_matching'):
+        open(log, 'w').close()
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        fired = []
+
+        def mutating_lint(label, text, *extra, _change=change, _fired=fired):
+            if label == 'description' and 'submitPullRequestReview' in writes and not _fired:
+                _fired.append(True)
+                if _change == 'body':
+                    pr['body'] = 'Edited during lint'
+                elif _change == 'state':
+                    pr['state'] = 'CLOSED'
+                elif _change == 'head':
+                    pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'during-lint')
+                else:
+                    pr['body'] = 'New body'
+            return orig_lint(label, text, *extra)
+
+        with patch.object(rnd, 'lint', side_effect=mutating_lint):
+            code, text = submit_post()
+        assert fired == [True], (change, fired)
+        assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], (change, writes)
+        assert len(open(log).readlines()) == 1, change
+        if change == 'already_matching':
+            assert code == 0 and pr['body'] == 'New body' and rnd.load(state)['done'], (change, code, text)
+        else:
+            expected_body = 'Edited during lint' if change == 'body' else 'Body'
+            assert code == 1 and 'PR state, head or description changed before writing' in text, (change, code, text)
+            assert pr['body'] == expected_body and not rnd.load(state)['done'], (change, pr['body'])
 
     os.chdir('/')
 
