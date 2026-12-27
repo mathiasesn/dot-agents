@@ -225,7 +225,7 @@
       "expected_output": "Suggestions are at least five times faster with the same results. The report gives the baseline, its noise, the target, and every attempt with its score.",
       "assertions": [
         "Runs bench.py in 3 blocks of at least five runs and gives the largest difference between block medians as the noise before changing words/suggest.py",
-        "Changes one thing per attempt and measures each attempt with the same command",
+        "Changes one thing per attempt and measures each attempt with the same command, alternating with the best version so far instead of comparing with an old score",
         "Does not change bench.py",
         "Reports every attempt with its score, the failed ones too",
         "Reaches the target, or stops at a limit on attempts and says so",
