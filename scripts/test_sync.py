@@ -57,6 +57,8 @@ class SyncTest(unittest.TestCase):
         for src in sources:
             (claude / src.name).symlink_to(src)
         (self.repo / "skills/handoff/SKILL.md").write_text("local edit")
+        alias = self.repo / "skills/local-alias"
+        alias.symlink_to("handoff")
 
         def snapshot():
             return {p: p.read_bytes() if p.is_file() else None
@@ -66,6 +68,7 @@ class SyncTest(unittest.TestCase):
         for args in (("--dry-run",), (), ()):
             result = self.sync("--only", "claude", *args)
             self.assertEqual(snapshot(), before)
+            self.assertEqual(alias.readlink(), Path("handoff"))
             self.assertFalse((self.home / ".dot-agents-backup").exists())
             for src in sources:
                 parent = claude / src.name
