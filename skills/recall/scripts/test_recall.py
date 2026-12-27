@@ -182,6 +182,9 @@ class RecallTests(unittest.TestCase):
                 self.assertIn("[masked]", out)
                 self.assertNotIn("a1B2", out)
                 self.assertNotIn("\x1b", out)
+        # Its lines are only joined after masking.
+        self.log("a", self.row("password: |\n  blue horse\n  battery\nthen restart"))
+        self.assertIn("USER: [masked] then restart\n", self.recall()[1])
 
     def test_topic_ranks_what_a_session_was_about_over_newer_mentions(self):
         edit = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(self.repo / "src/cache.py")}}
@@ -235,10 +238,13 @@ class RecallTests(unittest.TestCase):
     def test_codex_work_in_a_removed_folder_is_shown_or_counted(self):
         self.codex("linked", self.tmp / "gone-a", git={"repository_url": "https://github.com/me/app.git"})
         self.codex("unlinked", self.tmp / "gone-b", git={})
+        moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.other)}}
+        self.codex("moved", self.repo, self.event("user_message", message="asked here"), moved, self.event("agent_message", message="work elsewhere"), git={"repository_url": "https://github.com/me/app.git"})
         _, out = self.recall()
         self.assertIn("said in linked", out)
         self.assertIn("matched by its remote", out)
         self.assertNotIn("said in unlinked", out)
+        self.assertNotIn("work elsewhere", out)
         self.assertIn("1 other gone folders", out)
 
     def test_a_resumed_copy_adds_only_its_new_rows(self):
@@ -269,6 +275,7 @@ class RecallTests(unittest.TestCase):
             with self.subTest(args):
                 self.assertIn("the cache is broken", self.recall(*args)[1])
         self.assertNotIn("message 5", self.recall("--topic", "cache", "--session", "abc")[1])
+        self.assertIn("entries left out; use a narrower --topic)", self.recall("--topic", "message", "--session", "abc")[1])
 
     def test_says_how_far_back_the_logs_reach(self):
         self.assertIn("NO CLAUDE LOGS FOUND", self.recall()[1])
@@ -360,7 +367,7 @@ class RecallTests(unittest.TestCase):
                         self.assertNotIn("Drop the old table?", block)
         # What the user sent next settles it for the digest, unless it only steers the tool.
         steering = (*map(app, ("/effort high", "/clear", "/diff", "/a-new-one", "/fork", "/goal clear")), *map(skill, ("/recall it", "/me:recall", "/doctor")))
-        work = (app("/fork drop it"), app("/goal drop it"), skill("/ship-spec drop it"), skill("/recall-notes"))
+        work = (app("/fork drop it"), app("/goal drop it"), skill("/ship-spec drop it"), skill("/recall-notes"), "/doctor/{id} returns 500", "/recall.py crashes")
         for text, settled in [("leave the table alone", True), *((w, True) for w in work), *((s, False) for s in steering)]:
             with self.subTest(text):
                 self.dialog("open", self.row(text))

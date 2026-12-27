@@ -44,7 +44,7 @@ SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
 # The app logs its own commands (/model, /diff) with the name first, and a skill's with its message first. Of its own, these ask for work.
 APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
 # These skills only steer the tool, this one included: they ask for nothing and answer nothing.
-STEERING = re.compile(r"/(?:[\w-]+:)?(?:doctor|recall|statusline)\b(?!-)")
+STEERING = re.compile(r"/(?:[\w-]+:)?(?:doctor|recall|statusline)(?!\S)")
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
@@ -518,9 +518,9 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         session.open = [e[:3] for e in session.open if e[3] not in settled]
         if session.last and session.last[3] in settled:
             session.last = None
-        # One line each, so a topic of several words also matches across line breaks.
+        # One line each, so a topic of several words also matches across line breaks. Masked first: a secret can span lines.
         session.title = " ".join(session.title.split())
-        session.events, session.open = ([(at, kind, " ".join(text.split())) for at, kind, text in part] for part in (session.events, session.open))
+        session.events, session.open = ([(at, kind, " ".join(redact(text).split())) for at, kind, text in part] for part in (session.events, session.open))
     sessions = [s for s in sessions if s.open or not s.old]
     oldest = logs[0][0] if logs else None
     return sorted(sessions, key=lambda s: s.events[-1][0], reverse=True), maybe, unrelated - maybe.keys(), oldest, unread
@@ -627,7 +627,7 @@ def timeline(session: Session, topic) -> str:
     for line in reversed(lines):
         size += len(line)
         if size > TIMELINE_CHARS:
-            kept.append(f"({len(lines) - len(kept)} earlier entries left out; narrow with --topic)")
+            kept.append(f"({len(lines) - len(kept)} earlier entries left out; {'use a narrower' if topic else 'narrow with'} --topic)")
             break
         kept.append(line)
     head = [f"### {session.id} ({session.agent})  {clean(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]

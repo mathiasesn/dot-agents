@@ -40,18 +40,22 @@ TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
 STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:(?!\\\").)*\\\")+", re.DOTALL)
 OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
 # The next piece of a bare value, up to a space or a default (||"x"), and of what is in its brackets.
-BARE = re.compile(r"[(\[]|(?!(?:\|\||\?\?)[\"'])(?:[^\s(\[|?]+|[|?])")
-BRACKETED = re.compile(STRING.pattern + r"|[()\[\]]|[^()\[\]\"'\\]+|.", re.DOTALL)
+BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?)[\"'])(?:[^\s(\[{|?]+|[|?])")
+BRACKETED = re.compile(STRING.pattern + r"|[^()\[\]{}\"'\\]+|.", re.DOTALL)
+# A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
+BLOCK = re.compile(r"[|>][+-]?[ \t]*\n([ \t]+)[^\n]*(?:\n\1[^\n]*)*")
+PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL)
 # Brackets longer than this, and more defaults than that, are not followed: it keeps masking fast.
 BRACKET_CHARS, DEFAULTS = 500, 10
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
+SECRET_NAME = r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
 YES = re.compile(r"^(y|yes|ok|okay|go|go ahead|continue|do it|sure|post|push|commit|open|clean up)\b", re.IGNORECASE)
 SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
+    PRIVATE_KEY.pattern +
     r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|whsec_|AIza)[A-Za-z0-9_-]{10,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\bnpm_[A-Za-z0-9]{36}"
@@ -60,8 +64,10 @@ SECRET = re.compile(
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
+    # A call with a secret's name and a string: getenv("DB_PASSWORD", "x").
+    r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,\s*(?=[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
-    r"|(?P<label>(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)\b)(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[\"']))"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[\"']))"
     r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?=\S))|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
@@ -125,9 +131,9 @@ def bare_end(text: str, start: int) -> tuple[int, bool]:
         piece = (BRACKETED if depth else BARE).match(text, at, limit)
         if not piece:
             return at, brackets
-        if piece[0] in ("(", "["):
+        if piece[0] in ("(", "[", "{"):
             depth, brackets = depth + 1, True
-        elif depth and piece[0] in (")", "]"):
+        elif depth and piece[0] in (")", "]", "}"):
             depth -= 1
         at = piece.end()
     if at == len(text) and not depth:
@@ -137,6 +143,8 @@ def bare_end(text: str, start: int) -> tuple[int, bool]:
 
 def value_end(text: str, start: int) -> int:
     """Where the value of a label ends, the defaults after it (or "x", || "x") included."""
+    if whole := BLOCK.match(text, start) or PRIVATE_KEY.match(text, start):
+        return whole.end()
     end = at = start
     for _ in range(DEFAULTS):
         string = STRING.match(text, at)

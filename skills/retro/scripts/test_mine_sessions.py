@@ -170,6 +170,10 @@ class MineSessionsTests(unittest.TestCase):
             'if token or "x" in name:',
             "check_token || exit 1",
             "the token is not valid",
+            "the token is no, not that",
+            'fields = ["password", "token"]',
+            'os.getenv("DB_PASSWORD", None)',
+            'read("password", name)',
             'token = os.getenv(\n    "GH_TOKEN"\n)',
             'connect(token=os.environ["GH_TOKEN"]), then go on',
             "`GH_TOKEN`: a token with repo scope",
@@ -186,6 +190,8 @@ class MineSessionsTests(unittest.TestCase):
     def test_masks_no_more_than_the_value(self):
         for text, kept in [
             ('{"password": "a b", "user": "bob"}', '{"[masked], "user": "bob"}'),
+            ("password: |\n  a b\n  c\nuser: bob", "[masked]\nuser: bob"),
+            ('f(os.getenv("DB_PASSWORD", "a b"), x)', "f(os.getenv[masked]), x)"),
             ("the password is fakevalue1 or ask Bob", "the [masked] or ask Bob"),
             ("password: (see below", "[masked] below"),
             ("(the token is fakevalue1?)", "(the [masked]?"),
@@ -253,7 +259,18 @@ class MineSessionsTests(unittest.TestCase):
             (r'send {"password": "ab\"cd fakevalue1"}', "fakevalue1"),
             ('password = f"my fakevalue1"', "fakevalue1"),
             (r'send {\"password\": \"my fakevalue1\"}', "fakevalue1"),
+            ('password = {"a": {"b": "fakevalue1"}}', "fakevalue1"),
+            ('{"password": {"value": "my fakevalue1"}}', "fakevalue1"),
+            ('os.environ["DB_PASSWORD"] = "fakevalue1"', "fakevalue1"),
+            ("headers['X-Api-Key']='fakevalue1'", "fakevalue1"),
+            ('os.getenv("API_TOKEN", "fakevalue1")', "fakevalue1"),
+            ('env.setdefault(\n    "app.password",\n    "my fakevalue1"\n)', "fakevalue1"),
+            ("password: |\n  a b\n  fakevalue1", "fakevalue1"),
+            ("password: >-\n  fakevalue1", "fakevalue1"),
+            ("private_token: -----BEGIN RSA " + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
+            ("the password is no-fakevalue1", "fakevalue1"),
             ("password=ab(k)fakevalue1", "fakevalue1"),
+            ("password=ab{k l}fakevalue1", "fakevalue1"),
             ("password: ab[2]fakevalue1", "fakevalue1"),
             ("password=ab(fakevalue1", "fakevalue1"),
             ("password=ab)fakevalue1", "fakevalue1"),
@@ -310,6 +327,9 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token = f(" + 'b"a", ' * 60 + ")")
         m.redact("token = f(" + '""' * 60)
         m.redact("token=(" * 5_000)
+        m.redact("token={" * 5_000)
+        m.redact('("token' * 5_000)
+        m.redact("token: |\n a\n" * 5_000)
         m.redact("token=a or " * 5_000)
         m.redact(r'token: \"a ' * 5_000)
         m.redact('token: "a" ' * 5_000)
