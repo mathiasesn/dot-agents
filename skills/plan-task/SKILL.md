@@ -44,8 +44,8 @@ Next turn, fetch the other keys on the `Jira:` line (skip a `possible` one that 
 issues that the PR or issue text links (`gh issue view <n> --json title,body,comments`). Read the parent
 epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
-Pass `--base <branch>` when the work starts somewhere else (a stacked PR, a hotfix on a deploy
-branch). When `gather` says the checkout does not have the same files as the base, read code at the base, by the SHA
+End the command with `--base <branch>` when the work starts somewhere else: a stacked PR, a hotfix on a deploy
+branch, or a task that continues the current branch or its open PR. When `gather` says the checkout does not have the same files as the base, read code at the base, by the SHA
 it prints: `git grep <pattern> <sha>`, `git show <sha>:<path>`. `origin/main` in the checkout can be older.
 
 ### 2. Explore until each claim has a citation
@@ -103,7 +103,7 @@ at hand-over. Never commit the spec.
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
   reads no other form.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
-  folder as `folder/`: the check compares those with the files of the open PRs. It can't compare a pattern (`*.py`).
+  folder too: the check looks for those in the open PRs. A pattern (`*.py`) never matches.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -148,8 +148,9 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
 - under `NOT CHECKED`, rewrite what cites a file here in the form of step 3, and open the other citations yourself;
 - open the PRs under `PARTLY READ`;
-- confirm that each existing file, function, command and flag the spec names is real, with one `git grep` at the base;
-- under `NOT COMPARED`, name the files or the folder instead of the pattern;
+- confirm that what the spec says exists is real: files with `git ls-tree -r --name-only --full-tree <SHA> <path> <path>`, which
+  leaves out a path that is not there, and functions, commands and flags with one `git grep` at the base;
+- see that every file the change touches is in the list it `Looked in the open PRs for`, itself or by its folder;
 - put open PRs that really overlap in `## Rollout`, with the merge order. `THIS BRANCH'S` PR overlaps too, unless the
   task continues it.
 

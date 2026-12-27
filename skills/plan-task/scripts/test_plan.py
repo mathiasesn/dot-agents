@@ -26,9 +26,7 @@ PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'a
        {'number': 15, 'title': 'route', 'headRefName': 'u', 'files': [{'path': 'app/[id]/page.ts'}]}]
 PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9, utf-8, ISO-8601',
       'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute'}], 'baseRefName': 'main',
-      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED',
-      'statusCheckRollup': [{'name': 'lint', 'conclusion': 'SUCCESS'}, {'name': 'unit', 'conclusion': 'FAILURE'}, {'name': 'slow', 'conclusion': ''},
-                            {'context': 'ci/old', 'state': 'ERROR'}], 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
+      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
 
 
 def thread(body, line, old, total):
@@ -42,6 +40,7 @@ no_threads = False
 no_fetch = False
 pr_state = 'OPEN'
 calls = []
+comments = []  # one more at each read: a PR can change between two of them
 
 
 def fake_run(*cmd):
@@ -59,9 +58,10 @@ def fake_run(*cmd):
         elif cmd[1:3] == ('api', 'graphql'):  # two pages, one JSON document each
             reply = json.dumps(thread('keep the guard', 2, 2, 1)) + json.dumps(thread('second page', None, 7, 120))
         elif cmd[1:3] == ('pr', 'view') and cmd[3] in ('5', 'https://github.com/o/r/pull/5', 'abc-12-export'):
-            reply = json.dumps(PR | {'state': pr_state})
+            comments.append({'body': f'read {len(comments)}'})
+            reply = json.dumps(PR | {'state': pr_state, 'comments': PR['comments'] + comments})
         elif cmd[1:3] == ('pr', 'view') and cmd[4:6] == ('-R', 'ghe.example.com/a/b'):
-            reply = json.dumps(PR | {'number': 6, 'title': 'TE-123 add', 'url': 'https://ghe.example.com/a/b/pull/6'})
+            reply = json.dumps(PR | {'number': 6, 'title': 'TE-123 add', 'isDraft': False, 'url': 'https://ghe.example.com/a/b/pull/6'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '12':
             reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'body', 'comments')} | {'number': 12, 'url': 'https://github.com/o/r/issues/12'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '5':  # gh shows a PR as an issue too
@@ -159,13 +159,13 @@ with tempfile.TemporaryDirectory() as d:
     code, out = cli('gather', f'{d}/out', '#5')
     assert f'Base: origin/main at {new}\n' in out and g('for-each-ref') == refs, 'the refs here are never changed, whatever the config says'
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
-    assert 'Jira: possible, from the branch or title: ABC-12; possible, from the text: ABC-9, ISO-8601\n' in out, out
+    assert 'Jira: possible, from a link, the branch or a title: ABC-12; possible, from the text: ABC-9, ISO-8601\n' in out, out
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
-    assert 'Draft; review: CHANGES_REQUESTED; labels: bug; checks not green: unit FAILURE, slow PENDING, ci/old ERROR\n' in out, out
+    assert 'Draft; review: CHANGES_REQUESTED; labels: bug; CI: run gh pr checks https://github.com/o/r/pull/5\n' in out, out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
     assert 'app/api.py:7 (resolved, outdated)\n**bo**: second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
-    assert 'Jira: ABC-9; possible, from the branch or title: ABC-12; possible, from the text: ISO-8601\n' in cli('gather', f'{d}/out', '#5', 'ABC-9')[1]
+    assert 'Jira: ABC-9; possible, from a link, the branch or a title: ABC-12; possible, from the text: ISO-8601\n' in cli('gather', f'{d}/out', '#5', 'ABC-9')[1]
     assert '## PR #5' in cli('gather', f'{d}/out')[1], 'the PR of the branch is read without naming it'
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
@@ -176,7 +176,10 @@ with tempfile.TemporaryDirectory() as d:
     # A PR in another repository or on GitHub Enterprise is read there. A key in a title counts, one in a host name doesn't.
     calls.clear()
     out = cli('gather', f'{d}/out', 'https://ghe.example.com/a/b/pull/6', 'https://my-team-1.atlassian.net/browse/ABC-45', 'abc-46')[1]
-    assert '## PR #6' in out and 'Jira: ABC-45, ABC-46; possible, from the branch or title: ABC-12, TE-123;' in out, out
+    assert '## PR #6' in out and 'Jira: ABC-45, ABC-46; possible, from a link, the branch or a title: ABC-12, TE-123;' in out, out
+    assert '\n\nReady for review; review' in out
+    out = cli('gather', f'{d}/out', 'https://x.atlassian.net/wiki/spaces/TE/pages/1/Rollout-2026', 'https://x.atlassian.net/jira/boards/1?selectedIssue=ABC-47')[1]
+    assert 'Jira: ABC-47; possible, from a link, the branch or a title: ABC-12, ROLLOUT-2026;' in out, out
     assert any('graphql --hostname ghe.example.com' in c and 'owner=a -f repo=b' in c for c in calls), calls
     assert not any('atlassian' in c or 'abc-46' in c for c in calls), calls
     calls.clear()
@@ -234,20 +237,28 @@ with tempfile.TemporaryDirectory() as d:
     assert 'Checkout: abc-12-export, the same files as the base\n' in cli('gather', f'{d}/out')[1]
     Path('app/api.py').write_text('changed\n')
     assert 'not the same files as the base' in cli('gather', f'{d}/out')[1], 'an edit that is not committed'
+    os.chdir('lib')
+    g('config', 'diff.relative', 'true')
+    assert 'not the same files as the base' in cli('gather', f'{d}/out')[1], 'from another folder'
+    os.chdir('..')
     g('checkout', '-q', 'app/api.py')
+    # A branch whose name can be a SHA is read from origin.
+    previous = g('rev-parse', 'HEAD~1')
+    g('branch', '20261227', previous)
+    g('push', '-q', 'origin', 'HEAD:refs/heads/20261227')
+    assert f"Base: origin/20261227 at {g('rev-parse', 'HEAD')}\n" in cli('gather', f'{d}/out', '--base', '20261227')[1]
     # A failed request for the threads leaves the rest of the PR.
     no_threads = True
     out = cli('gather', f'{d}/out', '#5')[1]
     assert 'NOT READ: gh api graphql' in out and '## PR #5' in out, out
     no_threads = False
-    previous = g('rev-parse', 'HEAD~1')
     g('remote', 'set-head', 'origin', 'main')
     for name in ('HEAD~1', 'HEAD^', '@~1'):
         assert f'Base: {name} (from this repository, not from origin) at {previous}\n' in cli('gather', f'{d}/out', '--base', name)[1], name
     os.rename('../origin.git', '../gone.git')
-    for args in ((), ('--base', 'main'), ('--base', 'HEAD~1')):
+    for args in ((), ('--base', 'main'), ('--base', 'HEAD~1'), ('--base', '20261227'), ('--base', previous[:6])):
         assert re.fullmatch("origin can't be read: fatal: (?s:.*)\nTo start from a commit that is here: --base <its SHA>", stops('gather', f'{d}/out', *args))
-    for sha in (previous, previous[:9]):
+    for sha in (previous, previous[:7], previous.upper()):
         assert f'Base: {sha} at {previous}\n' in cli('gather', f'{d}/out', '--base', sha)[1]
     os.rename('../gone.git', '../origin.git')
     assert stops('gather', f'{d}/out', '--base', 'gone') == 'no such base: gone'
@@ -262,6 +273,8 @@ with tempfile.TemporaryDirectory() as d:
     assert stops('check', str(specs / 'gone.md'), '--base', 'HEAD').startswith('cannot read the spec: ')
     (specs / 'latin1.md').write_bytes(b'caf\xe9\n')
     assert stops('check', str(specs / 'latin1.md'), '--base', 'HEAD').startswith('cannot read the spec: ')
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert stops('check', str(specs / 'older.md')) == '2', '--base is required'
     assert stops('check', str(specs / 'older.md'), '--base', 'gone') == 'no such commit: gone'
 
     code, out = checked(SPEC.replace('\ng\n', '\nOn node:22, ~15:30 or 2026-01-02T10:00+02:00.\n'))
@@ -370,13 +383,13 @@ with tempfile.TemporaryDirectory() as d:
 
     # Files, new ones too, and folders are compared with the open PRs. Without that section, all the spec names are.
     for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/', [14]), ('a ` b `fresh/orch.py', [14]),
-                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
+                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', [14]), ('fres', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
                       ('test_fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('./', []), ('/', [])):
         out = checked(SPEC.replace('app/api.py` and new `app/new.py', name))[1]
         assert [n for n in (7, 9, 11, 13, 14, 15) if f'open PR #{n} ' in out] == prs, (name, out)
-    for name in ('fresh/*.py', '**/api.py', 'fresh/{orch,x}.py'):
-        out = checked(SPEC.replace('app/new.py', name))[1]
-        assert f'\nNOT COMPARED with the open PRs, name the files or the folder/: {name}\n' in out and 'open PR #7' in out, out
+    looked = '\nLooked in the open PRs for these files and folders (a pattern never matches): '
+    assert looked + 'app/*.py, app/api.py, run(*cmd)\n' in checked(SPEC.replace('app/new.py', 'app/*.py` `run(*cmd)'))[1]
+    assert looked + 'none\n' in checked(SPEC.replace('- `app/api.py` and new `app/new.py`', '- app/api.py'))[1]
     assert 'open PR #7' in checked(SPEC.replace('## Files and interfaces\n', ''))[1]
 
     with patch.object(plan, 'MAX_PRS', len(PRS)):
@@ -389,7 +402,7 @@ with tempfile.TemporaryDirectory() as d:
     # Without gh both commands still work, and say what they could not read. A failed PR read is not shown as an issue.
     gh_error = 'HTTP 502'
     code, out = checked(SPEC)
-    assert code == 0 and 'NOT READ: gh pr list' in out and 'cited lines hold. The open PRs could not be read: say so at hand-over.\n' in out
+    assert code == 0 and 'NOT READ: gh pr list' in out and 'cited lines hold. The open PRs could not be read: say so at hand-over.\n' in out and looked not in out
     code, out = cli('gather', f'{d}/out2', '#5')
     assert code == 0 and 'NOT READ: gh pr view 5: HTTP 502' in out and 'Specs:' in out and 'Issue' not in out, out
     assert 'NOT READ: gh pr view abc-12-export' in out

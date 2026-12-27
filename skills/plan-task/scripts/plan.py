@@ -68,7 +68,8 @@ def commit(ref):
 
 def pick_base(name):
     """(name, SHA) of the base. Asks origin and changes no refs here: those can be old, and in a mirror clone they are the local branches."""
-    if name and re.fullmatch('[0-9a-f]{7,64}', name) and commit(name):
+    # Only a SHA is the start of what it resolves to: 20261227 can be a branch.
+    if name and len(name) >= 7 and commit(name).startswith(name.lower()):
         return name, commit(name)
     heads, default = {}, None
     if git('config', 'remote.origin.url'):
@@ -144,7 +145,7 @@ def describe(ref):
     pr = None
     if not m or m[4] == 'pull':
         r = run('gh', 'pr', 'view', number, *where, '--json', base
-                + ',reviews,baseRefName,headRefName,files,changedFiles,isDraft,labels,reviewDecision,statusCheckRollup')
+                + ',reviews,baseRefName,headRefName,files,changedFiles,isDraft,labels,reviewDecision')
         if r.returncode == 0:
             pr = json.loads(r.stdout)
         elif m or 'Could not resolve to a PullRequest' not in r.stderr:
@@ -159,10 +160,8 @@ def describe(ref):
         count = d.get('changedFiles') or len(d['files'])
         parts.append(f"{d['headRefName']} -> {d['baseRefName']}, {count} files: "
                      + ', '.join(f['path'] for f in d['files'][:30]) + (', ...' if count > 30 else ''))
-        checks = [f"{c.get('name') or c.get('context')} {c.get('conclusion') or c.get('state') or 'PENDING'}" for c in d.get('statusCheckRollup') or []]
         parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
-                                'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none'),
-                                'checks not green: ' + (', '.join(c for c in checks if not c.endswith((' SUCCESS', ' NEUTRAL', ' SKIPPED'))) or 'none')]))
+                                'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none'), f"CI: run gh pr checks {d['url']}"]))
     parts += [d['body'].strip(), *said(d['comments']), *said(d.get('reviews') or [])]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
@@ -182,7 +181,7 @@ def gather(a):
     root = main_checkout()
     base, sha = pick_base(a.base)
     branch = git('branch', '--show-current')
-    same = run('git', 'diff', '--quiet', '--no-ext-diff', sha).returncode == 0
+    same = run('git', 'diff', '--quiet', '--no-relative', sha).returncode == 0
     print(f'Base: {base} at {sha}')
     print(f"Checkout: {branch or 'detached HEAD'}, " + ('the same files as the base' if same else
           f'not the same files as the base: read code with git show {sha[:9]}:<path> and git grep <pattern> {sha[:9]}, not from disk'))
@@ -204,15 +203,16 @@ def gather(a):
             refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN']
         elif 'no pull requests found' not in r.stderr:
             not_read(r)
-    # '#5' and the branch's PR URL can be the same PR: compare what was read, not how it was named.
-    texts = list(dict.fromkeys(t for t in map(describe, dict.fromkeys(refs)) if t))
-    named = set(JIRA.findall(' '.join(re.sub(r'^(https?://)?[^/]*\.[^/]*/', '', r) for r in a.refs if not PR_URL.search(r)).upper()))
-    # fix/utf-8-output looks like a ticket too
-    guessed = set(JIRA.findall(' '.join([branch.upper(), *(t.split('\n')[0] for t in texts)]))) - named
+    # '#5' and the branch's PR URL can be the same PR: compare the URL that was read, on the third line.
+    texts = list({t.split('\n')[2]: t for t in map(describe, dict.fromkeys(refs)) if t}.values())
+    links = ' '.join(re.sub(r'^(https?://)?[^/]*\.[^/]*/', '', r) for r in a.refs if not PR_URL.search(r)).upper()
+    named = {r.upper() for r in a.refs if JIRA.fullmatch(r.upper())} | set(re.findall(rf'(?:BROWSE/|SELECTEDISSUE=)({JIRA.pattern})', links))
+    # fix/utf-8-output looks like a ticket too, and so does the title in the link of a Confluence page
+    guessed = set(JIRA.findall(' '.join([links, branch.upper(), *(t.split('\n')[0] for t in texts)]))) - named
     keys = named | guessed
     # Upper-casing prose would turn "utf-8" into a key, so text only counts as written.
     mentioned = set(JIRA.findall('\n'.join(texts))) - keys
-    found = (('', named), ('possible, from the branch or title: ', guessed), ('possible, from the text: ', mentioned))
+    found = (('', named), ('possible, from a link, the branch or a title: ', guessed), ('possible, from the text: ', mentioned))
     if any(k for _, k in found):
         print('Jira: ' + '; '.join(label + ', '.join(sorted(k)) for label, k in found if k))
     if texts:
@@ -304,13 +304,10 @@ def check(a):
     here = git('branch', '--show-current')
     # What the spec will change: the files and folders it names there, exactly as GitHub writes them. Any word between two backticks is a name,
     # so that a stray backtick hides none.
-    named = {n.split(':')[0].removeprefix('./') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
-    in_folder = tuple(n for n in named if n.endswith('/'))
-    changed = {f['path'] for pr in prs for f in pr['files']}
-    touched = {f for f in changed if f in named or f.startswith(in_folder)}
-    print()
-    if patterns := sorted(n for n in named - changed if '*' in n or '{' in n):
-        print(f"NOT COMPARED with the open PRs, name the files or the folder/: {', '.join(patterns)}")
+    named = {n.split(':')[0].removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)} - {''}
+    touched = {f['path'] for pr in prs for f in pr['files'] if any(f['path'] == n or f['path'].startswith(n + '/') for n in named)}
+    if not not_compared:
+        print(f"\nLooked in the open PRs for these files and folders (a pattern never matches): {', '.join(sorted(named)) or 'none'}")
     for pr in prs:
         if both := sorted(touched & {f['path'] for f in pr['files']}):
             own = pr['headRefName'] == here and not pr.get('isCrossRepository')
