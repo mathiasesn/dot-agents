@@ -156,6 +156,9 @@ class RecallTests(unittest.TestCase):
         self.assertIn(f"{gone} (1 sessions, e.g. both)", out)
         self.assertIn("1 other gone folders", out)
         self.assertNotIn("more\n", out)
+        # A folder that may be ours is not counted among the others as well.
+        self.log("unlinked", self.row("no links", cwd=gone))
+        self.assertIn("1 other gone folders", self.recall()[1])
         self.log("many", *({**row, "cwd": f"{gone}{n}"} for n in range(10) for row in (self.row("hi"), *({**link, "prRepository": repo} for repo in ("me/app", "x/y")))))
         self.assertIn("\n- and 1 more\n", self.recall()[1])
         # Asking for the session by id opens it, and says why it was left out.
@@ -184,7 +187,7 @@ class RecallTests(unittest.TestCase):
                 self.assertNotIn("\x1b", out)
         # Its lines are only joined after masking.
         self.log("a", self.row("password: |\n  blue horse\n  battery\nthen restart"))
-        self.assertIn("USER: [masked] then restart\n", self.recall()[1])
+        self.assertIn("USER: password [masked] then restart\n", self.recall()[1])
 
     def test_topic_ranks_what_a_session_was_about_over_newer_mentions(self):
         edit = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(self.repo / "src/cache.py")}}
@@ -197,6 +200,12 @@ class RecallTests(unittest.TestCase):
         self.assertIn("- mention", out)
         self.assertNotIn("neither", out)
 
+    def test_a_topic_can_be_the_name_of_a_secret(self):
+        self.log("a", self.row("the login token is expired after an hour, send it as --api-key abc"))
+        for topic in ("token", "api.key"):
+            with self.subTest(topic):
+                self.assertIn("1 sessions on the topic, of 1", self.recall("--topic", topic)[1])
+
     def test_a_topic_shows_what_was_said_in_the_middle(self):
         talk = [self.row(f"message {i}") for i in range(4)]
         self.log("a", self.row("start"), self.row("use sqlite for the cache"), self.row("the cache is keyed by path", kind="assistant"), *talk, self.row("all done", kind="assistant"))
@@ -204,6 +213,9 @@ class RecallTests(unittest.TestCase):
         self.assertIn("USER: use sqlite for the cache\n", out)
         self.assertIn("agent on the topic: the cache is keyed by path\n", out)
         self.assertIn("(1 more user messages)", out)
+        self.log("a", *(self.row(f"cache {i}") for i in range(12)), self.row("bye now"))
+        out = self.recall("--topic", "cache")[1]
+        self.assertEqual(re.findall(r"USER: cache (\d+)", out), ["0", "7", "8", "9", "10", "11"])
 
     def test_codex_sessions_of_this_repo_only(self):
         self.codex("ours", self.repo)
@@ -463,7 +475,7 @@ class RecallTests(unittest.TestCase):
             ("Apply this?\n```\ngrep 'a? b' f\n```", "Apply this? ``` grep"),
             ("```npm test``` passes. Should I push?", "```npm test``` passes. Should I push?"),
             ("Fences open with ``` in markdown. Want me to fix them?", "Fences open with ``` in markdown. Want me to fix them?"),
-            ("Want me to check whether the token is expired?", "Want me to check whether the [masked]?"),
+            ("Want me to check whether the token is expired?", "Want me to check whether the token [masked]?"),
             # With its answer, so the reader can tell.
             ("Did it break anything? No, all tests pass.", "Did it break anything? No, all tests pass."),
             ("I ran `grep -c 'a? b' f`. All good.", None),

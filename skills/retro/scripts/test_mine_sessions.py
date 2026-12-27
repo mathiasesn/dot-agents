@@ -189,14 +189,22 @@ class MineSessionsTests(unittest.TestCase):
 
     def test_masks_no_more_than_the_value(self):
         for text, kept in [
-            ('{"password": "a b", "user": "bob"}', '{"[masked], "user": "bob"}'),
-            ("password: |\n  a b\n  c\nuser: bob", "[masked]\nuser: bob"),
-            ('f(os.getenv("DB_PASSWORD", "a b"), x)', "f(os.getenv[masked]), x)"),
-            ("the password is fakevalue1 or ask Bob", "the [masked] or ask Bob"),
-            ("password: (see below", "[masked] below"),
-            ("(the token is fakevalue1?)", "(the [masked]?"),
-            ("password: it's fakevalue1 that's all", "[masked] fakevalue1 that's all"),
-            ("password: (see below. Then " + "go on " * 100, "[masked] below. Then " + "go on " * 100),
+            ('{"password": "a b", "user": "bob"}', '{"password [masked], "user": "bob"}'),
+            ("password: |\n  a b\n  c\nuser: bob", "password [masked]\nuser: bob"),
+            ('f(os.getenv("DB_PASSWORD", "a b"), x)', 'f(os.getenv("DB_PASSWORD [masked]), x)'),
+            ("password: " + "a" * 600 + "END", "password [masked]"),
+            ("password: |\n  a\n\n  b\n\nuser: bob", "password [masked]\nuser: bob"),
+            ("token: aB3= password: aB4", "token [masked] password [masked]"),
+            ('is the token fakevalue1?" Then "go on"', 'is the token fakevalue1?" Then "go on"'),
+            ('"is the token is fakevalue1?" Then "go on"', '"is the token [masked]? Then "go on"'),
+            ('{"token":"a","note":"go on"}', '{"token [masked],"note":"go on"}'),
+            ("API_KEY_PROD=fakevalue1", "API_KEY_PROD [masked]"),
+            ("the password is fakevalue1 if you ask Bob", "the password [masked] if you ask Bob"),
+            ("the password is fakevalue1 or ask Bob", "the password [masked] or ask Bob"),
+            ("password: (see below", "password [masked] below"),
+            ("(the token is fakevalue1?)", "(the token [masked]?"),
+            ("password: it's fakevalue1 that's all", "password [masked] fakevalue1 that's all"),
+            ("password: (see below. Then " + "go on " * 100, "password [masked] below. Then " + "go on " * 100),
         ]:
             with self.subTest(text[:40]):
                 self.assertEqual(m.redact(text), kept)
@@ -269,6 +277,24 @@ class MineSessionsTests(unittest.TestCase):
             ("password: >-\n  fakevalue1", "fakevalue1"),
             ("private_token: -----BEGIN RSA " + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
             ("the password is no-fakevalue1", "fakevalue1"),
+            ("password: |\n  a b\n\n  fakevalue1", "fakevalue1"),
+            ("password: |\n\n  fakevalue1", "fakevalue1"),
+            ("password: |2-\n  fakevalue1", "fakevalue1"),
+            ("password: | # note\n  fakevalue1", "fakevalue1"),
+            ("password: |\r\n  a\r\n\r\n  fakevalue1\r\n", "fakevalue1"),
+            ("secret: |\n  -----BEGIN RSA " + "PRIVATE KEY-----\n  DEK-Info: x\n\n  fakevalue1", "fakevalue1"),
+            ('client_secret="-----BEGIN ' + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
+            ("config('SECRET_KEY', default='fakevalue1')", "fakevalue1"),
+            ('getenv("DB_PASSWORD_PROD", f"my fakevalue1")', "fakevalue1"),
+            ('getenv("DB_PASSWORD") or f"my fakevalue1"', "fakevalue1"),
+            ('password: str="my fakevalue1"', "fakevalue1"),
+            ('password: "a" + "my fakevalue1"', "fakevalue1"),
+            ('password = a+"my fakevalue1"', "fakevalue1"),
+            ('password = a+"fakevalue1', "fakevalue1"),
+            ('password = "x" if dev else "my fakevalue1"', "fakevalue1"),
+            ('password = dev ? "x" : "my fakevalue1"', "fakevalue1"),
+            ('password = dev and "my fakevalue1"', "fakevalue1"),
+            ("AKIA" + "Q7" * 8 + "_backup.csv", "Q7" * 8),
             ("password=ab(k)fakevalue1", "fakevalue1"),
             ("password=ab{k l}fakevalue1", "fakevalue1"),
             ("password: ab[2]fakevalue1", "fakevalue1"),
@@ -330,6 +356,10 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token={" * 5_000)
         m.redact('("token' * 5_000)
         m.redact("token: |\n a\n" * 5_000)
+        m.redact("token: |\n" + " \n" * 50_000)
+        m.redact("token: |\n \n\n" * 5_000)
+        m.redact("token: a+" * 5_000)
+        m.redact("token: a if " * 5_000)
         m.redact("token=a or " * 5_000)
         m.redact(r'token: \"a ' * 5_000)
         m.redact('token: "a" ' * 5_000)

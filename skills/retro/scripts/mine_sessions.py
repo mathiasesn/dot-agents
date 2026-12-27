@@ -39,14 +39,17 @@ TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
 # With its prefix (f"") or escaped as in JSON (\\"a\\"). Strings in a row are one value, and so is """text""".
 STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:(?!\\\").)*\\\")+", re.DOTALL)
 OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
-# The next piece of a bare value, up to a space or a default (||"x"), and of what is in its brackets.
-BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?)[\"'])(?:[^\s(\[{|?]+|[|?])")
+# The next piece of a bare value, up to a space or a string joined to it (||"x"), and of what is in its brackets.
+BARE = re.compile(r"[(\[{]|(?!(?:\|\||\?\?|&&|[+=])[\"'])(?:[^\s(\[{|?&+=]+|[|?&+=])")
+# What can join a value to the next one in code: x or "y", a ? "x" : "y", "x" if a else "y".
+JOINED = re.compile(r"\s+(?:or|and|[?:]|if\s[^\n\"']{1,100}?\selse)\s+|\s*(?:\|\||\?\?|&&|[+=])\s*")
 BRACKETED = re.compile(STRING.pattern + r"|[^()\[\]{}\"'\\]+|.", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
-BLOCK = re.compile(r"[|>][+-]?[ \t]*\n([ \t]+)[^\n]*(?:\n\1[^\n]*)*")
-PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL)
-# Brackets longer than this, and more defaults than that, are not followed: it keeps masking fast.
-BRACKET_CHARS, DEFAULTS = 500, 10
+BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
+PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
+LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
+# Brackets longer than this, and more joined values than that, are not followed: it keeps masking fast.
+BRACKET_CHARS, VALUES = 500, 10
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
 SECRET_NAME = r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)"
@@ -55,19 +58,19 @@ LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
 YES = re.compile(r"^(y|yes|ok|okay|go|go ahead|continue|do it|sure|post|push|commit|open|clean up)\b", re.IGNORECASE)
 SECRET = re.compile(
-    PRIVATE_KEY.pattern +
+    PRIVATE_KEY +
     r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|whsec_|AIza)[A-Za-z0-9_-]{10,}"
-    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])"
     r"|\bnpm_[A-Za-z0-9]{36}"
     r"|\bhooks\.slack\.com/(?:services|workflows|triggers)/\S+"
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
-    # A call with a secret's name and a string: getenv("DB_PASSWORD", "x").
-    r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,\s*(?=[\"'])"
+    # A call with a secret's name and a string: getenv("DB_PASSWORD", "x"), config("DB_PASSWORD", default="x").
+    r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,\s*(?:\w+\s*=\s*)?(?=[bfru]{0,2}[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[\"']))"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s+=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
     r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?=\S))|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
@@ -142,17 +145,17 @@ def bare_end(text: str, start: int) -> tuple[int, bool]:
 
 
 def value_end(text: str, start: int) -> int:
-    """Where the value of a label ends, the defaults after it (or "x", || "x") included."""
-    if whole := BLOCK.match(text, start) or PRIVATE_KEY.match(text, start):
+    """Where the value of a label ends, the values joined to it (or "x", + "x") included."""
+    if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     end = at = start
-    for _ in range(DEFAULTS):
+    for _ in range(VALUES):
         string = STRING.match(text, at)
         stop, code = (string.end(), True) if string else bare_end(text, at)
-        # In "the password is x or y", y is prose. A string or a call is a default.
-        if at == start or code:
+        # In "the password is x or y", y is prose. A string, a call and what follows without a space are not.
+        if at == start or code or not text[end].isspace():
             end = stop
-        more = re.compile(OR).match(text, stop)
+        more = JOINED.match(text, stop)
         if not more:
             break
         at = more.end()
@@ -168,7 +171,9 @@ def redact(text: str) -> str:
         else:
             # "is the token expired?" is still a question when its last word is masked.
             asks = "?" if re.search(r"\?[^\w\s]*\Z", text[max(found.start(), end - 20) : end]) else ""
-            out += [text[at : found.start()], "[masked]", asks]
+            # The name stays, so --topic still finds it.
+            name = re.search(SECRET_NAME + r"\w{0,100}", found["label"], re.IGNORECASE) if found["label"] else None
+            out += [text[at : found.start() + name.end()] + " " if name else text[at : found.start()], "[masked]", asks]
         at = end
     return "".join([*out, text[at:]])
 
