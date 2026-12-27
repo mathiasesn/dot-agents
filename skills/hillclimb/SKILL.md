@@ -1,6 +1,6 @@
 ---
 name: hillclimb
-description: "Improves one number over many attempts: fixes the measurement first, tries one change at a time, keeps only what beats the noise and reverts the rest. Use for a long push on speed, memory, bundle size, cost or an eval score. For one slow thing with an unknown cause, use diagnose."
+description: "Improves one number (speed, memory, bundle size, cost, an eval score) over many attempts, keeping only changes that beat the noise. For one slow thing with an unknown cause, use diagnose."
 argument-hint: "[the metric, a target, and optionally a limit on attempts]"
 disable-model-invocation: true
 ---
@@ -16,7 +16,7 @@ Settle these before you edit anything. Use the user's numbers. Ask once, in one 
 - **Metric:** one number, its unit and which direction is better.
 - **Workload:** a realistic case that shows the user's complaint (data size, history, concurrency). If none shows it, fix that first or stop and say so.
 - **Target:** a value you can check, such as "p50 under 200 ms". Default: no fixed target; run until another stop rule in section 5 applies, and say so in the report.
-- **Attempts:** at least 5, so one lucky early win doesn't end the run, and at most 20.
+- **Attempts:** by default at least 5, so one lucky early win doesn't end the run, and at most 20. If the user's maximum is lower than 5, it is also the minimum.
 - **Must not change:** the tests that have to stay green, and any limit on memory, size, accuracy or readability.
 
 **Look for an earlier run** before you build anything. The log folder is `~/.cache/hillclimb/<repo>-<metric>/`, where `<repo>` is the folder name of the first entry in `git worktree list` (the main checkout). An earlier session may have named the metric differently, so read the `setup.md` in every `<repo>-*` folder there. Continue a run when its branch still exists and the user asks for it, or when its branch still exists, it names this repo's path and the same metric, workload and target, and it has no `finished:` line. Otherwise start a new run, in a numbered folder (`-2`, `-3`) if the name is taken.
@@ -24,9 +24,9 @@ Settle these before you edit anything. Use the user's numbers. Ask once, in one 
 To continue a run:
 
 1. Reuse its branch, worktree and frozen command. If the worktree is gone, recreate it from the branch and set it up as described below.
-2. Look for work the log doesn't have. If a commit's message has the before and after of an attempt, add the missing row. Show the user anything else, such as uncommitted changes or commits that neither `log.tsv` nor `setup.md` names, and ask what to do with it. Never revert it on your own: it may be the user's. If it stays, commit it before the next attempt, measure it against the version before it and log it as `kept` with the note `user's change`, whatever the result, so no attempt gets the credit. If nobody can answer, leave it alone and start a new run.
+2. Look for work the log doesn't have. If a commit's message has the verdict and the before and after of an attempt, add the missing row from it. During a rebuild (section 2), a commit with a `cherry picked from` line is a re-applied one: measure and log it with that old commit in the note. Show the user anything else, such as uncommitted changes or commits that neither `log.tsv` nor `setup.md` names, and ask what to do with it. Never revert it on your own: it may be the user's. If it stays, commit it before the next attempt, measure it against the version before it and log it as `kept` with the note `user's change`, whatever the result, so no attempt gets the credit. If nobody can answer, leave it alone and start a new run.
 3. If the run is finished, agree a new target or attempt limit, write it in `setup.md`, remove the `finished:` line and count attempts from there.
-4. Read the log and go on at section 4.
+4. Read the log and go on at section 4. If `setup.md` has a `rebuilding:` line, first finish the rebuild from that step (section 2).
 
 For a new run, work on a new branch in its own worktree, so a revert can't touch the user's uncommitted work. A worktree holds only committed files, so run `git status` first: if the code to improve has uncommitted changes, ask whether to include them, and if so commit a copy on the new branch. Put the worktree next to the repo, not in a temporary folder. Copy in the gitignored data and env files the workload needs. Install dependencies there from the lockfile (`uv sync`, `npm ci`) instead of copying them, because a copied virtualenv can still run the original checkout's code. Check that the workload loads its code from the new worktree and that the complaint shows there too.
 
@@ -34,12 +34,19 @@ Use only local or isolated services, never production or shared staging. Ask bef
 
 ## 2. Build the measurement, then freeze it
 
-1. Write one command that prints the metric, the number of errors and a count of the work done.
+1. Write one command that prints the metric, the number of errors and a count of the work done, such as the rows written.
 2. Check that it can tell cases apart: an easier and a harder workload must give clearly different numbers. If they don't, change the workload or the metric.
 3. Vet it with `../benchmark-checklist/SKILL.md`, relative to this skill's folder, if that file exists. Otherwise confirm at least that the work really ran, the output is correct and nothing failed.
-4. Measure unchanged code in 3 blocks of at least 5 runs. The median of all runs is the baseline. The noise is the largest difference between two block medians, not the slowest run minus the fastest, which only grows with more runs. If the baseline already meets the target, stop and say so. If the noise is larger than the gain you hope for, use more runs per block or a quieter machine.
+4. Measure unchanged code in 3 blocks of at least 5 runs. The median of all runs is the baseline. The noise is the largest difference between two block medians, not the slowest run minus the fastest, which only grows with more runs. If the baseline already meets the target, stop and say so. If the noise is larger than the gain you hope for, use more runs per block or a quieter machine. If the number is exact by nature, such as a bundle size but never a timing, 3 identical runs are enough: the noise is 0, and one run per version is enough from then on.
 5. Run the tests that must stay green. If any fail on unchanged code, stop and tell the user, or agree which failures are known, list them in `setup.md` and allow no new ones.
-6. Commit the measurement, or keep it outside the repo if the user doesn't want it there. From now on it is frozen. The starting commit is the one you measured as the baseline: the commit that adds the measurement or, if that stays outside, the head of the new branch, including any copy of the user's uncommitted code. If the measurement turns out to be wrong, fix it, measure the baseline again and mark the earlier rows in the log as void. Then go through the `kept` and `kept-simpler` commits in order: measure each one with the fixed command against the best version so far (section 4), log a new row with the result, and revert it if it no longer passes the keep rule. The user's own changes always stay.
+6. Commit the measurement, or keep it in the log folder if the user doesn't want it in the repo. From now on it is frozen. The starting commit is the one you measured as the baseline: the commit that adds the measurement or, if that stays in the log folder, the head of the new branch, including any copy of the user's uncommitted code.
+
+**If the measurement turns out to be wrong,** don't correct it on top of the branch: the older commits would still run the faulty one, and still contain earlier changes that you now reject. Rebuild it instead:
+
+1. Write `rebuilding: step 1` in `setup.md`, remove any `finished:` line, and update the step as you go. Revert any unfinished attempt (section 4). Mark the rows in the log as `void`, with the old verdict in the note.
+2. In the same worktree, make a new branch from the commit before the measurement, or from the starting commit if the measurement is in the log folder. Keep the old branch. In `setup.md`, write the new branch and the commits to re-apply from the branch you are leaving: every `kept` and `kept-simpler` one and the user's own, in their old order. If an earlier rebuild was unfinished, add the commits on its list that have no new row yet.
+3. Add the corrected measurement there, install the dependencies again and measure the baseline. This gives a new starting commit, so update `setup.md`.
+4. Re-apply the commits one at a time with `git cherry-pick --no-commit`, and install from the lockfile again when one changes the dependencies. Treat each as an attempt in section 4: measure it against the best version on the new branch, keep or revert it, and log a new row with the old commit in the note. Revert it also when it conflicts. These don't count towards the maximum. The user's own commits always stay: use `git cherry-pick -x` (with `-m 1` for a merge), measure and log them as in section 1, and ask if one conflicts. When every commit has a new row, remove the `rebuilding:` line.
 
 If you stop in this section, say where the worktree and branch are, or remove them if they hold nothing the user wants.
 
@@ -55,14 +62,14 @@ id  hypothesis  change  before  after  delta  tests  verdict  commit  note
 
 The verdict is `kept`, `kept-simpler`, `reverted` or `void`.
 
-Write what a later session needs in `setup.md` next to it: the repo path, metric, workload, target, limits, measuring command, baseline, worktree, branch, starting commit and any commit that copies the user's code, plus the held-back cases for an eval score. Read the log before each attempt so you don't repeat one.
+Write what a later session needs in `setup.md` next to it: the repo path, metric, workload, target, limits, measuring command, baseline, worktree, branch, starting commit and any other commit that isn't an attempt, such as a copy of the user's code, plus the held-back cases for an eval score. Read the log before each attempt so you don't repeat one.
 
 ## 4. Loop
 
 1. **Pick one hypothesis that names a mechanism**, such as "the config is parsed again for every row", not "try caching". Profile to find it. For speed, try the cheap kinds first: don't do the work, don't do it twice, do it less often, do it later, do it in parallel, make it cheaper.
 2. **Make that one change.** Hand it to a sub-agent only when the edit is large.
-3. **Measure** the best version so far and the new one in the same window, alternating between them, with the frozen command and at least the baseline's blocks and runs. The best version is the last commit logged as `kept`, or the starting commit before the first one; a `kept-simpler` commit doesn't replace it, so small slowdowns can't add up. Keep a second, detached worktree at the best version for the old side, set up the same way as the first (section 1), and install again when its dependencies change. An old number is no comparison: machines drift. Take the noise from these blocks: work out the largest difference between block medians within one version, for each of the two, and use the larger. Measure one attempt at a time, because parallel runs disturb each other. Run the tests.
-4. **Keep it** only when its median beats the best version's by more than the noise, the tests pass and every limit holds. When the gain is between half and twice the noise, measure once more with more runs and let that result decide. Commit it by file name, with the before and after in the message. A change that only makes the code simpler may also stay when its median is no worse than the best by more than the noise, the tests pass and every limit holds; commit it and log it as `kept-simpler`. Otherwise revert all of it, by name. From the root of the worktree, unstage everything with `git reset -q`, run `git diff-index -p --binary HEAD -- <changed files> | git apply -R`, then remove the files you added and check that `git status` is clean. Git doesn't restore ignored files: copy one before an attempt edits it, and if the attempt changed dependencies or caches, install from the lockfile again and clear those caches. Never stash, because worktrees share the stash.
+3. **Measure** the best version so far and the new one in the same window, alternating between them, with the frozen command and at least the baseline's blocks and runs (one run each for an exact number). The best version is the last commit logged as `kept`, or the starting commit before the first one; a `kept-simpler` commit doesn't replace it, so small slowdowns can't add up. Keep a second, detached worktree at the best version for the old side, set up the same way as the first (section 1), and install again when its dependencies change. An old number is no comparison: machines drift. Take the noise from these blocks: work out the largest difference between block medians within one version, for each of the two, and use the larger. Measure one attempt at a time, because parallel runs disturb each other. Run the tests.
+4. **Keep it** only when its median beats the best version's by more than the noise and nothing else got worse: the tests pass, every limit holds, there are no new errors and the work count is the same. When the gain is between half and twice the noise, measure once more with more runs and let that result decide. Commit it by file name, with the verdict and the before and after in the message. A change that only makes the code simpler may also stay when its median is no worse than the best by more than the noise and nothing else got worse; commit it the same way, as `kept-simpler`. Otherwise revert all of it, by name. From the root of the worktree, unstage everything with `git reset -q`, run `git diff-index -p --binary HEAD -- <changed files> | git apply -R`, then remove the files you added and check that `git status` is clean. Git doesn't restore ignored files: copy one before an attempt edits it, and if the attempt changed dependencies or caches, install from the lockfile again and clear those caches. Never stash, because worktrees share the stash.
 5. **Log the row**, also for a reverted attempt.
 
 A gain that breaks behavior never stays.
@@ -73,7 +80,7 @@ After three rejected attempts in a row, change direction: profile again, try ano
 
 Stop when the target is met and the minimum number of attempts is done, at the maximum, or when the ideas left cost more than they could gain. Never loosen the target or edit the measurement to get there. If the target is out of reach, say what limits it.
 
-Then measure the starting commit and the final one again, alternating between them, because the machine may have drifted during the run. For an eval score, run the unseen cases now. Report these numbers, not the sum of the gains in the log.
+Then measure the starting commit and the final one again, alternating between them, because the machine may have drifted during the run. For an eval score, run the unseen cases on both now. If the gain doesn't hold on the unseen cases, say so first in the report and offer to revert the commits. Report these numbers, not the sum of the gains in the log.
 
 Write `finished: <date, reason>` in `setup.md` and remove the detached worktree.
 
