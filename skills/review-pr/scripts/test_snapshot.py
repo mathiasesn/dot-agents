@@ -11,6 +11,13 @@ import snapshot
 from snapshot import docs, failing, last_review, parse_pr, pick_start
 
 assert 'diffHunk' in snapshot.THREADS and 'diffHunk' in snapshot.REPLIES
+# Every reply repeats the hunk of the first comment. Keep it once, on a short thread and on one that needs more pages.
+for total in (2, 3):
+    nodes = [{'fullDatabaseId': str(i), 'diffHunk': '@@ code'} for i in range(total)]
+    page = {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': [{'id': 'T1', 'comments': {'totalCount': total, 'nodes': nodes[:2]}}]}}}}}
+    with patch.object(snapshot, 'gh', side_effect=[json.dumps(page), json.dumps({'data': {'node': {'comments': {'nodes': nodes}}}})]):
+        got = snapshot.fetch_threads('o/r', 9)[1][0]['comments']['nodes']
+    assert ['diffHunk' in c for c in got] == [True] + [False] * (total - 1), got
 assert parse_pr('#42') == parse_pr('42') == parse_pr('PR #42') == (None, 42)
 assert parse_pr('https://github.com/o/r/pull/7/files') == ('o/r', 7)
 try:

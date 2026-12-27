@@ -78,6 +78,8 @@ SENSITIVE = re.compile(
     r'netlify\.toml$|vercel\.json$|render\.ya?ml$|amplify\.ya?ml$|fly\.toml$|wrangler\.(?:toml|jsonc?)$|\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
     r'\.gitmodules$|deno\.(?:jsonc?|lock)$|mix\.(?:exs|lock)$|[^/]+\.(?:cs|fs|vb)proj$|Directory\.[^/]+\.(?:props|targets)$|packages\.(?:config|lock\.json)$|(?i:nuget\.config)$|'
     r'Package\.(?:swift|resolved)$|pubspec\.(?:yaml|lock)$|environment\.ya?ml$|\.?mise\.toml$|\.tool-versions$|flake\.(?:nix|lock)$|'
+    r'build\.(?:rs|sbt|xml|zig)$|meson\.build$|CMakeLists\.txt$|[^/]+\.cmake$|(?:BUILD|WORKSPACE|MODULE)(?:\.bazel)?$|Rakefile$|(?i:gulpfile|gruntfile)\.[^/]+$|'
+    r'[^/]+\.config\.[cm]?[jt]s$|\.[a-z-]+rc(?:\.(?:[cm]?js|json|ya?ml))?$|(?:turbo|nx|lerna|angular|global)\.json$|conda-lock\.yml$|\.devcontainer/|'
     r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
@@ -96,6 +98,11 @@ class RejectedWrite(SystemExit):
     """GitHub denied the mutation itself, not a field of the result."""
 
 
+# GitHub has used both spellings of the rate limit, and answers without a type.
+REFUSED = {'FORBIDDEN', 'UNAUTHORIZED', 'RATE_LIMIT', 'RATE_LIMITED'}
+REFUSED_TEXT = re.compile(r'Bad credentials|(?:You have exceeded a secondary|API) rate limit')
+
+
 def gql(query, **variables):
     r = subprocess.run(['gh', 'api', 'graphql', '--input', '-'], capture_output=True, text=True, check=False,
                        input=json.dumps({'query': query, 'variables': variables}))
@@ -107,14 +114,15 @@ def gql(query, **variables):
     data = response.get('data') if isinstance(response, dict) else None
     match = re.search(r'\{(\w+)\(input:', query)
     mutation = match and match[1]
-    if (isinstance(errors, list) and errors and data in (None, {}, {mutation: None})
-            and all(isinstance(e, dict) and e.get('type') in ('FORBIDDEN', 'UNAUTHORIZED', 'RATE_LIMITED')
-                    and e.get('path') in (None, [], [mutation]) for e in errors)):
-        raise RejectedWrite(f"GitHub rejected the write ({errors[0]['type']}). Correct access, or wait for the rate limit, and retry the same command.")
-    # Turned away before GitHub ran anything: the answer is only a message.
-    message = response.get('message') if isinstance(response, dict) and not response.keys() & {'data', 'errors'} else None
-    if mutation and isinstance(message, str) and re.match(r'Bad credentials|(?:You have exceeded a secondary|API) rate limit', message):
-        raise RejectedWrite(f'GitHub rejected the write ({message[:200]}). Correct access, or wait for the rate limit, and retry the same command.')
+    # Turned away as a whole: an error on the mutation itself, or an answer that is only a message. Nothing ran.
+    refusals = []
+    if data in (None, {}, {mutation: None}) and isinstance(errors, list):
+        refusals = [e if isinstance(e, dict) and e.get('path') in (None, [], [mutation]) else {} for e in errors]
+    elif isinstance(response, dict) and not response.keys() & {'data', 'errors'}:
+        refusals = [response]
+    if mutation and refusals and all(e.get('type') in REFUSED or REFUSED_TEXT.match(str(e.get('message'))) for e in refusals):
+        why = refusals[0].get('type') or refusals[0]['message'][:200]
+        raise RejectedWrite(f'GitHub rejected the write ({why}). Correct access, or wait for the rate limit, and retry the same command.')
     if r.returncode or errors or not isinstance(data, dict) or not any(data.values()):
         sys.exit(f'GitHub write outcome uncertain: {(r.stderr or r.stdout).strip()[:500]}\n'
                  'Inspect the pending review in GitHub with the author. Do not resend unconfirmed replies.')

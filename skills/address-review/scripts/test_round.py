@@ -97,12 +97,15 @@ for payload in ('null', '{"errors":[{"type":"FORBIDDEN","path":["addPullRequestR
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{addPullRequestReviewThreadReply(input:{})}')
 # Turned away before anything ran: safe to retry. Any other message leaves the outcome open.
-for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}, True), ({'message': 'Bad credentials', 'status': '401'}, True),
+for payload, refused in (({'errors': [{'type': 'RATE_LIMITED', 'message': 'm'}]}, True),
+                         ({'errors': [{'type': 'RATE_LIMIT', 'code': 'graphql_rate_limit', 'message': 'm'}]}, True), ({'errors': [{'message': 'API rate limit already exceeded for user ID 1.'}]}, True),
+                         ({'errors': [{'type': 'RATE_LIMIT'}, {'type': 'INTERNAL'}]}, False), ({'errors': ['Bad credentials']}, False), ({'errors': []}, False), ({}, False),
+                         ({'errors': [{'type': 'RATE_LIMIT', 'path': ['x', 'comment']}]}, False), ({'data': {'x': {'id': '1'}}, 'errors': [{'type': 'RATE_LIMIT'}]}, False), ({'message': 'Bad credentials', 'status': '401'}, True),
                          ({'message': 'You have exceeded a secondary rate limit. Wait.'}, True), ({'message': 'API rate limit exceeded for user'}, True),
                          ({'message': 'Server Error'}, False), ({'data': {'x': None}, 'message': 'Bad credentials'}, False)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], 1, json.dumps(payload), '')):
         assert ('GitHub rejected the write' in exits(rnd.gql, 'mutation{x(input:{})}')) == refused, payload
-        assert 'outcome uncertain' in exits(rnd.gql, 'query{x}') or 'errors' in payload
+        assert 'outcome uncertain' in exits(rnd.gql, 'query{x}')
 for payload, rc in (('{"data":{"x":{"id":"1"}}}', 1), ('{"data":{"x":null}}', 0), ('{"data":{"x":{"id":"1"}},"errors":[{"message":"m"}]}', 0)):
     with patch.object(rnd.subprocess, 'run', return_value=subprocess.CompletedProcess(['gh'], rc, payload, '')):
         assert 'outcome uncertain' in exits(rnd.gql, 'mutation{x(input:{})}')
@@ -2132,8 +2135,10 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
-    assert not rnd.SENSITIVE.search('docs/prod.txt')
-    for path in ('.gitmodules', 'deno.json', 'deno.lock', 'mix.exs', 'app/app.csproj', 'Directory.Packages.props', 'packages.lock.json', 'NuGet.Config', 'Package.swift',
+    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'docs/BUILDING'):
+        assert not rnd.SENSITIVE.search(path), path
+    for path in ('build.rs', 'vite.config.ts', 'eslint.config.js', 'web/vitest.config.mts', '.eslintrc', '.eslintrc.json', '.babelrc.js', '.envrc', 'CMakeLists.txt', 'global.json', 'turbo.json',
+                 'conda-lock.yml', '.devcontainer/devcontainer.json', 'Rakefile', 'gulpfile.js', 'BUILD.bazel', 'build.sbt', '.gitmodules', 'deno.json', 'deno.lock', 'mix.exs', 'app/app.csproj', 'Directory.Packages.props', 'packages.lock.json', 'NuGet.Config', 'Package.swift',
                  'pubspec.yaml', 'environment.yml', '.mise.toml', '.tool-versions', 'flake.lock', 'netlify.toml', 'vercel.json', 'render.yaml', 'amplify.yml', 'fly.toml', 'wrangler.jsonc', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
                  '.woodpecker.yml', '.woodpecker/test.yaml', '.semaphore/semaphore.yml', '.teamcity/settings.kts', 'requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):

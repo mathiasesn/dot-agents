@@ -181,6 +181,8 @@ def fetch_threads(repo, n):
         if t['comments']['totalCount'] > len(t['comments']['nodes']):
             more = docs(gh('api', 'graphql', '--paginate', '-f', f'query={REPLIES}', '-f', f"id={t['id']}"))
             t['comments']['nodes'] = [c for d in more for c in d['data']['node']['comments']['nodes']]
+        for reply in t['comments']['nodes'][1:]:  # the same code as in the first comment
+            reply.pop('diffHunk', None)
         # GraphQL's BigInt can be a string. Keep the existing integer key used by REST joins and saved snapshots.
         for comment in t['comments']['nodes']:
             for obj in (comment, comment.get('pullRequestReview')):
