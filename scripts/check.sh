@@ -39,6 +39,7 @@ run_py skills/retro/scripts/test_mine_sessions.py
 run_py skills/prs/scripts/test_prs.py
 run_py skills/learn-from-prs/scripts/test_dump.py
 run_py skills/review-pr/scripts/test_snapshot.py
+run_py skills/address-review/scripts/test_round.py
 
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
@@ -48,6 +49,7 @@ run_py skills/diagnose/evals/tests/check_cases.py
 
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
+  export SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS=LICENSE # accepts file names too
   se_out=$(mktemp -d)
   out=$(mktemp)
   trap 'rm -rf "$se_out" "$out"' EXIT
