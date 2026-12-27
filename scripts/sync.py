@@ -90,6 +90,8 @@ class Syncer:
                     self.log(f"  unlink stale {p}")
 
     def ensure_symlink(self, dst: Path, src: Path):
+        if dst.name == src.name and dst.parent.resolve() == src.parent.resolve():
+            return
         if dst.is_symlink():
             old = Path(os.readlink(dst))
             if old == src:

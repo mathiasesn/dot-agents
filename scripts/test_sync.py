@@ -48,6 +48,29 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(handoff.resolve(), self.repo / "skills" / "handoff")
         self.assertNotIn("link ", self.sync().stdout)
 
+    def test_symlinked_parents_preserve_sources(self):
+        claude = self.home / ".claude"
+        claude.mkdir()
+        sources = [self.repo / name for name in ("skills", "agents", "commands", "workflows")]
+        for src in sources:
+            (claude / src.name).symlink_to(src)
+        (self.repo / "skills/handoff/SKILL.md").write_text("local edit")
+
+        def snapshot():
+            return {p: p.read_bytes() if p.is_file() else None
+                    for src in sources for p in src.rglob("*") if not p.is_symlink()}
+
+        before = snapshot()
+        for args in (("--dry-run",), (), ()):
+            result = self.sync("--only", "claude", *args)
+            self.assertEqual(snapshot(), before)
+            self.assertFalse((self.home / ".dot-agents-backup").exists())
+            for src in sources:
+                parent = claude / src.name
+                self.assertEqual(parent.readlink(), src)
+                self.assertNotIn(f"{parent}/", result.stdout)
+        self.assertEqual((claude / "AGENTS.md").readlink(), self.repo / "instructions/AGENTS.md")
+
     def test_dry_run_writes_nothing(self):
         self.sync("--dry-run")
         self.assertEqual(list(self.home.iterdir()), [])
