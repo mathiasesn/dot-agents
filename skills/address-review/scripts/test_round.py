@@ -442,7 +442,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert set(created_on) == {fixed} and approved('post', state, draft)[0] == 0 and writes[-1] == 'manual submit' and len(writes) == 6
     with open(log) as f:
         rows = [json.loads(x) for x in f]
-    assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'r'
+    assert len(rows) == 1 and rows[0]['mode'] == 'address' and rows[0]['target'] == 'PR #7' and rows[0]['repo'] == 'clone'
     rnd.save(state, {**rnd.load(state), 'done': False})  # interrupted after the append
     original = open(draft).read()
     for retry in (original.replace('applied', 'skipped'), original.partition('=== log')[0]):
@@ -1549,6 +1549,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fail_on.append('denied')
     exits(approved, 'post', state, draft)
     pr['state'] = 'MERGED'
+    code, text = go('gather', url, dest)
+    assert code == 4 and 'cannot finish it; to start over' in text and '> === reply T1' in text and 'run check and post' not in text
     code, text = go('check', state, draft)
     assert code == 1 and 'partly staged; to start over' in text and approved('post', state, draft)[0] == 1
     world(one())
@@ -1793,16 +1795,68 @@ with tempfile.TemporaryDirectory() as tmp:
         assert approved('post', state, draft)[0] == 6
         reviews[-1].update(state='COMMENTED', body='Other' if by_hand else rnd.load(state)['text']['review_body'])
         push_elsewhere()
-        assert 'is not in this branch' in go('check', state, draft)[1]  # still open: gather brings it in
+        assert go('check', state, draft)[0] == (1 if by_hand else 0)  # nothing is left to push, so where the head is does not matter
         pr['state'] = 'MERGED'
         code, text = go('gather', url, dest)
-        assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text, text
+        assert code == 4 and ('run accept' if by_hand else 'the review is out') in text and 'half way' not in text and 'draft what' not in text, text
         if by_hand:
             assert go('accept', state)[0] == 0
             write('=== summary\n(accepted)\n=== log\n{"title": "a"}')
         code, text = go('check', state, draft)
         assert code == 0 and 'Commits to push:\nnone' in text, text
-        assert go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])[0] == 0
+        polls.clear()
+        code, text = go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])
+        assert code == 0 and text.endswith('the PR is merged\n') and not polls, text
+
+    # The review is out, commits are held back and a bot pushes: check still gives the token that finishes the round.
+    world(one())
+    go('gather', url, dest)
+    commit('fix.txt', 'fix\n')
+    go('hold', state)
+    write('=== reply T1\nLater\n=== summary\nDone\n=== description\nMine')
+    assert approved('post', state, draft)[0] == 1
+    push_elsewhere()
+    write('=== summary\nDone')
+    code, text = go('check', state, draft)
+    assert code == 0 and 'Commits to push:\nnone' in text, text
+    assert go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])[0] == 0
+
+    # Fully staged, then merged: post can still finish it, and local commits have nowhere to go.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nLater\n=== summary\nDone')
+    fail_on.append('pause')
+    assert approved('post', state, draft)[0] == 6
+    pr['state'] = 'MERGED'
+    commit('fix.txt', 'fix\n')
+    code, text = go('gather', url, dest)
+    assert code == 4 and 'run check and post again' in text and 'start over' not in text
+    code, text = go('check', state, draft)
+    assert code == 0 and 'Commits to push:\nnone' in text
+
+    # A no to the push, and a yes in a later round: that push goes first, then the replies can name it.
+    world(one())
+    go('gather', url, dest)
+    sha = commit('fix.txt', 'fix\n')
+    go('hold', state)
+    go('gather', url, dest)
+    write('=== reply T1\nLater\n=== summary\nDone')
+    assert f'Checked SHA: {sha}' in go('check', state, draft)[1]
+    pr['headRefOid'] = sha
+    go('gather', url, dest)
+    write(f'=== reply T1\nFixed in {sha}\n=== summary\nDone')
+    code, text = go('check', state, draft)
+    assert code == 0 and go('post', state, draft, text.split('Approval token: ')[1].splitlines()[0])[0] == 6
+
+    # A closed PR gets nothing new, also when its head is elsewhere. An open one needs that head first.
+    world(one())
+    go('gather', url, dest)
+    write('=== reply T1\nLater\n=== summary\nDone')
+    push_elsewhere()
+    assert 'is not in this branch' in go('check', state, draft)[1]
+    pr['state'] = 'CLOSED'
+    code, text = go('check', state, draft)
+    assert code == 1 and 'the PR is closed now' in text and 'is not in this branch' not in text
 
     # A round without threads is resumed like any other, and an approved commit that is not on the PR yet has to be pushed.
     world(revs=[rev(1, 'ann', 'COMMENTED', body='Size 0?')])
@@ -1977,7 +2031,8 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     os.makedirs('.github/workflows', exist_ok=True)
     commit('.github/workflows/build.yml', 'on: push\njobs:\n  build:\n    steps:\n      - run: python build.py && bash wrap.sh && python test_build.py\n')
-    commit('wrap.sh', 'python helper.py\n')
+    commit('wrap.sh', 'python helper.py\npython -m tools.gen && python -m top && python -m pack\n')
+    assert rnd.ci_scripts(['src/tools/gen.py', 'top.py', 'pack/__main__.py', 'tools/other.py']) == {'src/tools/gen.py', 'top.py', 'pack/__main__.py'}
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
@@ -1987,7 +2042,7 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
     assert not rnd.SENSITIVE.search('docs/prod.txt')
-    for path in ('azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
+    for path in ('netlify.toml', 'vercel.json', 'render.yaml', 'amplify.yml', 'fly.toml', 'wrangler.jsonc', 'azure-pipelines.yml', 'bitbucket-pipelines.yml', 'cloudbuild.yaml', 'cloudbuild.json', 'buildspec.yml', 'appveyor.yml', '.appveyor.yml', '.drone.yml',
                  '.woodpecker.yml', '.woodpecker/test.yaml', '.semaphore/semaphore.yml', '.teamcity/settings.kts', 'requirements/prod.txt', 'requirements/dev.in', 'requirements-dev.txt', 'Taskfile.ci.yml', 'ci.makefile', 'lefthook.ci.yml', 'action.yml', 'actions/setup/action.yaml', 'lefthook.yml', '.lefthook-local.yaml', 'taskfile.yml', 'Taskfile.dist.yaml', 'composer.json', 'composer.lock', 'pom.xml', 'build.gradle',
                  'settings.gradle.kts', '.npmrc', '.yarnrc', '.yarnrc.yml', 'tox.ini', 'noxfile.py', 'Makefile', 'x/GNUmakefile', 'justfile', '.justfile', 'Justfile'):
         assert rnd.SENSITIVE.search(path), path
@@ -2024,6 +2079,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'cannot verify the push destination' in go('check', state, draft)[1]
     g('clone', '-q', '--bare', '../o/r', '../elsewhere/fork.git')  # reachable, but another repository
     g('remote', 'set-url', '--push', 'origin', os.path.realpath('../elsewhere/fork.git'))
+    assert 'cannot verify the push destination' in go('check', state, draft)[1]
+    g('clone', '-q', '--bare', '../o/r', '../elsewhere/o/r.git')  # a local mirror: a push there never reaches the PR
+    g('remote', 'set-url', '--push', 'origin', os.path.realpath('../elsewhere/o/r.git'))
     assert 'cannot verify the push destination' in go('check', state, draft)[1]
     g('config', '--unset', 'remote.origin.pushurl')
     g('switch', '-qc', 'staging')
@@ -2103,7 +2161,7 @@ with tempfile.TemporaryDirectory() as tmp:
     go('gather', url, dest)
     copy = os.path.join(tmp, 'copy')
     os.makedirs(copy)
-    for change, message in (({'me': 'other'}, 'use another output directory'), ({}, 'Two round checkpoints')):
+    for change, message in (({'me': 'other'}, 'that @other started: switch back to that account'), ({'n': 8}, 'an unfinished round of o/r#8'), ({}, 'Two round checkpoints')):
         with open(os.path.join(copy, 'pr-7.json'), 'w') as f:
             json.dump({**rnd.load(state), **change}, f)
         assert message in exits(go, 'gather', url, copy)

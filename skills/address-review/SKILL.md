@@ -116,7 +116,7 @@ For every push, use the `Checked push remote` from `check` and verify `git remot
 - The user typed the command here. A round started by `/address-loop` or `/pr-steward` ("Loop trigger" or "steward trigger" in the prompt, or a steward handoff) still asks: other people's comments started it.
 - Nobody said to hold back ("don't push", "don't publish yet").
 
-Otherwise leave the commits local and put the push in the question below, with the reason. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can still stage the replies: first remove every claim that something is fixed from the replies, summary and description, run `check`, show all three again and ask again before `post`.
+Otherwise leave the commits local and put the push in the question below, with the reason. The exception is when `check` lists only commits from an earlier `hold`: its token is for the PR head without them, so ask for that push first and on its own, after a `check` of the draft without the claims that rest on it. On a yes, push the checked SHA, run `gather`, put the claims back, run `check` again, and only then ask the question below. On a no to the push, run `round.py hold <the JSON>` at once, so that no later run takes those commits for its own. `post` can still stage the replies: first remove every claim that something is fixed from the replies, summary and description, run `check`, show all three again and ask again before `post`.
 
 Show the replies, summary, description change, and the pushed SHA or the commits to push. Ask once, in one AskUserQuestion batch:
 
@@ -125,7 +125,7 @@ Show the replies, summary, description change, and the pushed SHA or the commits
 
 On yes, in this order:
 
-1. If this yes includes a push, push only the approved SHA with the explicit remote and refspec above. Commits that `hold` recorded go only if this yes names them.
+1. If this yes includes a push, push only the approved SHA with the explicit remote and refspec above. Commits that `hold` recorded go only if this yes names them and `check` listed newer ones with them.
 2. `round.py post <the JSON> <draft.md> <approval-token>` stages replies in one pending review. Never delete or submit a pending review for the user: GitHub cannot require that its contents still match the last read.
    - **Exit 6 (`PENDING`):** stop. Give the user the PR link, checked head and exact summary from the output in a code block, including the hidden checkpoint line. Ask them to verify the head and every pending comment, paste the summary and submit as **Comment** in GitHub. If anything differs, stop. Do not retry automatically or re-request review yet.
    - After the user submits, rerun the same `post` command. It verifies the saved review ID, frozen summary and exact inline replies, writes the log, checks the description and reports merge state and checks. If the author submitted other text, `post` says so and stops. Ask them: either they restore the exact text on GitHub and you rerun `post`, or they keep what they published. In that case run `round.py accept <the JSON>`, use the draft it prints (no replies, a placeholder summary), then `check` and `post` to finish the description and log. Pass on what it asks of the author (a missing checkpoint line) and any thread it names as unanswered, before re-requesting review. Only continue to step 3 on exit 0. If the review is out, keep its summary word for word.

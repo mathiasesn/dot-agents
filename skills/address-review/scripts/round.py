@@ -75,7 +75,7 @@ SENSITIVE = re.compile(
     r'(?i:[^/]*makefile|[^/]*justfile)$|package(?:-lock)?\.json$|pnpm-lock\.yaml$|yarn\.lock$|bun\.lockb?$|Cargo\.(?:toml|lock)$|go\.(?:mod|sum)$|Gemfile(?:\.lock)?$|'
     r'Dockerfile[^/]*$|(?:docker-)?compose[^/]*\.ya?ml$|scripts/check\.sh$|\.?lefthook[^/]*\.ya?ml$|tox\.ini$|noxfile\.py$|(?i:\.?taskfile[^/]*\.ya?ml)$|'
     r'azure-pipelines[^/]*\.ya?ml$|bitbucket-pipelines\.ya?ml$|(?:cloudbuild|buildspec)[^/]*\.(?:ya?ml|json)$|\.?appveyor\.ya?ml$|\.drone\.ya?ml$|'
-    r'\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
+    r'netlify\.toml$|vercel\.json$|render\.ya?ml$|amplify\.ya?ml$|fly\.toml$|wrangler\.(?:toml|jsonc?)$|\.woodpecker(?:/|\.ya?ml$)|\.semaphore/|\.teamcity/|'
     r'composer\.(?:json|lock)$|pom\.xml$|(?:build|settings)\.gradle(?:\.kts)?$|\.npmrc$|\.yarnrc(?:\.yml)?$)'
 )
 # Files that can name a script to run: any config or shell file, or one without extension, so a runner this script does not know counts too.
@@ -340,7 +340,7 @@ def review_node(rid, me):
 def by_hand_problem(r):
     return (f"the review was submitted by hand with different replies, summary or checkpoint: {r['html_url']}\n"
             '  Either the author restores the exact text on GitHub and you rerun post, or, if they want to keep what they published, run accept.\n'
-            '  To answer the remaining threads in another review instead, run gather.')
+            '  To answer the remaining threads in another review instead, which needs an open PR, run gather.')
 
 
 def find_sent(state, reviews, threads=None):
@@ -458,11 +458,14 @@ def checkpoints(reviews, me, others, before=None):
     return since, unseen, ' | '.join(points)
 
 
-def say_unfinished(old, reviews):
+def say_unfinished(old, reviews, is_open=True):
     """Print what the last post left undone, with its draft. True if there was anything."""
     lost = lost_review(old, reviews)
     if lost:
         print(f'UNFINISHED: {lost_problem(lost)}')
+    elif not is_open and (old.get('pending') or old.get('creating')) and not all_staged(old):
+        print(f"UNFINISHED: the PR closed before its whole review was staged, so post cannot finish it; {WAY_OUT}. "
+              f"Its draft was, without the quote marks:\n{saved_draft(old['text'])}")
     elif old.get('pending') or old.get('creating'):
         # Only post compares the staged review with GitHub, so only post hands out the body to submit.
         print('UNFINISHED: the last post stopped half way. Do not ask the author to submit its review yet: first run check and post again with '
@@ -471,6 +474,8 @@ def say_unfinished(old, reviews):
         print('UNFINISHED: the review is out, but post did not finish the round. Run check and post again with this draft, word for word but '
               f"without the quote marks:\n{saved_draft(old['submitted']['text'], replies=False)}\n"
               'Only a description the user settled themselves can go. For a new reply, finish this first, then run gather again for a second review.')
+    elif old.get('by_hand') and not is_open:
+        print('UNFINISHED: you submitted a different review by hand. The PR is closed, so the only way to finish the round is to keep what you published: run accept.')
     elif old.get('by_hand'):
         print('UNFINISHED: you submitted a different review by hand. If you want to keep what you published, run accept first. Otherwise draft what '
               f"is left, with the log of its draft, and run check and post again. That draft was, without the quote marks:\n{saved_draft([*old['by_hand'].values()][-1])}")
@@ -500,7 +505,9 @@ def gather(arg, dest):
         return saved.get('n') == n and saved.get('me') == me and (saved.get('repo') or '').lower() == repo.lower()
 
     if existing and not old.get('done') and not matches(old):
-        what = f"an unfinished round of {old['repo']}#{n}" if old.get('repo') else 'data from another tool'
+        if matches({**old, 'me': me}):
+            sys.exit(f"{path} holds an unfinished round that @{old.get('me')} started: switch back to that account, or use another output directory for @{me}")
+        what = f"an unfinished round of {old['repo']}#{old.get('n')}" if old.get('repo') else 'data from another tool'
         sys.exit(f'{path} holds {what}: use another output directory for {repo}')
     if os.path.exists(checkpoint) and os.path.realpath(path) != checkpoint:
         if old and not old.get('done'):
@@ -524,7 +531,7 @@ def gather(arg, dest):
             by_hand = find_sent(old, reviews)
             if by_hand:
                 old.update(pending=None, by_hand={**(old.get('by_hand') or {}), by_hand['node_id']: old['text']})
-            say_unfinished(old, reviews)
+            say_unfinished(old, reviews, is_open=False)
             print(f'Use this JSON: {checkpoint}')
         return 4
     snapshot.need_full_history()
@@ -714,7 +721,8 @@ def lint(name, text, *flags):
 
 
 def log_rows(state, text):
-    common = {'date': datetime.datetime.now().astimezone().date().isoformat(), 'repo': state['repo'].split('/')[1], 'target': f"PR #{state['n']}"}
+    checkout = os.path.basename(os.path.dirname(out('rev-parse', '--path-format=absolute', '--git-common-dir')))  # as /triage-findings names it
+    common = {'date': datetime.datetime.now().astimezone().date().isoformat(), 'repo': checkout, 'target': f"PR #{state['n']}"}
     try:
         return [{**common, **json.loads(line), 'mode': 'address'} for line in text.splitlines() if line.strip()]
     except (ValueError, TypeError) as e:
@@ -981,7 +989,7 @@ def check(state, replies, rest, posting=False, planned=None):
     if out('branch', '--show-current') != state['pr']['headRefName']:
         bad.insert(0, f"this is not {state['pr']['headRefName']}: run this from its worktree")
     elif not snapshot.is_ancestor(pr['headRefOid'], 'HEAD'):
-        if pr['state'] == 'OPEN':  # after that nothing is pushed, and gather no longer moves this branch
+        if pr['state'] == 'OPEN' and not already_sent(state, replies, rest):  # otherwise nothing is pushed or staged any more
             bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
                           'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
     elif not posting:
@@ -1166,6 +1174,9 @@ def post(path, draft, approved):
         return 1
     state['done'] = True
     save(path, state)
+    if pr['state'] != 'OPEN':  # GitHub no longer works out whether it can merge
+        print(f"the PR is {pr['state'].lower()}")
+        return 0
     for attempt in range(10):  # GitHub works out mergeability and starts checks after the push
         pr = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'mergeable,statusCheckRollup')
         checks = pr.get('statusCheckRollup') or []
@@ -1237,13 +1248,22 @@ def discard(path):
     return 0
 
 
+def module_names(path):
+    """What `python -m` calls a file: its last two parts, since a source root can come before them."""
+    if not path.endswith('.py'):
+        return []
+    parts = re.sub(r'/__(?:main|init)__$', '', path[:-3]).split('/')
+    return ['.'.join(parts[-2:]) if len(parts) > 1 else f'-m {parts[0]}']
+
+
 def ci_scripts(touched, base='HEAD'):
     """Flag likely entry points even when CI calls them indirectly or builds a path at runtime. CI runs the merge with
     the base, so what the base calls counts too."""
     candidates = [p for p in touched if not DOC.search(p) and not re.search(r'(^|/)(tests?/|test_)|[._](test|spec)\.', p)]
     if not candidates:
         return set()
-    patterns = [arg for p in candidates for arg in ('-e', os.path.basename(p))]
+    names = {p: {os.path.basename(p), *module_names(p)} for p in candidates}
+    patterns = [arg for found in names.values() for name in sorted(found) for arg in ('-e', name)]
     refs = git('grep', '-IzF', *patterns, 'HEAD', base, '--', ':/', check=False)
     if refs.returncode not in (0, 1):
         return set(candidates)  # can't rule out a CI invocation
@@ -1253,7 +1273,7 @@ def ci_scripts(touched, base='HEAD'):
         path = name.partition(':')[2]
         if (SENSITIVE.search(path) or CONFIG.search(path)) and not NOT_RUN.search(path):
             called += text + '\n'
-    return {p for p in candidates if os.path.basename(p) in called or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
+    return {p for p in candidates if any(name in called for name in names[p]) or re.search(r'(^|/)(scripts?|ci|bin)/|\.(sh|bash|ps1|cmd|bat)$', p)}
 
 
 def auto_push_blocks(state, head, now):
@@ -1266,7 +1286,7 @@ def auto_push_blocks(state, head, now):
     url = remote_url(remote, '--push')
     default = None
     if repo and len(url.splitlines()) == 1 and (github_url(url, repo) or (
-            os.path.isabs(url) and url.removesuffix('.git').endswith('/' + repo) and os.path.isdir(url))):
+            os.path.isabs(url) and url == remote_url(remote) and url.removesuffix('.git').endswith('/' + repo) and os.path.isdir(url))):
         default = default_branch(url)
     if not default:
         reasons.append('cannot verify the push destination and its default branch')
@@ -1309,7 +1329,7 @@ def main(argv):
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')
-            left = unpushed(state, pr['headRefOid']) if pr['state'] == 'OPEN' else []
+            left = unpushed(state, pr['headRefOid']) if pr['state'] == 'OPEN' and snapshot.is_ancestor(pr['headRefOid'], 'HEAD') else []
             blocks = auto_push_blocks(state, pr['headRefOid'], now) if left else []
             if out('rev-parse', 'HEAD') != checked or out('branch', '--show-current') != state['pr']['headRefName']:
                 sys.exit('branch or HEAD changed during check: run check again')
