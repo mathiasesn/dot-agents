@@ -129,6 +129,35 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(dst.read_text(), "separate")
         self.assertEqual(syncer.actions, [])
 
+    def test_preview_continues_past_inaccessible_parent(self):
+        locked = self.home / "locked"
+        (locked / "skills").mkdir(parents=True)
+        codex = self.home / ".codex"
+        codex.mkdir()
+        skills = codex / "skills"
+        skills.symlink_to(locked / "skills")
+        locked.chmod(0)
+        try:
+            try:
+                (skills / "handoff").lstat()
+            except PermissionError:
+                pass
+            else:
+                self.skipTest("chmod does not restrict this process")
+            result = self.sync("--dry-run", "--only", "codex")
+            self.assertIn(f"cannot inspect {skills / 'handoff'}", result.stderr)
+            self.assertIn(f"cannot inspect {skills}:", result.stderr)
+            self.assertNotIn(f"{skills}/", result.stdout)
+            self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+            self.assertIn("Done.", result.stdout)
+            result = self.sync("--only", "codex", ok=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PermissionError", result.stderr)
+            self.assertNotIn("Done.", result.stdout)
+            self.assertFalse((codex / "AGENTS.md").exists())
+        finally:
+            locked.chmod(0o700)
+
     def test_inaccessible_parent_is_not_source(self):
         repo = self.home / "minimal-repo"
         (repo / "scripts").mkdir(parents=True)
