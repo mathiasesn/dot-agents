@@ -37,7 +37,7 @@ python3 -I <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#
 ```
 
 Run it as written: `uv run` would load `uv.toml` and `.venv` from the repo, which can be someone else's files.
-You don't need to read the script. It fetches, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
+You don't need to read the script. It asks origin for the base, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
 the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
 each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
 Next turn, fetch the other keys on the `Jira:` line (a `possible` one may not be a ticket) and the GitHub
@@ -45,8 +45,8 @@ issues that the PR or issue text links (`gh issue view <n> --json title,body,com
 epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
 Pass `--base <branch>` when the work starts somewhere else (a stacked PR, a hotfix on a deploy
-branch). When the checkout is behind the base, read code at the base: `git grep <pattern> <base>`,
-`git show <base>:<path>`.
+branch). When the checkout is behind the base, read code at the base, by the SHA that `gather`
+prints: `git grep <pattern> <sha>`, `git show <sha>:<path>`. `origin/main` in the checkout can be older.
 
 ### 2. Explore until each claim has a citation
 
@@ -102,8 +102,8 @@ at hand-over. Never commit the spec.
 - Write every citation in backticks, as `path:line` or `path:start-end`, with the full path from the root of
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
   reads no other form.
-- Name every file the change touches by its full path under `## Files and interfaces`, and a folder as
-  `folder/`: the check compares those with the files of the open PRs.
+- Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
+  folder as `folder/`: the check compares those with the files of the open PRs.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -194,7 +194,8 @@ Anything the user raises becomes a new open question: return to step 4.
 | Symptom | Fix |
 | --- | --- |
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
-| `DELETED ON ORIGIN` | Ask which branch the work starts from, and pass it as `--base` |
+| `(not a branch on origin)` after the base | Fine for a tag, a SHA or a local branch you named. Otherwise ask which branch the work starts from, and pass it as `--base` |
+| `NOT READ: git ...` | Origin can't be read (offline, or no access), so the base can be old: say so at hand-over |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
 | `python3` is older than 3.11 | Use a newer one by name (`python3.12 -I ...`), or ask the user to install it. Never `uv run` it |
