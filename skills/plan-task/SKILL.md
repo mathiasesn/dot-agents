@@ -98,8 +98,12 @@ in kebab-case. If writing there is blocked, use the same folder in the current c
 at hand-over. Never commit the spec.
 
 - It must stand alone: the reader may be a new session on another machine. Use repo-relative paths
-  (`../other-app/src/x.py:3` for a sibling repo), write every citation as `path:line` or
-  `path:start-end` (the check reads no other form), and copy in any fact that lives only in this conversation or the scratchpad.
+  (`../other-app/src/x.py:3` for a sibling repo), and copy in any fact that lives only in this conversation or the scratchpad.
+- Write every citation in backticks, as `path:line` or `path:start-end`, with the full path from the root of
+  the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
+  reads no other form.
+- Name every file the change touches by its full path under `## Files and interfaces`, and a folder as
+  `folder/`: the check compares those with the files of the open PRs.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -142,12 +146,12 @@ Pass the same `--base` as in step 1. Then, in one edit:
 
 - fix everything under `FIX`;
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
-- under `NOT CHECKED`, rewrite what cites code as `path:line`, and open the other citations yourself;
+- under `NOT CHECKED`, rewrite what cites a file here in the form of step 3, and open the other citations yourself;
 - open the PRs under `PARTLY READ`;
-- write the full path for each name marked `AMBIGUOUS` or `NOT COMPARED`;
 - confirm that each existing function, command and flag the spec names is real, with one `git grep` at the base;
 - correct names listed as not at the base, unless the change creates them;
-- put open PRs that really overlap in `## Rollout`, with the merge order.
+- put open PRs that really overlap in `## Rollout`, with the merge order. `THIS BRANCH'S` PR overlaps too, unless the
+  task continues it.
 
 Run it again only if there was something under `FIX`, or you rewrote a citation or a name, and don't reread or polish the spec after that.
 
@@ -182,7 +186,7 @@ Anything the user raises becomes a new open question: return to step 4.
 
 - Produces a spec only; implementation, review and the PR belong to `/ship-spec`.
 - If production can't be queried, those facts stay open questions or `assumed` defaults.
-- `check` proves that cited files and lines exist, not that the claims about them are true. That
+- `check` proves that files and lines cited in the form of step 3 exist, not that the claims about them are true. That
   comparison is yours.
 
 ## Troubleshooting
@@ -190,6 +194,7 @@ Anything the user raises becomes a new open question: return to step 4.
 | Symptom | Fix |
 | --- | --- |
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
+| `DELETED ON ORIGIN` | Ask which branch the work starts from, and pass it as `--base` |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
 | `python3` is older than 3.11 | Use a newer one by name (`python3.12 -I ...`), or ask the user to install it. Never `uv run` it |
