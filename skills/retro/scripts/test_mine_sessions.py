@@ -167,6 +167,8 @@ class MineSessionsTests(unittest.TestCase):
             'token = os.getenv("GH_TOKEN")',
             'token: str = os.getenv("GH_TOKEN")',
             "def f(token: str | None = None):",
+            'if token or "x" in name:',
+            "check_token || exit 1",
             "`GH_TOKEN`: a token with repo scope",
             "`API_KEY`: the key the server reads",
             "- **`.secrets`**: the file",
@@ -221,6 +223,21 @@ class MineSessionsTests(unittest.TestCase):
             ('password = os.environ["A"] or os.getenv("B") or "fakevalue1"', "fakevalue1"),
             ("`DB_PASSWORD`: `fakevalue`", "fakevalue"),
             ("password: None-fakevalue1", "fakevalue1"),
+            ('password = os.environ.get(\n    "PW",\n    "fakevalue1",\n)', "fakevalue1"),
+            ('password = args.password or "fakevalue1"', "fakevalue1"),
+            ('password = cfg.get("pw") or other or "fakevalue1"', "fakevalue1"),
+            ('password = None or getenv("PW", "fakevalue1")', "fakevalue1"),
+            ('token = env("T", "fakevalue1")', "fakevalue1"),
+            ('password = "" or "fakevalue1"', "fakevalue1"),
+            ('password: process.env.PW || "fakevalue1"', "fakevalue1"),
+            ('password = process.env.PW??"fakevalue1"', "fakevalue1"),
+            ('password = process.env.PW ?? "fakevalue1"', "fakevalue1"),
+            (r"password = 'ab\'cd fakevalue1'", "fakevalue1"),
+            ('connect(process.env.DB_PASSWORD || "fakevalue1")', "fakevalue1"),
+            ('connect(os.getenv("DB_PASSWORD") or "fakevalue1")', "fakevalue1"),
+            (r'send {"password": "ab\"cd fakevalue1"}', "fakevalue1"),
+            ('password = f"my fakevalue1"', "fakevalue1"),
+            ('password = """my fakevalue1"""', "fakevalue1"),
             ("login --password = fakevalue1", "fakevalue1"),
             ("login --password=fakevalue1", "fakevalue1"),
             ("secret-key: fakevalue1", "fakevalue1"),
@@ -258,6 +275,13 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("password: " + "a[]|" * 5_000)
         m.redact('token = os.getenv("a" ' * 3_000)
         m.redact("token: None or " * 5_000)
+        m.redact("token: " + "a or " * 10_000)
+        m.redact("token: " + "a||" * 10_000)
+        m.redact("token: " + 'f("a", ' * 5_000)
+        m.redact('token: "a" ' * 5_000)
+        m.redact("token: " + '"a"' * 10_000)
+        m.redact("token: " + 'a"' * 10_001)
+        m.redact("token: '" + "\\" * 20_001)
         self.assertLess(time.perf_counter() - start, 2)
 
     def test_empty_period_and_missing_root(self):

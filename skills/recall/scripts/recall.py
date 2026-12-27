@@ -41,21 +41,16 @@ from mine_sessions import (  # noqa: E402
 ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 CWD = re.compile(rb'"cwd":\s*("(?:[^"\\\n]|\\.)*")')
 SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
-# Commands that only steer the tool, and this skill: they ask for nothing and answer nothing.
-HOUSEKEEPING = re.compile(
-    r"/(?:add-dir|advisor|agents|bashes|bug|clear|compact|config|context|copy|cost|doctor|effort|exit|export|fast|feedback|help|hooks|ide|keybindings"
-    r"|login|logout|mcp|memory|model|output-style|permissions|plugin|privacy-settings|quit|recall|release-notes|reload-plugins|reload-skills|rename"
-    r"|resume|rewind|status|statusline|tasks|terminal-setup|theme|upgrade|usage|vim)(?:\s.*)?"
-    # With words after it, /fork can be a request.
-    r"|/fork",
-    re.DOTALL,
-)
+# The app logs its own commands (/model, /diff) with the name first, and a skill's with its message first. Of its own, these ask for work.
+APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
+# These skills only steer the tool, this one included: they ask for nothing and answer nothing.
+STEERING = re.compile(r"/(?:[\w-]+:)?(?:doctor|recall|statusline)\b(?!-)")
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
 NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
-# Code, where a question mark asks nothing. A fence starts its line.
-CODE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`", re.DOTALL | re.MULTILINE)
+# Code, where a question mark asks nothing. A fence starts its line, and one that ends on that line is inline code.
+CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`", re.DOTALL | re.MULTILINE)
 # A question mark at the end of a word, quotes and emphasis included. A URL's is not.
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
@@ -174,9 +169,10 @@ def inside(cwd: str, roots) -> bool:
 
 
 @functools.lru_cache(maxsize=None)
-def tracked(name: str) -> bool:
-    """Whether any commit has this file or folder, deleted since or not."""
-    return bool(run("git", "log", "-1", "--all", "--format=%h", "--", f":(top,literal){name}"))
+def ever_tracked() -> set[str]:
+    """Every file and folder that any commit has, deleted since or not."""
+    files = (run("git", "-c", "core.quotePath=false", "log", "--all", "--format=", "--name-only", "--no-relative") or "").splitlines()
+    return {*files, *(str(folder) for file in set(files) for folder in Path(file).parents)}
 
 
 @functools.lru_cache(maxsize=None)
@@ -194,14 +190,19 @@ def repo_path(target: str, roots, folders=()) -> str:
     name = target[len(base) :].lstrip("/") if base else ""
     if name.startswith(".git/"):
         return ""
-    if name and not os.path.isdir(os.path.dirname(target)):
-        # In a removed worktree or a scratch folder. The repo's path starts at the first part git knows.
-        parts = name.split("/")
-        known = next((i for i, part in enumerate(parts) if tracked(part)), None)
-        if known is None:
-            return name if root else ""
-        name = "/".join(parts[known:])
-    return name
+    folder = os.path.dirname(name)
+    if os.path.isdir(os.path.dirname(target)) or (folder and folder in ever_tracked()):
+        return name
+    # In a removed worktree or a scratch folder. A folder and file that git knows are the repo's, wherever they were.
+    parts = target.split("/")
+    for start in range(1, len(parts) - 1):
+        if (tail := "/".join(parts[start:])) in ever_tracked():
+            return tail
+    # Where the session ran, a new file or one at the top counts too.
+    own = target[len(gone) + 1 :] if gone else ""
+    if own and own.split("/")[0] in ever_tracked():
+        return own
+    return name if root else ""
 
 
 def message_text(content) -> str:
@@ -217,7 +218,10 @@ def human_events(row: dict, text: str):
         yield "answer", f"{question} → {label}"
     if command := COMMAND.match(text):
         args = ARGS.search(text)
+        named_first = text.lstrip().startswith("<command-name>")
         text = f"/{command[1]} {args[1] if args else ''}".strip()
+        if STEERING.match(text) or (named_first and not APP_REQUEST.match(text)):
+            return
     else:
         text = APP_BLOCKS.sub("", text)
     if text and not APP_TEXT.match(text):
@@ -285,7 +289,7 @@ def dated(paths) -> tuple[list, list[Path]]:
 
 def last_reply(events) -> int:
     """The index of the last thing the user said that can settle a question, or -1."""
-    return max((i for i, e in enumerate(events) if e[1] in ("user", "answer", "elsewhere") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
+    return max((i for i, e in enumerate(events) if e[1] in ("user", "answer", "elsewhere")), default=-1)
 
 
 def last_words(events):
@@ -336,7 +340,10 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
-        content = (row.get("message") or {}).get("content")
+        message = row.get("message") or {}
+        if message.get("model") == "<synthetic>":
+            continue  # the app's own notice, such as a usage limit
+        content = message.get("content")
         text = typed or message_text(content)
         if (cwd := row.get("cwd")) not in ours:
             # Work done elsewhere is not shown, but a reply typed there still answers.
@@ -542,7 +549,7 @@ def replied_elsewhere(session: Session) -> int:
 
 def request(session: Session) -> str:
     """The first thing the user asked for."""
-    return next((e[2] for e in session.events if e[1] in ("user", "answer") and not (SMALL_TALK.fullmatch(e[2]) or HOUSEKEEPING.fullmatch(e[2]))), "")
+    return next((e[2] for e in session.events if e[1] in ("user", "answer") and not SMALL_TALK.fullmatch(e[2])), "")
 
 
 def title_line(session: Session, slug: str) -> str:
@@ -555,7 +562,7 @@ def title_line(session: Session, slug: str) -> str:
 
 
 def digest(session: Session, topic, slug: str) -> str:
-    human = [e for e in session.events if e[1] in ("user", "answer") and not (SMALL_TALK.fullmatch(e[2]) or HOUSEKEEPING.fullmatch(e[2]))]
+    human = [e for e in session.events if e[1] in ("user", "answer") and not SMALL_TALK.fullmatch(e[2])]
     # What it set out to do, what it says on the topic, and the last word.
     matching = [e for e in human if topic and topic.search(e[2])]
     keep = {id(e) for e in human[:1] + matching[-5:] + human[-3:]}

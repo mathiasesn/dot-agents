@@ -69,7 +69,7 @@ Run the searches in parallel. Read only, never post. A source with nothing in it
 Where the logs and the live state disagree, the live state wins. Group by thread, stay on the topic, and fit one screen: cut detail before you cut threads.
 
 - **Capsule:** at most 5 bullets. What this work is and where it stands.
-- **Waiting on you:** questions an agent asked that the user never answered, and work that was never committed or pushed, stashes included. Leave out what the live state shows is settled, and the whole section when nothing is left.
+- **Waiting on you:** questions an agent asked that the user never answered, and work that was never committed or pushed, stashes included. Check what each question is about (a branch, PR or file) with `git` or `gh` first: the live state does not list what was deleted. Leave out what is settled, and the whole section when nothing is left.
 - **Threads:** one line each, starting with exactly one tag: `[merged #N]`, `[open PR #N]`, `[draft PR #N]`, `[closed #N]`, `[in flight <branch>]`, `[uncommitted <worktree>]`, `[reverted #N]` or `[planned, not started]`.
 - **Problems:** at most 5 that keep coming back, with any fix that was reverted, so the next attempt starts where the last one failed. Leave it out when there are none.
 - **Next move:** the single most useful next action, concrete enough to start on.
