@@ -17,14 +17,11 @@ os.environ.update({f'GIT_{r}_{k}': v for r in ('AUTHOR', 'COMMITTER') for k, v i
 os.environ['GIT_CONFIG_GLOBAL'] = os.environ['GIT_CONFIG_SYSTEM'] = '/dev/null'
 real_run = plan.run
 PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'app/api.py'}]},
-       {'number': 8, 'title': 'known', 'headRefName': 'y', 'files': [{'path': 'app/api.py'}]},
        {'number': 9, 'title': 'elsewhere', 'headRefName': 'z', 'files': [{'path': 'lib/api.py'}]},
-       {'number': 10, 'title': 'own', 'headRefName': 'abc-12-export', 'files': [{'path': 'app/api.py'}]},
        {'number': 11, 'title': 'hooks', 'headRefName': 'w', 'files': [{'path': 'hooks/pre-commit'}], 'changedFiles': 314},
-       {'number': 13, 'title': 'fork', 'headRefName': 'abc-12-export', 'isCrossRepository': True, 'files': [{'path': 'app/api.py'}]},
        {'number': 14, 'title': 'adds', 'headRefName': 'v', 'files': [{'path': 'fresh/orch.py'}]},
        {'number': 15, 'title': 'route', 'headRefName': 'u', 'files': [{'path': 'app/[id]/page.ts'}]}]
-PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9, utf-8, ISO-8601',
+PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9',
       'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute'}], 'baseRefName': 'main',
       'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
 
@@ -39,6 +36,7 @@ gh_error = ''  # what gh says when it can't answer anything
 no_threads = False
 no_fetch = False
 pr_state = 'OPEN'
+pr_branch = 'abc-12-export'
 calls = []
 comments = []  # one more at each read: a PR can change between two of them
 
@@ -59,7 +57,7 @@ def fake_run(*cmd):
             reply = json.dumps(thread('keep the guard', 2, 2, 1)) + json.dumps(thread('second page', None, 7, 120))
         elif cmd[1:3] == ('pr', 'view') and cmd[3] in ('5', 'https://github.com/o/r/pull/5', 'abc-12-export'):
             comments.append({'body': f'read {len(comments)}'})
-            reply = json.dumps(PR | {'state': pr_state, 'comments': PR['comments'] + comments})
+            reply = json.dumps(PR | {'state': pr_state, 'headRefName': pr_branch, 'comments': PR['comments'] + comments})
         elif cmd[1:3] == ('pr', 'view') and cmd[4:6] == ('-R', 'ghe.example.com/a/b'):
             reply = json.dumps(PR | {'number': 6, 'title': 'TE-123 add', 'isDraft': False, 'url': 'https://ghe.example.com/a/b/pull/6'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '12':
@@ -99,7 +97,7 @@ g
 ## Non-goals
 n
 ## Files and interfaces
-- `app/api.py` and new `app/new.py`. Known overlap: #8.
+- `app/api.py` and new `app/new.py`.
 ## Acceptance criteria
 c
 ## Open questions
@@ -159,35 +157,34 @@ with tempfile.TemporaryDirectory() as d:
     code, out = cli('gather', f'{d}/out', '#5')
     assert f'Base: origin/main at {new}\n' in out and g('for-each-ref') == refs, 'the refs here are never changed, whatever the config says'
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
-    assert 'Jira: possible, from a link, the branch or a title: ABC-12; possible, from the text: ABC-9, ISO-8601\n' in out, out
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
-    assert 'Draft; review: CHANGES_REQUESTED; labels: bug; CI: run gh pr checks https://github.com/o/r/pull/5\n' in out, out
+    assert 'Draft; review: CHANGES_REQUESTED; labels: bug\n' in out, out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
     assert 'app/api.py:7 (resolved, outdated)\n**bo**: second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
-    assert 'Jira: ABC-9; possible, from a link, the branch or a title: ABC-12; possible, from the text: ISO-8601\n' in cli('gather', f'{d}/out', '#5', 'ABC-9')[1]
     assert '## PR #5' in cli('gather', f'{d}/out')[1], 'the PR of the branch is read without naming it'
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
     assert '## Issue #12' in cli('gather', f'{d}/out', '12')[1]
 
-    assert '## Issue' not in cli('gather', f'{d}/out', 'https://github.com/o/r/issues/5')[1], 'the /issues/ link of a PR'
+    with patch.object(plan, 'run', fake_run):
+        assert plan.describe('https://github.com/o/r/issues/5').startswith('## PR #5 '), 'the /issues/ link of a PR'
 
     # A PR in another repository or on GitHub Enterprise is read there. A key in a title counts, one in a host name doesn't.
     calls.clear()
-    out = cli('gather', f'{d}/out', 'https://ghe.example.com/a/b/pull/6', 'https://my-team-1.atlassian.net/browse/ABC-45', 'abc-46')[1]
-    assert '## PR #6' in out and 'Jira: ABC-45, ABC-46; possible, from a link, the branch or a title: ABC-12, TE-123;' in out, out
+    out = cli('gather', f'{d}/out', 'https://ghe.example.com/a/b/pull/6', 'https://jira.acme.com/browse/ABC-45', 'abc-46')[1]
+    assert '## PR #6' in out and 'NOT READ: https://jira.acme.com/browse/ABC-45 is not a GitHub PR' in out and 'NOT READ: abc-46 is' in out, out
     assert '\n\nReady for review; review' in out
-    out = cli('gather', f'{d}/out', 'https://x.atlassian.net/wiki/spaces/TE/pages/1/Rollout-2026', 'https://x.atlassian.net/jira/boards/1?selectedIssue=ABC-47')[1]
-    assert 'Jira: ABC-47; possible, from a link, the branch or a title: ABC-12, ROLLOUT-2026;' in out, out
     assert any('graphql --hostname ghe.example.com' in c and 'owner=a -f repo=b' in c for c in calls), calls
-    assert not any('atlassian' in c or 'abc-46' in c for c in calls), calls
+    assert not any('jira' in c or 'abc-46' in c for c in calls), calls
     calls.clear()
     assert 'NOT READ: gh pr view 77' in cli('gather', f'{d}/out', 'https://github.com/o/r/pull/77')[1]
     assert not any(c.startswith('gh issue') for c in calls), 'the link says it is a PR'
     pr_state = 'MERGED'
     assert '## PR #5' not in cli('gather', f'{d}/out')[1], 'only an open PR of the branch is context'
-    pr_state = 'OPEN'
+    pr_state, pr_branch = 'OPEN', 'f'
+    assert '## PR #5' not in cli('gather', f'{d}/out')[1], 'gh takes a branch that is a number for a PR'
+    pr_branch = 'abc-12-export'
     PR['body'] += 'x' * 12000
     out = cli('gather', f'{d}/out', '#5')[1]
     assert 'cut: read the rest in' in out and 'second page' not in out and 'second page' in Path(d, 'out', 'context.md').read_text()
@@ -195,7 +192,7 @@ with tempfile.TemporaryDirectory() as d:
     # The base is what origin has now, not the local branch that is behind it.
     for args in ((), ('--base', 'main')):
         out = cli('gather', f'{d}/out', *args)[1]
-        assert f'Base: origin/main at {new}\n' in out and f'not the same files as the base: read code with git show {new[:9]}:' in out, out
+        assert f'Base: origin/main at {new}\n' in out and f'read code with: git show {new[:9]}:<path>, git grep <pattern> {new[:9]} -- :/\n' in out, out
     g('checkout', '-q', '-b', 'stacked', 'origin/main')
     g('push', '-q', 'origin', 'stacked')
     note = ' has commits that are not on origin. To start from those: --base refs/heads/stacked\n'
@@ -207,7 +204,7 @@ with tempfile.TemporaryDirectory() as d:
     main = g('rev-parse', 'main')
     g('update-ref', 'refs/heads/main', ahead)
     out = cli('gather', f'{d}/out')[1]
-    assert f'The local main ({ahead[:9]}) has commits' in out and 'not the same files as the base' in out, 'a checkout that is only ahead'
+    assert f'The local main ({ahead[:9]}) has commits' in out, out
     g('update-ref', 'refs/heads/main', main)
     assert '## PR #5' not in cli('gather', f'{d}/out')[1]
     g('checkout', '-q', 'abc-12-export')
@@ -234,14 +231,6 @@ with tempfile.TemporaryDirectory() as d:
 
     g('fetch', '-q', 'origin')
     g('merge', '-q', '--ff-only', 'origin/main')
-    assert 'Checkout: abc-12-export, the same files as the base\n' in cli('gather', f'{d}/out')[1]
-    Path('app/api.py').write_text('changed\n')
-    assert 'not the same files as the base' in cli('gather', f'{d}/out')[1], 'an edit that is not committed'
-    os.chdir('lib')
-    g('config', 'diff.relative', 'true')
-    assert 'not the same files as the base' in cli('gather', f'{d}/out')[1], 'from another folder'
-    os.chdir('..')
-    g('checkout', '-q', 'app/api.py')
     # A branch whose name can be a SHA is read from origin.
     previous = g('rev-parse', 'HEAD~1')
     g('branch', '20261227', previous)
@@ -281,9 +270,7 @@ with tempfile.TemporaryDirectory() as d:
     assert code == 0 and 'FIX' not in out and 'NOT CHECKED' not in out, out
     assert 'app/api.py:2  |  rows = rows[:-1]' in out and 'app/api.py:3  |  return rows' in out, out
     assert ':00' not in out and ':3000' not in out
-    assert 'NOT IN THE SPEC: open PR #7' in out and '\nopen PR #8' in out and '#9' not in out, out
-    assert "THIS BRANCH'S open PR #10" in out, 'the next task can start from a checkout of the last one'
-    assert '\nNOT IN THE SPEC: open PR #13 (fork)' in out, 'a fork can use the same branch name'
+    assert '\nopen PR #7 (other, branch x) also changes app/api.py\n' in out and 'open PR #9' not in out, out
     assert 'PARTLY READ: only the first 100 files of #11 (314 files)' in out, out
 
     for none in ('- None', '**None**', 'None.', '_None._', '', '---\nnone\n***'):
@@ -386,9 +373,9 @@ with tempfile.TemporaryDirectory() as d:
                       ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', [14]), ('fres', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
                       ('test_fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('./', []), ('/', [])):
         out = checked(SPEC.replace('app/api.py` and new `app/new.py', name))[1]
-        assert [n for n in (7, 9, 11, 13, 14, 15) if f'open PR #{n} ' in out] == prs, (name, out)
+        assert [n for n in (7, 9, 11, 14, 15) if f'open PR #{n} ' in out] == prs, (name, out)
     looked = '\nLooked in the open PRs for these files and folders (a pattern never matches): '
-    assert looked + 'app/*.py, app/api.py, run(*cmd)\n' in checked(SPEC.replace('app/new.py', 'app/*.py` `run(*cmd)'))[1]
+    assert looked + 'app/*.py, app/api.py, https://o.r/x, run(*cmd)\n' in checked(SPEC.replace('app/new.py', 'app/*.py`,`run(*cmd)`, `https://o.r/x'))[1]
     assert looked + 'none\n' in checked(SPEC.replace('- `app/api.py` and new `app/new.py`', '- app/api.py'))[1]
     assert 'open PR #7' in checked(SPEC.replace('## Files and interfaces\n', ''))[1]
 
@@ -472,11 +459,14 @@ with tempfile.TemporaryDirectory() as d:
     # As a link to another ignored folder.
     os.rename('specs', 'moved/specs')
     os.symlink('moved/specs', 'specs')
-    Path('specs/one.md').write_text('x\n')
+    for name in ('new', 'old', 'mid'):
+        Path(f'specs/{name}.md').write_text('x\n')
+    os.utime('specs/old.md', (1, 1))
+    os.utime('specs/mid.md', (2, 2))
     Path('moved/.gitignore').write_text('*\n')
     Path('moved/other.md').write_text('x\n')
     out = cli('gather', f'{d}/out')[1]
-    assert f'Specs: {d}/notes/moved/specs\n  existing, newest first (1): one\n' in out, out
+    assert f'Specs: {d}/notes/moved/specs\n  existing, newest first (3): new, mid, old\n' in out, out
 
     # Specs go inside a bare repository, so they outlive a worktree and two repositories in one folder don't share them. In a mirror clone the local
     # branches are kept as they are.

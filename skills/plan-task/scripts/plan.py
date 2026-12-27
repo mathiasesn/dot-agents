@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Collect what /plan-task needs before a spec, and check the spec after, one call each.
 
-    python3 -I plan.py gather <out dir> [#n | PR or issue URL | Jira key ...] [--base REF]
+    python3 -I plan.py gather <out dir> [#n | PR or issue URL ...] [--base REF]
     python3 -I plan.py check <spec.md> --base <the SHA that gather printed>
 
 Not `uv run`: uv reads uv.toml and .venv from the current directory, which can hold someone else's files.
@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 
 REQUIRED = ('Problem / Why', 'Goals', 'Non-goals', 'Acceptance criteria', 'Open questions')
-JIRA = re.compile(r'\b[A-Z][A-Z0-9]+-\d+\b')
 # The only form of a citation: `path:line` or `path:start-end`, in backticks, with the full path from the root of the repository.
 CITATION = re.compile(r'`([^`\s:]+):(\d+)(?:[-–](\d+))?`')
 THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){
@@ -161,7 +160,7 @@ def describe(ref):
         parts.append(f"{d['headRefName']} -> {d['baseRefName']}, {count} files: "
                      + ', '.join(f['path'] for f in d['files'][:30]) + (', ...' if count > 30 else ''))
         parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
-                                'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none'), f"CI: run gh pr checks {d['url']}"]))
+                                'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none')]))
     parts += [d['body'].strip(), *said(d['comments']), *said(d.get('reviews') or [])]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
@@ -181,10 +180,9 @@ def gather(a):
     root = main_checkout()
     base, sha = pick_base(a.base)
     branch = git('branch', '--show-current')
-    same = run('git', 'diff', '--quiet', '--no-relative', sha).returncode == 0
     print(f'Base: {base} at {sha}')
-    print(f"Checkout: {branch or 'detached HEAD'}, " + ('the same files as the base' if same else
-          f'not the same files as the base: read code with git show {sha[:9]}:<path> and git grep <pattern> {sha[:9]}, not from disk'))
+    print(f"Checkout: {branch or 'detached HEAD'}. It can differ from the base, so read code with: "
+          f'git show {sha[:9]}:<path>, git grep <pattern> {sha[:9]} -- :/')
 
     try:
         specs = specs_dir(root)
@@ -196,25 +194,20 @@ def gather(a):
     except OSError as e:  # the rest is still worth having
         print(f'NO SPECS FOLDER: {e}')
 
-    refs = [r for r in a.refs if not JIRA.fullmatch(r.upper()) and 'atlassian.net/' not in r]
+    refs = []
+    for ref in a.refs:
+        if re.fullmatch(r'#?\d+', ref) or PR_URL.search(ref):
+            refs.append(ref)
+        else:
+            print(f'NOT READ: {ref} is not a GitHub PR or issue, read it with another tool')
     if branch:
-        r = run('gh', 'pr', 'view', branch, '--json', 'url,state')
-        if r.returncode == 0:
-            refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN']
+        r = run('gh', 'pr', 'view', branch, '--json', 'url,state,headRefName')
+        if r.returncode == 0:  # gh takes a branch named 24 for PR #24
+            refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN' and d['headRefName'] == branch]
         elif 'no pull requests found' not in r.stderr:
             not_read(r)
     # '#5' and the branch's PR URL can be the same PR: compare the URL that was read, on the third line.
     texts = list({t.split('\n')[2]: t for t in map(describe, dict.fromkeys(refs)) if t}.values())
-    links = ' '.join(re.sub(r'^(https?://)?[^/]*\.[^/]*/', '', r) for r in a.refs if not PR_URL.search(r)).upper()
-    named = {r.upper() for r in a.refs if JIRA.fullmatch(r.upper())} | set(re.findall(rf'(?:BROWSE/|SELECTEDISSUE=)({JIRA.pattern})', links))
-    # fix/utf-8-output looks like a ticket too, and so does the title in the link of a Confluence page
-    guessed = set(JIRA.findall(' '.join([links, branch.upper(), *(t.split('\n')[0] for t in texts)]))) - named
-    keys = named | guessed
-    # Upper-casing prose would turn "utf-8" into a key, so text only counts as written.
-    mentioned = set(JIRA.findall('\n'.join(texts))) - keys
-    found = (('', named), ('possible, from a link, the branch or a title: ', guessed), ('possible, from the text: ', mentioned))
-    if any(k for _, k in found):
-        print('Jira: ' + '; '.join(label + ', '.join(sorted(k)) for label, k in found if k))
     if texts:
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
@@ -298,21 +291,19 @@ def check(a):
     if unchecked:
         print('\nNOT CHECKED (look at these yourself if they are citations):')
         print('\n'.join(f'- {k}  |  {v}' for k, v in unchecked.items()))
-    prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,isCrossRepository,files,changedFiles')
+    prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,files,changedFiles')
     not_compared = '' if prs is not None else ' The open PRs could not be read: say so at hand-over.'
     prs = prs or []
-    here = git('branch', '--show-current')
     # What the spec will change: the files and folders it names there, exactly as GitHub writes them. Any word between two backticks is a name,
     # so that a stray backtick hides none.
-    named = {n.split(':')[0].removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)} - {''}
+    named = {re.sub(r':[\d–-]+$', '', n).removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
+    named = {n for n in named if re.search(r'\w', n)}
     touched = {f['path'] for pr in prs for f in pr['files'] if any(f['path'] == n or f['path'].startswith(n + '/') for n in named)}
     if not not_compared:
         print(f"\nLooked in the open PRs for these files and folders (a pattern never matches): {', '.join(sorted(named)) or 'none'}")
     for pr in prs:
         if both := sorted(touched & {f['path'] for f in pr['files']}):
-            own = pr['headRefName'] == here and not pr.get('isCrossRepository')
-            known = "THIS BRANCH'S " if own else '' if re.search(rf"(#|/pull/){pr['number']}\b", text) else 'NOT IN THE SPEC: '
-            print(f"{known}open PR #{pr['number']} ({pr['title'][:80]}) also changes {', '.join(both[:5])}")
+            print(f"open PR #{pr['number']} ({pr['title'][:80]}, branch {pr['headRefName']}) also changes {', '.join(both[:5])}")
     # GitHub lists at most 100 files per PR.
     if cut := [f"#{p['number']} ({p['changedFiles']} files)" for p in prs if p.get('changedFiles', 0) > len(p['files'])]:
         print(f"PARTLY READ: only the first 100 files of {', '.join(cut)} were compared. "

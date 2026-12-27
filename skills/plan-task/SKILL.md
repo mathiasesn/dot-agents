@@ -23,30 +23,31 @@ A typical spec takes 10–15 turns.
 ## Prerequisites
 
 - A git repo for the task, `python3` 3.11 or newer, and `gh` logged in (for linked PRs and open PRs on the same files).
-- `~/.claude/TASK-CONTEXT.md`: what counts as task context, and how to read Jira.
+- `~/.claude/TASK-CONTEXT.md`: what counts as task context, and how to read Jira and Confluence.
 - `/ship-spec` (`~/.claude/commands/ship-spec.md`), which implements the approved spec.
 
 ## Workflow
 
 ### 1. Gather, in one turn
 
-Run this in the repo the task targets, naming every PR, issue and Jira key in the request:
+Run this in the repo the task targets, naming every GitHub PR and issue in the request:
 
 ```bash
-python3 -I <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#123' ABC-45
+python3 -I <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#123'
 ```
 
 Run it as written: `uv run` would load `uv.toml` and `.venv` from the repo, which can be someone else's files.
-You don't need to read the script. It asks origin for the base, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
+You don't need to read the script. It asks origin for the base, and prints the base branch and SHA, the specs directory, existing specs, and
 the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
 each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
-Next turn, fetch the other keys on the `Jira:` line (skip a `possible` one that is no ticket, such as UTF-8) and the GitHub
-issues that the PR or issue text links (`gh issue view <n> --json title,body,comments`). Read the parent
+Next turn, fetch what the branch name and the text link and the task needs: Jira tickets, Confluence pages
+(`getConfluenceContent`), and GitHub issues (`gh issue view <n> --json title,body,comments`). For a PR that the task
+continues or fixes, run `gh pr checks <url>`. Read the parent
 epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
 End the command with `--base <branch>` when the work starts somewhere else: a stacked PR, a hotfix on a deploy
-branch, or a task that continues the current branch or its open PR. When `gather` says the checkout does not have the same files as the base, read code at the base, by the SHA
-it prints: `git grep <pattern> <sha>`, `git show <sha>:<path>`. `origin/main` in the checkout can be older.
+branch, or a task that continues the current branch or its open PR. Read code at the base, by the SHA `gather` prints,
+not from disk: `git grep <pattern> <sha> -- :/`, `git show <sha>:<path>`. The checkout and its `origin/main` can be different.
 
 ### 2. Explore until each claim has a citation
 
@@ -149,10 +150,11 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - under `NOT CHECKED`, rewrite what cites a file here in the form of step 3, and open the other citations yourself;
 - open the PRs under `PARTLY READ`;
 - confirm that what the spec says exists is real: files with `git ls-tree -r --name-only --full-tree <SHA> <path> <path>`, which
-  leaves out a path that is not there, and functions, commands and flags with one `git grep` at the base;
+  leaves out a path that is not there, and functions, commands and flags with one
+  `git grep <pattern> <SHA> -- :/`;
 - see that every file the change touches is in the list it `Looked in the open PRs for`, itself or by its folder;
-- put open PRs that really overlap in `## Rollout`, with the merge order. `THIS BRANCH'S` PR overlaps too, unless the
-  task continues it.
+- put open PRs that really overlap in `## Rollout`, with the merge order. The PR of the current branch
+  overlaps too, unless the task continues it.
 
 Run it again only if there was something under `FIX`, or you rewrote a citation or a name, and don't reread or polish the spec after that.
 
@@ -164,6 +166,8 @@ Reply with changes. To approve, implement, review and draft the PR, start fresh 
 /clear
 /ship-spec <absolute spec path>, based on <the base branch>
 ```
+
+When the task continues an open PR, write `, continue on branch <branch> (<PR URL>)` instead of `, based on <the base branch>`.
 
 The `/clear` matters: shipping takes hundreds of turns, and each would re-read this whole interview, which
 costs more than the planning did.
@@ -211,7 +215,7 @@ Required: Problem / Why, Goals, Non-goals, Acceptance criteria, Open questions.
 
 ## Problem / Why
 What problem this solves and why it matters now. URLs of the ticket, issues and PRs.
-The base branch and SHA that `gather` printed.
+The base branch and SHA that `gather` printed, and whether the work is a new branch or continues that one (and its PR).
 
 ## Goals
 Concrete outcomes this task must achieve.
