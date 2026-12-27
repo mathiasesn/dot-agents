@@ -39,8 +39,9 @@ uv run --script <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slu
 You don't need to read the script. It fetches, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
 the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
 each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
-Next turn, read the parent epic's comments, the linked tickets the task depends on, and the existing
-specs that cover the same area.
+Next turn, fetch the other keys on the `Jira:` line (a `possible` one may not be a ticket) and the GitHub
+issues that the PR or issue text links (`gh issue view <n> --json title,body,comments`). Read the parent
+epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
 Pass `--base <branch>` when the work starts somewhere else (a stacked PR, a hotfix on a deploy
 branch). When the checkout is behind the base, read code at the base: `git grep <pattern> <base>`,
@@ -138,6 +139,7 @@ Pass the same `--base` as in step 1. Then, in one edit:
 
 - fix everything under `FIX`;
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
+- open the citations under `NOT CHECKED` yourself, and the PRs under `PARTLY READ`;
 - correct names listed as not at the base, unless the change creates them;
 - put open PRs that really overlap in `## Rollout`, with the merge order.
 

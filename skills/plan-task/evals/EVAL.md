@@ -31,5 +31,5 @@ questions during a run, so prompts say so and expect assumptions to be recorded.
 
 ## Notes
 
-The real skill also uses `gh`, Jira, `/ship-spec` and the `show-me` skill; none exist in the
-sandbox, so cases do not depend on them.
+The real skill also uses `gh`, Jira and `/ship-spec`; none exist in the sandbox, so cases do not
+depend on them.

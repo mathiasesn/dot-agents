@@ -15,6 +15,7 @@ check exits 1 when something must be fixed before hand-over.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,13 +23,21 @@ from pathlib import Path
 
 REQUIRED = ('Problem / Why', 'Goals', 'Non-goals', 'Acceptance criteria', 'Open questions')
 JIRA = re.compile(r'\b[A-Z][A-Z0-9]+-\d+\b')
-CITE = re.compile(r'(?<![\w/.:-])(?P<path>[\w.@()\[\]/-]*[\w)\]-]\.[A-Za-z]\w{0,9})?:(?P<a>\d+)(?:-(?P<b>\d+))?(?![\w:.]*\w)')
-THREADS = """query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){
-reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:50){nodes{author{login} body}}}}}}}"""
+# A word that may be a path, with :line, :line-line or :line:column after it. Only the files at the base say which words are paths.
+TOKEN = re.compile(r'(?P<path>[\w.@()\[\]/+$~-]*)(?::(?P<a>\d+)(?:-(?P<b>\d+))?(?::\d+)?(?![\w:.]*\w))?')
+INSTALLED = re.compile(r'(^|/)(node_modules|\.venv|site-packages)/')
+NO_QUESTIONS = re.compile(r'[\W_]*(none( left| remaining)?|no (open |unresolved )?questions( left| remaining)?)[*_`]*\s*($|[^\w\s])', re.IGNORECASE)
+THREADS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){
+reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{isResolved isOutdated path line originalLine
+comments(first:100){totalCount nodes{author{login} body}}}}}}}"""
+MAX_PRS = 200
 
 
 def run(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        return subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace', check=False)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(cmd, 127, '', f'{cmd[0]} is not installed')
 
 
 def git(*args):
@@ -36,29 +45,62 @@ def git(*args):
     return r.stdout.strip() if r.returncode == 0 else ''
 
 
+def not_read(r):
+    print(f"NOT READ: {' '.join(r.args[:4])}: {r.stderr.strip()[:200]}")
+
+
 def gh_json(*args):
-    """The parsed reply, or None after saying what failed: a missing gh must not stop the planning."""
+    """The parsed reply (a list of pages with --paginate), or None after saying what failed: a missing gh must not stop the planning."""
     r = run('gh', *args)
     if r.returncode:
-        print(f"NOT READ: gh {' '.join(args[:3])}: {r.stderr.strip()[:200]}")
-        return None
-    return json.loads(r.stdout)
+        return not_read(r)
+    if '--paginate' not in args:
+        return json.loads(r.stdout)
+    pages, rest = [], r.stdout.strip()
+    while rest:  # gh prints one JSON document per page, back to back
+        page, end = json.JSONDecoder().raw_decode(rest)
+        pages.append(page)
+        rest = rest[end:].lstrip()
+    return pages
 
 
 def pick_base(name):
-    refs = [name, f'origin/{name}'] if name else ['origin/development', git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
+    # A local branch is often behind the origin/ one just fetched. HEAD is never a branch on origin.
+    refs = [f'origin/{name}' if name != 'HEAD' else '', name] if name else ['origin/development', git('symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
                                                   'origin/main', 'origin/master', 'HEAD']
     for ref in filter(None, refs):
         if sha := git('rev-parse', '-q', '--verify', ref + '^{commit}'):
+            # A stacked branch with commits not pushed yet: the local one is the newer.
+            local = git('rev-parse', '-q', '--verify', f'refs/heads/{name}^{{commit}}') if name else ''
+            if local and local != sha and run('git', 'merge-base', '--is-ancestor', sha, local).returncode == 0:
+                return name, local
             return ref, sha
     sys.exit(f"no such base: {name or 'the repository has no commits'}")
 
 
 def main_checkout():
-    common = git('rev-parse', '--path-format=absolute', '--git-common-dir')
-    if not common:
-        sys.exit('not inside a git repository: cd to the repo the task targets')
-    return Path(common).parent
+    common = Path(git('rev-parse', '--path-format=absolute', '--git-common-dir') or sys.exit(
+        'not inside a git repository: cd to the repo the task targets'))
+    if common.name == '.git' and git('config', '--bool', 'core.bare') != 'true':
+        return common.parent
+    # The git dir of a submodule or a bare repository is not inside a main checkout: use the current one.
+    return Path(git('rev-parse', '--show-toplevel') or sys.exit('no files are checked out here: cd to a worktree'))
+
+
+def specs_dir(root):
+    """The folder for specs, ignored by git without changing how the project's own files are treated."""
+    specs = root / 'specs'
+    if run('git', '-C', str(root), 'check-ignore', '-q', 'specs/x.md').returncode == 0:
+        return specs
+    # The project keeps files of its own in specs/ (tests, say): ignoring that folder would hide new ones.
+    if git('-C', str(root), 'ls-files', 'specs') or any(p.suffix != '.md' and p.name != '.gitignore' for p in specs.glob('*')):
+        specs = specs / 'plan-task'
+    specs.mkdir(parents=True, exist_ok=True)
+    ignore = specs / '.gitignore'
+    lines = ignore.read_text().splitlines() if ignore.exists() else []
+    if '*' not in lines:
+        ignore.write_text('\n'.join([*lines, '*']) + '\n')
+    return specs
 
 
 def said(items):
@@ -74,22 +116,31 @@ def describe(ref):
     base = 'number,title,url,state,body,comments'
     pr = None
     if not m or m[3] == 'pull':
-        r = run('gh', 'pr', 'view', number, *where, '--json', base + ',reviews,baseRefName,headRefName,files')
-        pr = json.loads(r.stdout) if r.returncode == 0 else None
+        r = run('gh', 'pr', 'view', number, *where, '--json', base + ',reviews,baseRefName,headRefName,files,changedFiles')
+        if r.returncode == 0:
+            pr = json.loads(r.stdout)
+        elif m or 'Could not resolve to a PullRequest' not in r.stderr:
+            return not_read(r)  # gh issue view also reads a PR, but without its reviews and threads
     d = pr or gh_json('issue', 'view', number, *where, '--json', base)
     if not d:
         return None
     parts = [f"## {'PR' if pr else 'Issue'} #{d['number']} ({d['state'].lower()}): {d['title']}", d['url']]
     if pr:
-        parts.append(f"{d['headRefName']} -> {d['baseRefName']}, {len(d['files'])} files: "
-                     + ', '.join(f['path'] for f in d['files'][:30]))
+        count = d.get('changedFiles') or len(d['files'])
+        parts.append(f"{d['headRefName']} -> {d['baseRefName']}, {count} files: "
+                     + ', '.join(f['path'] for f in d['files'][:30]) + (', ...' if count > 30 else ''))
     parts += [d['body'].strip(), *said(d['comments']), *said(d.get('reviews') or [])]
     if pr:
         owner, name = (repo or re.search(r'github\.com/([^/]+/[^/]+)/', d['url'])[1]).split('/')
-        t = gh_json('api', 'graphql', '-F', f'owner={owner}', '-F', f'repo={name}', '-F', f'n={number}', '-f', f'query={THREADS}')
-        for th in (t['data']['repository']['pullRequest']['reviewThreads']['nodes'] if t else []):
+        pages = gh_json('api', 'graphql', '--paginate', '-f', f'owner={owner}', '-f', f'repo={name}', '-F', f"n={d['number']}",
+                        '-f', f'query={THREADS}') or []
+        for th in (t for p in pages for t in p['data']['repository']['pullRequest']['reviewThreads']['nodes']):
             state = ('resolved' if th['isResolved'] else 'open') + (', outdated' if th['isOutdated'] else '')
-            parts.append(f"Thread {th['path']}:{th['line']} ({state})\n" + '\n'.join(said(th['comments']['nodes'])))
+            line = th['line'] or th.get('originalLine')  # an outdated thread only has the old line, a file comment has none
+            replies = th['comments']['nodes']
+            total = th['comments'].get('totalCount', 0)
+            cut = [f'TRUNCATED: {len(replies)} of {total} comments'] if total > len(replies) else []
+            parts.append(f"Thread {th['path']}{f':{line}' if line else ''} ({state})\n" + '\n'.join([*said(replies), *cut]))
     return '\n\n'.join(p for p in parts if p)
 
 
@@ -103,29 +154,31 @@ def gather(a):
     print(f"Checkout: {branch}, {behind} commits behind the base"
           + ("; read code with git show/git grep at the base, not from disk" if behind != '0' else ''))
 
-    specs = root / 'specs'
-    if run('git', '-C', str(root), 'check-ignore', '-q', 'specs/x.md').returncode:
-        specs.mkdir(exist_ok=True)
-        ignore = specs / '.gitignore'
-        ignore.write_text((ignore.read_text().rstrip('\n') + '\n' if ignore.exists() else '') + '*\n')
-    old = sorted(specs.glob('*.md'), key=lambda p: -p.stat().st_mtime)
+    specs = specs_dir(root)
+    old = sorted({*specs.glob('*.md'), *(root / 'specs').glob('*.md')}, key=lambda p: -p.stat().st_mtime)
     print(f'Specs: {specs}')
     if old:
-        print(f'  existing, newest first ({len(old)}): ' + ', '.join(p.stem for p in old[:60]))
+        print(f'  existing, newest first ({len(old)}): ' + ', '.join(str(p.relative_to(root / 'specs').with_suffix('')) for p in old[:60]))
 
-    refs = [r for r in a.refs if not JIRA.fullmatch(r.upper())]
+    refs = [r for r in a.refs if not JIRA.fullmatch(r.upper()) and 'atlassian.net/' not in r]
     if branch not in ('detached HEAD', base.removeprefix('origin/')):
         r = run('gh', 'pr', 'view', branch, '--json', 'url,state')
-        if r.returncode == 0 and json.loads(r.stdout)['state'] == 'OPEN':
-            refs.append(json.loads(r.stdout)['url'])
-    texts = [t for t in map(describe, dict.fromkeys(refs)) if t]
-    keys = sorted(set(JIRA.findall(' '.join([*a.refs, branch]).upper())))
+        if r.returncode == 0:
+            refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN']
+        elif 'no pull requests found' not in r.stderr:
+            not_read(r)
+    # '#5' and the branch's PR URL can be the same PR: compare what was read, not how it was named.
+    texts = list(dict.fromkeys(t for t in map(describe, dict.fromkeys(refs)) if t))
+    named = set(JIRA.findall(' '.join(r for r in a.refs if 'github.com/' not in r).upper()))
+    guessed = set(JIRA.findall(branch.upper())) - named  # fix/utf-8-output looks like a ticket too
+    keys = named | guessed
     # Upper-casing prose would turn "utf-8" into a key, so PR text only counts as written, and only for a known project.
     linked = set(re.findall(r'atlassian\.net/browse/([A-Z][A-Z0-9]+-\d+)', '\n'.join(texts)))
     projects = {k.split('-')[0] for k in [*keys, *linked]}
     linked |= {k for k in JIRA.findall('\n'.join(texts)) if k.split('-')[0] in projects}
-    if keys or linked - set(keys):
-        print('Jira: ' + ', '.join(keys) + (f"; also mentioned: {', '.join(sorted(linked - set(keys))[:15])}" if linked - set(keys) else ''))
+    found = (('', named), ('possible, from the branch name: ', guessed), ('also mentioned: ', linked - keys))
+    if any(k for _, k in found):
+        print('Jira: ' + '; '.join(label + ', '.join(sorted(k)[:15]) for label, k in found if k))
     if texts:
         out = Path(a.out)
         out.mkdir(parents=True, exist_ok=True)
@@ -149,75 +202,125 @@ def sections(text):
     return {k: '\n'.join(v).strip() for k, v in found.items()}
 
 
-def resolve(path, files, text=''):
+def resolve(path, tree, text=''):
     """The repo files a spec path can mean: itself, or the files that end with it, narrowed to those text names in full."""
     path = path.removeprefix('./')
-    if path in files:
+    same = tree.get(path.rsplit('/', 1)[-1], [])
+    if path in same:
         return [path]
-    hits = [f for f in files if f.endswith('/' + path)]
-    return [f for f in hits if f in text] or hits if len(hits) > 1 else hits
+    hits = [f for f in same if f.endswith('/' + path)]
+    return (len(hits) > 1 and [f for f in hits if f in text]) or hits
+
+
+def unwrap(path, tree):
+    """path without the brackets of the prose around it, as in (app/x.py or [text](app/x.py, but with those of app/(auth)/[id].ts."""
+    path = path.rsplit('](', 1)[-1]
+    tries = [path[i:] for i in range(len(path) - len(path.lstrip('([')) + 1)]
+    tries += [t.rstrip(')]') for t in tries]
+    unbalanced = path.count('(') != path.count(')') or path.count('[') != path.count(']')
+    return next((t for t in tries if resolve(t, tree)), path.strip('()[]') if unbalanced else path)
+
+
+def mentions(text, tree, whole, roots=()):
+    """(path, files it can mean, match) per word of text that names a file or has a line number. path is '' for a bare :12."""
+    for line in text.splitlines():
+        for m in TOKEN.finditer(re.sub(r'\w+://\S+', ' ', line)):
+            path = unwrap(m['path'] if m['a'] else m['path'].rstrip('.'), tree)
+            full = os.path.expanduser(path) if path.startswith('~/') else path
+            for root in roots:
+                if full.startswith(f'{root}/') and resolve(full[len(str(root)) + 1:], tree):
+                    path = full[len(str(root)) + 1:]
+                    break
+            before = m.string[:m.start()][-1:]
+            hits = resolve(path, tree, whole)
+            # "check" in a sentence is a word, even when a script has that name.
+            if not m['a'] and not (before == '`' or m['path'][:1] == '(' or '/' in path or '.' in path or path[:1].isupper()):
+                hits = []
+            if path or m['a'] and before in ('', ' ', ',', '`'):  # not the 1 of "x":1
+                yield path, hits, m
 
 
 def check(a):
     spec = Path(a.spec)
     text = spec.read_text()
-    main_checkout()
+    root = main_checkout()
     base, sha = pick_base(a.base)
-    files = set(git('ls-tree', '-r', '--name-only', '--full-tree', sha).splitlines())
+    tree = {}
+    for f in filter(None, git('ls-tree', '-r', '-z', '--name-only', '--full-tree', sha).split('\0')):
+        tree.setdefault(f.rsplit('/', 1)[-1], []).append(f)
+    suffixes = {Path(name).suffix for name in tree} - {''}
     secs = sections(text)
     bad = [f'section missing: {s}' for s in REQUIRED if s not in secs]
     bad += [f'unresolved: {m[:120]}' for m in re.findall(r'\[UNRESOLVED[^\]]*\]?', text)]
     bad += [f'open question: {line.strip()[:120]}' for line in secs.get('Open questions', '').splitlines()
-            if line.strip() and not re.match(r'[\W_]*none\b', line, re.IGNORECASE)]
+            if line.strip() and ('?' in line or not NO_QUESTIONS.match(line))]
 
-    cited, last = {}, None
-    for line in text.splitlines():
-        for m in CITE.finditer(line):
-            path = m['path'] or last
-            if m['path'] and re.search(r'(^|/)(node_modules|\.venv|site-packages)/', path):
-                last = None  # an installed dependency is not in git
-                continue
-            # A bare :123 means the last file named; a clock time or a port has no file before it.
-            if not path or (not m['path'] and not re.search(r'[`(, ]$', line[:m.start()])):
-                continue
-            last = path
-            hits = resolve(path, files, text)
-            key = f"{path}:{m['a']}" + (f"-{m['b']}" if m['b'] else '')
-            if key in cited:
-                continue
-            if len(hits) != 1:
-                if m['path'] and ('/' in path or hits):
-                    cited[key] = 'AMBIGUOUS: ' + ', '.join(sorted(hits)[:4]) if hits else None
-                continue
-            body = git('show', f'{sha}:{hits[0]}').splitlines()
+    cited, unchecked, last = {}, {}, None
+    for path, hits, m in mentions(text, tree, text, (git('rev-parse', '--show-toplevel'), root)):
+        if INSTALLED.search(path):
+            last = None  # an installed dependency is not in git
+            continue
+        if path and not re.search(r'[A-Za-z_]', path.replace('T', '')) or path == 'localhost':
+            continue  # a clock time, an address
+        suffix = Path(path).suffix
+        if path and (hits or m['a'] or suffix in suffixes):
+            last = path if hits else None
+        # A bare :123 means the last file named.
+        if not m['a'] or not (path or last):
+            continue
+        hits = hits or ([] if path else resolve(last, tree, text))
+        key = f"{path or last}:{m['a']}" + (f"-{m['b']}" if m['b'] else '')
+        if len(hits) > 1:
+            cited[key] = 'AMBIGUOUS: ' + ', '.join(sorted(hits)[:4])
+        elif not hits:
+            # A host or image tag (db.internal:5432, postgres:16) looks like a citation too, so only a known kind of file fails.
+            if not path.startswith(('/', '~', '../')) and (suffix in suffixes or suffix and '/' in path):
+                bad.append(f'{key}: no such file at {base}')
+            elif re.search(r'[/.~]', path) or path[0].isupper():  # not node:22
+                unchecked[key] = 'outside the repository' if path.startswith(('/', '~', '../')) else 'not a file at the base'
+        else:
+            body = run('git', 'show', f'{sha}:{hits[0]}').stdout.removesuffix('\n')
+            body = body.split('\n') if body else []
             first, end = int(m['a']), int(m['b'] or m['a'])
-            if not 0 < first <= end <= len(body):
+            if 0 < first <= end <= len(body):
+                cited[key] = next((s for s in map(str.strip, body[first - 1:end]) if len(s) > 2), '(blank)')[:140]
+            elif path:
                 bad.append(f'{key}: the file has {len(body)} lines at {base}')
             else:
-                cited[key] = next((s for s in map(str.strip, body[first - 1:end]) if len(s) > 2), '(blank)')[:140]
-    bad += [f'{k}: no such file at {base}' for k, v in cited.items() if v is None]
+                unchecked[key] = f'the file has {len(body)} lines, so this is a port or another file'
 
-    named = set(re.findall(r'`([\w.@()\[\]/-]+/[\w.@()\[\]-]+\.\w+)(?::[\d-]+)?`', text))
-    missing = sorted(p for p in named if not resolve(p, files) and not p.startswith(('/', 'specs/')))
-    listed = (resolve(p, files, text) for p in re.findall(r'[\w.@()\[\]/-]+\.\w+', secs.get('Files and interfaces', '')))
-    touched = {hits[0] for hits in listed if len(hits) == 1}
+    named = set(re.findall(r'`([\w.@()\[\]/+$-]+/[\w.@()\[\]+$-]+\.\w+)(?::[\d:-]+)?`', text))
+    missing = sorted(p for p in named if not resolve(p, tree) and not p.startswith(('/', '../', 'specs/')))
+    listed = mentions(secs.get('Files and interfaces', ''), tree, text, (git('rev-parse', '--show-toplevel'), root))
+    touched = {hits[0] for _, hits, _ in listed if len(hits) == 1}
 
     print(f'{len(text)} characters, checked against {base} at {sha[:9]}')
     if bad:
         print('\nFIX:\n' + '\n'.join(f'- {b}' for b in dict.fromkeys(bad)))
-    if cited := {k: v for k, v in cited.items() if v is not None}:
+    if cited:
         print('\nCITED LINES (does each one show what the spec says it does?):')
         print('\n'.join(f'- {k}  |  {v}' for k, v in cited.items()))
+    if unchecked:
+        print('\nNOT CHECKED (look at these yourself if they are citations):')
+        print('\n'.join(f'- {k}  |  {v}' for k, v in unchecked.items()))
     if missing:
         print('\nNOT AT THE BASE (fine for new files, otherwise fix the name): ' + ', '.join(missing))
-    prs = gh_json('pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,headRefName,files')
+    prs = gh_json('pr', 'list', '--state', 'open', '--limit', str(MAX_PRS), '--json', 'number,title,headRefName,files,changedFiles') or []
     here = git('branch', '--show-current')
     print()
-    for pr in prs or []:
+    for pr in prs:
         both = sorted(touched & {f['path'] for f in pr['files']})
         if both and pr['headRefName'] != here:
             known = '' if re.search(rf"(#|/pull/){pr['number']}\b", text) else 'NOT IN THE SPEC: '
             print(f"{known}open PR #{pr['number']} ({pr['title'][:80]}) also changes {', '.join(both[:5])}")
+    # GitHub lists at most 100 files per PR.
+    cut = [f"#{p['number']} ({p['changedFiles']} files)" for p in prs
+           if p.get('changedFiles', 0) > len(p['files']) and p['headRefName'] != here]
+    if touched and cut:
+        print(f"PARTLY READ: only the first 100 files of {', '.join(cut)} were compared. "
+              "List the rest: gh api --paginate 'repos/{owner}/{repo}/pulls/<n>/files' --jq '.[].filename'")
+    if touched and len(prs) == MAX_PRS:
+        print(f'PARTLY READ: only the newest {MAX_PRS} open PRs were compared')
     if not bad:
         print('\nReady to hand over once the cited lines hold.')
     return 1 if bad else 0
