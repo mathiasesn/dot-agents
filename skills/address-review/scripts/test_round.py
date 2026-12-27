@@ -2521,7 +2521,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'shallow' in exits(go, 'gather', url, dest)
     os.chdir('../clone')
 
-    # --submit: stage, re-verify, submit as COMMENT, read back, log, update PR description, read back and poll checks in one run.
     def submit_post(path=state, draft_file=draft, after=False):
         saved = rnd.load(path)
         target = saved['text']['head'] if saved.get('pending') else (late[0] if late else pr['headRefOid'])
@@ -2529,7 +2528,6 @@ with tempfile.TemporaryDirectory() as tmp:
             digest = rnd.approval_token(saved, target, hashlib.sha256(f.read()).hexdigest())
         return go(*(('post', path, draft_file, digest, '--submit') if after else ('post', '--submit', path, draft_file, digest)))
 
-    # Happy path (--submit before and after positional args), idempotent rerun, unknown flag rejection and summary-only round.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2544,12 +2542,10 @@ with tempfile.TemporaryDirectory() as tmp:
     saved = rnd.load(state)
     assert saved['done'] and saved['pending'] is None and saved['submitted']['url'] == reviews[-1]['html_url'] and saved['submitted']['logged']
     assert [json.loads(x)['title'] for x in open(log)] == ['t1']
-    # Rerunning post --submit is idempotent with no new writes or log rows.
     code, text = go('post', '--submit', state, draft, tok)
     assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert len(open(log).readlines()) == 1
 
-    # --submit after <token>.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2559,7 +2555,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'After body' and rnd.load(state)['done']
 
-    # Unknown flags, duplicate flags and missing token with --submit exit non-zero without writing.
     writes.clear()
     assert exits(go, 'post', '--bogus', state, draft, tok)
     assert exits(go, 'post', state, draft, tok, '--bogus')
@@ -2569,7 +2564,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert 'post [--submit]' in err and 'does not exist' not in err and 'requires' not in err and 'changed since approval' not in err, (bad_args, err)
     assert not writes
 
-    # Summary-only (0 inline replies) round with --submit.
     world(revs=[rev(1, 'ann', 'COMMENTED', 'looks good?')])
     go('gather', url, dest)
     write('=== summary\nAll good')
@@ -2578,7 +2572,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reviews[-1]['state'] == 'COMMENTED' and reviews[-1]['body'] == f"All good\n\n<!-- round-seen: {rnd.load(state)['marker']} -->"
     assert rnd.load(state)['done']
 
-    # Pre-submit stops: head moved (force-push or forward push), PR closed or merged during staging.
     submit_full = '=== reply T1\nFixed\n=== summary\nDone\n=== description\nNew body\n=== log\n{"title": "a"}\n'
     for change in ('force push', 'forward push', 'close', 'merge'):
         open(log, 'w').close()
@@ -2594,7 +2587,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply'], (change, writes)
         assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
 
-    # Resuming an already-complete staged review with --submit stops when the PR is MERGED or head moved forward.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2618,7 +2610,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reviews[-1]['state'] == 'PENDING'
     assert writes == ['addPullRequestReview', 'ThreadReply'] and not open(log).read() and not rnd.load(state)['done']
 
-    # Pre-submit stops: pending review reply edited/missing/extra, non-empty body, or owned by another login.
     for change in ('edited reply', 'missing', 'extra', 'pending body', 'wrong author'):
         open(log, 'w').close()
         world(one())
@@ -2630,7 +2621,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply'], (change, writes)
         assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
 
-    # Pre-submit stop: answered thread changed during staging.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2641,7 +2631,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
     assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Body'
 
-    # Submit write refused (RejectedWrite) -> rerun post --submit finishes with exit 0 and no duplicate writes.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2656,7 +2645,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
     assert len(open(log).readlines()) == 1
 
-    # Submit write uncertain timeout after GitHub submitted -> rerun reconciles and finishes without a second submit.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2672,7 +2660,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest'], writes
     assert len(open(log).readlines()) == 1
 
-    # REST /reviews lags as PENDING or omits review right after submit while GraphQL review_node shows COMMENTED (no sleep).
     for lag_mode in ('lag review', 'omit review'):
         open(log, 'w').close()
         world(one())
@@ -2688,8 +2675,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Desc lag' and rnd.load(state)['done']
         assert len(open(log).readlines()) == 1
 
-    # Review readback mismatch: wrong body, still PENDING (empty or matching body), APPROVED with matching body,
-    # edited submitted reply, or vanished review (omitted from REST list and NOT_FOUND on review_node).
     for change in ('bad review body', 'still pending', 'pending with body', 'approved state', 'bad submitted reply'):
         open(log, 'w').close()
         world(one())
@@ -2715,8 +2700,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
     assert not open(log).read() and pr['body'] == 'Body'
 
-    # Description changed on GitHub since gather: before unstaged post --submit (0 writes), before resuming staged --submit,
-    # and right after submit (review submitted & logged, updatePullRequest NOT called, live body preserved).
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2748,7 +2731,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reviews[-1]['state'] == 'COMMENTED' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
     assert len(open(log).readlines()) == 1 and not rnd.load(state)['done'] and pr['body'] == 'Edited on GitHub after submit'
 
-    # updatePullRequest refused or uncertain timeout without applying -> rerun finishes description with no second review write.
     for trigger, expected_err in (('desc refused', 'GitHub rejected the write'), ('desc timeout unapplied', 'GitHub write outcome uncertain')):
         open(log, 'w').close()
         world(one())
@@ -2767,7 +2749,6 @@ with tempfile.TemporaryDirectory() as tmp:
         assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
         assert len(open(log).readlines()) == 1
 
-    # updatePullRequest uncertain timeout AFTER GitHub applied -> rerun makes 0 writes, sets done=True, returns 0.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2782,7 +2763,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert rnd.load(state)['done'] and pr['body'] == 'Applied desc' and len(open(log).readlines()) == 1
 
-    # Description readback mismatch -> returns 1, done False.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2794,7 +2774,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
     assert len(open(log).readlines()) == 1
 
-    # Stage-only isolation: post without --submit still exits 6, leaves manual description handoff, and never calls submit/update mutations.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2808,7 +2787,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 1 and 'description is NOT updated' in text and 'manually' in text
     assert writes == ['addPullRequestReview', 'ThreadReply'] and pr['body'] == 'Body' and not rnd.load(state)['done']
 
-    # F1: gather rotates round_id when PR description changed on GitHub (both pending and submitted rounds).
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2833,7 +2811,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert pr['body'] == 'Edited on GitHub after submit' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
     assert not rnd.load(state)['done']
 
-    # F3: post --submit verifies PR head matches approved_head before updatePullRequest (forward push and unpushed commit).
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2861,7 +2838,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert pr['body'] == 'Body' and not rnd.load(state)['done'] and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
     g('reset', '-q', '--hard', fixed)
 
-    # F4: replaying a completed round's approval token after PR description is reverted on GitHub must not overwrite it.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2875,7 +2851,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 1 and 'already finished' in text and pr['body'] == 'Body', text
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
 
-    # R2-F1: resuming a partially staged review with --submit on a moved head stops before staging remaining replies.
     open(log, 'w').close()
     world(one(), two())
     go('gather', url, dest)
@@ -2891,7 +2866,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert writes == ['addPullRequestReview', 'ThreadReply'], writes
     assert set(rnd.load(state)['text']['ids']) == {'T1'} and reviews[-1]['state'] == 'PENDING' and pr['body'] == 'Body' and not rnd.load(state)['done']
 
-    # R2-F2 / R3-F1: check never binds the token to an unfetched PR head when already_sent, and post --submit refuses it before and after gather.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2918,7 +2892,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert pr['body'] == 'Body' and not rnd.load(state)['done']
     g('reset', '-q', '--hard', fixed)
 
-    # R2-F2 (non-ancestor guard): even when approved_head == pr['headRefOid'], post --submit refuses updatePullRequest if HEAD no longer contains it.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2936,7 +2909,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert pr['body'] == 'Body' and not rnd.load(state)['done']
     g('reset', '-q', '--hard', fixed)
 
-    # post -- end-of-options separator allows dash-prefixed paths with and without --submit.
     open(log, 'w').close()
     world(one())
     go('gather', url, dest)
@@ -2968,8 +2940,6 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         os.unlink(dash_draft)
 
-    # Post-lint PR re-read before updatePullRequest catches body, state or head changes during lint,
-    # and skips updatePullRequest cleanly if the live body already matches the approved description.
     orig_lint = rnd.lint
     for change in ('body', 'state', 'head', 'already_matching'):
         open(log, 'w').close()

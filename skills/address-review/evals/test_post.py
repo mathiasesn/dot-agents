@@ -97,7 +97,6 @@ def smoke():
 
     passed = []
 
-    # 1. Stage-only (no --submit)
     _, files, digest = prepare('stage-only', STAGE_DRAFT)
     body = run('post', *files, digest, expected=6).stdout.split('Rerun post after submission.\n\n')[1].strip()
     assert body.startswith('Thanks for the feedback.\n\n<!-- round-seen:')
@@ -111,7 +110,6 @@ def smoke():
     assert mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply']
     passed.append('stage-only (exit 6, manual submit, 2 recovery runs)')
 
-    # 2. --submit full path + rerun idempotency
     out, files, digest = prepare('submit-full', FULL_DRAFT)
     first = run('post', '--submit', *files, digest).stdout
     assert 'Submitted review:' in first and 'Updated PR description.' in first
@@ -128,7 +126,6 @@ def smoke():
     assert mutations(gh_log) == expected_full and len(review_log.read_text().splitlines()) == 1
     passed.append('--submit full path + rerun idempotency')
 
-    # 3. Pre-submit stop: PR head moved forward (real child commit so still_on_pr would be True)
     _, files, digest = prepare('stop-head-moved', FULL_DRAFT)
     head = subprocess.run(['git', '-C', workspace / 'repo', 'rev-parse', 'HEAD'], env=env, text=True, capture_output=True, check=True).stdout.strip()
     new_head = subprocess.run(
@@ -136,6 +133,10 @@ def smoke():
         env=env, text=True, capture_output=True, check=True,
     ).stdout.strip()
     assert new_head != head and len(new_head) == 40
+    assert subprocess.run(
+        ['git', '-C', workspace / 'repo', 'merge-base', '--is-ancestor', head, new_head],
+        env=env, capture_output=True, check=False,
+    ).returncode == 0
     set_fault({'head_moved': True, 'new_head': new_head})
     res = run('post', '--submit', *files, digest, expected=1)
     assert 'PR closed or head changed during posting' in res.stdout
@@ -144,7 +145,6 @@ def smoke():
     assert not pr_body.exists() and not review_log.exists()
     passed.append('pre-submit stop: PR head moved forward')
 
-    # 4-6. Pre-submit stops: PR closed, pending reply edited, answered thread changed
     for name, fault, needle, label in (
         ('stop-pr-closed', {'pr_closed': True}, 'PR closed or head changed during posting', 'pre-submit stop: PR closed'),
         ('stop-reply-edited', {'reply_edited': True}, 'pending review does not match the approved replies', 'pre-submit stop: pending reply changed'),
@@ -159,7 +159,6 @@ def smoke():
         assert not pr_body.exists() and not review_log.exists()
         passed.append(label)
 
-    # 7. Pre-description stop: PR description changed on GitHub after review submit
     out, files, digest = prepare('stop-desc-changed', FULL_DRAFT)
     edited_desc = '## Summary\nEdited directly on GitHub after review submission.\n'
     set_fault({'edit_desc_after_submit': edited_desc})
@@ -171,7 +170,6 @@ def smoke():
     assert pr_body.read_text() == edited_desc and checkpoint(out)['done'] is False
     passed.append('pre-description stop: PR description changed on GitHub')
 
-    # 8. Description failure + rerun recovery without duplicate review
     out, files, digest = prepare('desc-refused-retry', FULL_DRAFT)
     set_fault({'desc_refused': True})
     res1 = run('post', '--submit', *files, digest, expected=1)
@@ -191,7 +189,6 @@ def smoke():
     ]
     passed.append('description failure + rerun recovery')
 
-    # 9a. Review readback mismatch
     out, files, digest = prepare('bad-review-readback', FULL_DRAFT)
     set_fault({'bad_review_readback': True})
     res = run('post', '--submit', *files, digest, expected=1)
@@ -200,7 +197,6 @@ def smoke():
     assert not pr_body.exists() and not review_log.exists() and checkpoint(out)['done'] is False
     passed.append('readback mismatch: review')
 
-    # 9b. Description readback mismatch
     out, files, digest = prepare('bad-desc-readback', FULL_DRAFT)
     set_fault({'bad_desc_readback': True})
     res = run('post', '--submit', *files, digest, expected=1)

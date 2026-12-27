@@ -60,6 +60,10 @@ STATE_DIR = os.path.expanduser('~/.local/state/address-review')
 AROUND = 8
 ACCEPTED = '(accepted)'  # stands in for the summary of an accepted review: published text need not be valid in a draft
 WAY_OUT = 'to start over, the author discards the review on GitHub, then run discard'
+SUBMIT_DRIFT = (
+    'NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
+    f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.'
+)
 EDITS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
 pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{fullDatabaseId lastEditedAt}}}}}"""
 # A mistyped marker: starts or ends with a real marker's word, names a thread, or is one bare word. Not the headers pytest
@@ -513,6 +517,18 @@ def say_unfinished(old, reviews, is_open=True):
     return True
 
 
+def preserved_round_id(old, pr, others, me):
+    body_unchanged = 'pr' in old and same(old['pr'].get('body')) == same(pr['body'])
+    if not body_unchanged:
+        return None
+    if old.get('pending'):
+        return old.get('round_id')
+    if not (old.get('creating') or old.get('submitted')):
+        return None
+    feedback_unchanged = 'threads' in old and said_by_others(old['threads'], old['reviews'], old['comments'], me).keys() == others.keys()
+    return old.get('round_id') if feedback_unchanged else None
+
+
 def gather(arg, dest):
     version = re.match(r'git version (\d+)\.(\d+)', out('--version'))
     if not version or tuple(map(int, version.groups())) < (2, 38):
@@ -645,11 +661,7 @@ def gather(arg, dest):
                            if tid is None) + '\n\n' + '\n'.join(thread_text(t) for t in threads)
     context = refresh_context(pr['headRefName'], pr, discussion)
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-    # A fresh work list needs a fresh approval. Preserve the identity only to resume an in-flight review
-    # while the PR description is unchanged. Before staging, an approval lasts only while nobody else said anything new.
-    body_unchanged = 'pr' in old and same(old['pr'].get('body')) == same(pr['body'])
-    unchanged = 'threads' in old and said_by_others(old['threads'], old['reviews'], old['comments'], me).keys() == others.keys()
-    round_id = old.get('round_id') if body_unchanged and (old.get('pending') or ((old.get('creating') or old.get('submitted')) and unchanged)) else None
+    round_id = preserved_round_id(old, pr, others, me)
     save(checkpoint, {'repo': repo, 'n': n, 'me': me, 'start': start, 'pr': pr, 'seen': sorted(said_by_others(threads, reviews, comments, None)), 'todo': [t['id'] for t in todo],
                 'threads': threads, 'reviews': reviews, 'comments': comments,
                 'round_id': round_id or os.urandom(16).hex(),
@@ -1048,8 +1060,25 @@ def check(state, replies, rest, posting=False, planned=None):
     return pr, now, target
 
 
+def submit_review(path, state, text):
+    rid = state['pending']
+    gql('mutation($r:ID!,$b:String!){submitPullRequestReview(input:{pullRequestReviewId:$r,event:COMMENT,body:$b}){'
+        'pullRequestReview{id fullDatabaseId state body url}}}', r=rid, b=text['review_body'])
+    reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
+    threads = snapshot.fetch_threads(state['repo'], state['n'])[1]
+    r = next((r for r in reviews if r['node_id'] == rid), None)
+    if not r or r['state'] == 'PENDING':
+        r = review_node(rid, state['me'])
+    if (not r or r['state'] != 'COMMENTED' or not SEEN.search(r.get('body') or '')
+            or same(r['body']) != same(text['review_body']) or submitted_changes(state, r['id'], text, threads)):
+        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub, then rerun post --submit or run accept.')
+        return None
+    state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': text}, pending=None)
+    save(path, state)
+    return True
+
+
 def prepare_review(path, state, replies, rest, approved_head, submit=False):
-    """Stage replies (and submit when submit=True), or recognize a submission discovered during preflight."""
     for _ in range(0 if state.get('pending') else 6):  # GitHub shows a push a few seconds late
         head = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid')['headRefOid']
         if not snapshot.is_ancestor(head, 'HEAD') or not not_pushed(state, replies, rest, head):  # check names the first
@@ -1069,8 +1098,7 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
             print('NOT READY: PR head differs from the approved commit. Run check and get fresh approval.')
         return None
     if submit and (pr['headRefOid'] != head or pr['state'] != 'OPEN'):
-        print('NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
-              f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.')
+        print(SUBMIT_DRIFT)
         return None
     complete = all_staged(state)
     if state.get('pending'):
@@ -1127,32 +1155,16 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
     if (latest['headRefOid'] != head or latest['state'] != 'OPEN') if submit else (
             not still_on_pr(state, head, latest['headRefOid']) or (latest['state'] != 'OPEN' and not complete)):
         if submit:
-            print('NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
-                  f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.')
+            print(SUBMIT_DRIFT)
         else:
             print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
         return None
     if not submit:
-        # GitHub submits every pending comment, with no compare-and-submit condition. Without --submit, the author finishes manually.
         print(f"PENDING: {len(replies)} replies on {state['repo']}#{state['n']} at {head}. Nothing submitted.\n"
               'Ask the author to inspect the entire review and head in GitHub, then submit as Comment with this exact body '
               '(including the hidden line). Rerun post after submission.\n\n' + text['review_body'])
         return True
-    rid = state['pending']
-    gql('mutation($r:ID!,$b:String!){submitPullRequestReview(input:{pullRequestReviewId:$r,event:COMMENT,body:$b}){'
-        'pullRequestReview{id fullDatabaseId state body url}}}', r=rid, b=text['review_body'])
-    reviews = snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews")
-    threads = snapshot.fetch_threads(state['repo'], state['n'])[1]
-    r = next((r for r in reviews if r['node_id'] == rid), None)
-    if not r or r['state'] == 'PENDING':
-        r = review_node(rid, state['me'])
-    if (not r or r['state'] != 'COMMENTED' or not SEEN.search(r.get('body') or '')
-            or same(r['body']) != same(text['review_body']) or submitted_changes(state, r['id'], text, threads)):
-        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub, then rerun post --submit or run accept.')
-        return None
-    state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': text}, pending=None)
-    save(path, state)
-    return True
+    return submit_review(path, state, text)
 
 
 def post(path, draft, approved, submit=False):
@@ -1250,7 +1262,6 @@ def post(path, draft, approved, submit=False):
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1
         if not submit:
-            # A read followed by an unconditional write can silently erase an intervening edit.
             print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
                   'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the round.')
             return 1
