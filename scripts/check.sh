@@ -62,6 +62,8 @@ if command -v skillevaluator >/dev/null; then
       cat "$out" >&2
       echo "ERROR: skillevaluator tier1 failed for $skill_dir" >&2
       failed=1
+    elif [ "${REQUIRE_SKILLEVALUATOR:-0}" = "1" ]; then
+      echo "PASS: skillevaluator tier1 $skill_dir"
     fi
   done
   [ "$failed" -eq 0 ] || exit 1

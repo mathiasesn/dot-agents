@@ -242,7 +242,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
+| **CI** | Runs `REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh` on every push to `main` and every PR. Requires Tier 1 for every top-level skill. |
 
 Run the full suite locally with `./scripts/check.sh`.
 
@@ -257,10 +257,13 @@ Run the full suite locally with `./scripts/check.sh`.
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
-  run when `skillevaluator` is on `PATH`:
+  are optional locally. If the CLI is missing, local checks warn and skip them.
+  To match CI without model credentials:
 
   ```bash
-  uv tool install --python 3.13 "skillevaluator[all]"
+  uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+  skillevaluator health-check --tier 1 --checks dependency
+  REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh
   ```
 
 </details>
