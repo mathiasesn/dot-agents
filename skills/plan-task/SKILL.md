@@ -47,7 +47,7 @@ epic's comments, the linked tickets the task depends on, and the existing specs 
 
 End the command with `--base <branch>` when the work starts somewhere else: a stacked PR, a hotfix on a deploy
 branch, or a task that continues the current branch or its open PR. Read code at the base, by the SHA `gather` prints,
-not from disk: `git grep <pattern> <sha> -- :/`, `git show <sha>:<path>`. The checkout and its `origin/main` can be different.
+not from disk: `git grep -n --full-name <pattern> <sha> -- :/`, `git show <sha>:<path>`. The checkout and its `origin/main` can be different.
 
 ### 2. Explore until each claim has a citation
 
@@ -56,7 +56,7 @@ not from disk: `git grep <pattern> <sha> -- :/`, `git show <sha>:<path>`. The ch
 - Aim for five turns or fewer: list what you still need to know, then fetch all of it at once. Read
   whole functions, so you don't come back for the next 40 lines.
 - When the answer means sweeping many files, or this conversation is already long, send an
-  `Explore` subagent with the exact questions and ask for `path:line` answers. Keep working meanwhile.
+  `Explore` subagent with the exact questions, the SHA and those two commands, and ask for `path:line` answers. Keep working meanwhile.
 - For each assumption about how existing code behaves for the records this task targets (code path,
   window, limit, join key, what an error returns), note the `path:line` that proves it, following the
   path *those* records take to its end, e.g. what the user finally sees. What you can't cite is an
@@ -83,7 +83,7 @@ Then apply every row that matches the change:
 | shows a number to users | its exact label, unit and window |
 | touches a metered feature | which requests are charged, and what happens on retry, failure and cache miss |
 | touches UI | what shows while loading, on 4xx/5xx, at the rate limit, and on empty or null data |
-| removes or renames a term | every hit of `rg -i` on the term itself, in UI, emails and prompts too, as changed or kept |
+| removes or renames a term | every hit of `git grep -n -i --full-name <term> <SHA> -- :/` on the term itself, in UI, emails and prompts too, as changed or kept |
 | relies on an external API | what one real read-only request for a known hit and one for a known miss returned (ask first if paid or mutating); tests use trimmed, redacted copies of those responses (no PII, tokens, signed URLs or auth headers), never hand-written ones |
 | rests on a cost estimate (download, query, build) | the measured value, not a guess |
 | touches a service that shares a queue, DB or bucket | what happens while old and new run side by side, and which other deployments read any default it changes |
@@ -102,7 +102,7 @@ at hand-over. Never commit the spec.
   (`../other-app/src/x.py:3` for a sibling repo), and copy in any fact that lives only in this conversation or the scratchpad.
 - Write every citation in backticks, as `path:line` or `path:start-end`, with the full path from the root of
   the repository and one citation per line number: `app/x.py:3` and `app/x.py:9`, never `x.py:3,9`. The check
-  reads no other form.
+  reads no other form. Cite a file that is not in git, such as a dependency, without backticks.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
   folder too: the check looks for those in the open PRs. A pattern (`*.py`) never matches.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
@@ -151,7 +151,7 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - open the PRs under `PARTLY READ`;
 - confirm that what the spec says exists is real: files with `git ls-tree -r --name-only --full-tree <SHA> <path> <path>`, which
   leaves out a path that is not there, and functions, commands and flags with one
-  `git grep <pattern> <SHA> -- :/`;
+  `git grep -n --full-name <pattern> <SHA> -- :/`;
 - see that every file the change touches is in the list it `Looked in the open PRs for`, itself or by its folder;
 - put open PRs that really overlap in `## Rollout`, with the merge order. The PR of the current branch
   overlaps too, unless the task continues it.
@@ -167,7 +167,8 @@ Reply with changes. To approve, implement, review and draft the PR, start fresh 
 /ship-spec <absolute spec path>, based on <the base branch>
 ```
 
-When the task continues an open PR, write `, continue on branch <branch> (<PR URL>)` instead of `, based on <the base branch>`.
+When the task continues an existing branch, write `, continue on branch <branch>` instead of `, based on <the base branch>`, and
+add ` (<PR URL>)` if it has an open PR.
 
 The `/clear` matters: shipping takes hundreds of turns, and each would re-read this whole interview, which
 costs more than the planning did.

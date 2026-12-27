@@ -182,7 +182,7 @@ def gather(a):
     branch = git('branch', '--show-current')
     print(f'Base: {base} at {sha}')
     print(f"Checkout: {branch or 'detached HEAD'}. It can differ from the base, so read code with: "
-          f'git show {sha[:9]}:<path>, git grep <pattern> {sha[:9]} -- :/')
+          f'git show {sha[:9]}:<path>, git grep -n --full-name <pattern> {sha[:9]} -- :/')
 
     try:
         specs = specs_dir(root)
@@ -200,10 +200,12 @@ def gather(a):
             refs.append(ref)
         else:
             print(f'NOT READ: {ref} is not a GitHub PR or issue, read it with another tool')
-    if branch:
-        r = run('gh', 'pr', 'view', branch, '--json', 'url,state,headRefName')
-        if r.returncode == 0:  # gh takes a branch named 24 for PR #24
-            refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN' and d['headRefName'] == branch]
+    if re.fullmatch(r'#?\d+', branch):
+        print(f'NOT READ: the PR of branch {branch}, because gh takes that name for a PR number: name the PR by its own number')
+    elif branch:
+        r = run('gh', 'pr', 'view', branch, '--json', 'url,state')
+        if r.returncode == 0:
+            refs += [d['url'] for d in [json.loads(r.stdout)] if d['state'] == 'OPEN']
         elif 'no pull requests found' not in r.stderr:
             not_read(r)
     # '#5' and the branch's PR URL can be the same PR: compare the URL that was read, on the third line.
@@ -255,7 +257,6 @@ def check(a):
 
     cited, unchecked = {}, {}
     elsewhere = tuple(f + '/' for f in links | modules)
-    top = git('rev-parse', '--show-toplevel')
     for path, first, last in CITATION.findall(text):
         path = path.removeprefix('./')
         key = f'{path}:{first}' + (f'-{last}' if last else '')
@@ -271,8 +272,8 @@ def check(a):
                 bad.append(f'{key}: the file has {len(body)} lines at {base}')
         elif path.startswith(elsewhere):
             unchecked[key] = 'behind a symlink or in a submodule'
-        elif '/' in path and path.split('/')[0] in tops and run('git', '-C', top, 'check-ignore', '-q', path).returncode:
-            bad.append(f'{key}: no such file at {base}')
+        elif '/' in path and path.split('/')[0] in tops:
+            bad.append(f'{key}: no such file at {base} (if it is a file that is not in git, leave out the backticks)')
         elif re.search(r'[^\W\d_]', path):  # not a clock time
             unchecked[key] = 'no such path at the base: write it in full if it is a file here'
     # Words that look like a citation in another form. Not every form: SKILL.md asks for the one above.
@@ -295,15 +296,15 @@ def check(a):
     not_compared = '' if prs is not None else ' The open PRs could not be read: say so at hand-over.'
     prs = prs or []
     # What the spec will change: the files and folders it names there, exactly as GitHub writes them. Any word between two backticks is a name,
-    # so that a stray backtick hides none.
-    named = {re.sub(r':[\d–-]+$', '', n).removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
+    # so that a stray backtick hides none. app/x.py:run and app/x.py#L3 name app/x.py.
+    named = {re.sub(r'(:(?!//)|#L\d).*', '', n).removeprefix('./').rstrip('/') for n in re.findall(r'(?<=`)[^`\s]+(?=`)', secs.get('Files and interfaces') or text)}
     named = {n for n in named if re.search(r'\w', n)}
     touched = {f['path'] for pr in prs for f in pr['files'] if any(f['path'] == n or f['path'].startswith(n + '/') for n in named)}
     if not not_compared:
         print(f"\nLooked in the open PRs for these files and folders (a pattern never matches): {', '.join(sorted(named)) or 'none'}")
     for pr in prs:
         if both := sorted(touched & {f['path'] for f in pr['files']}):
-            print(f"open PR #{pr['number']} ({pr['title'][:80]}, branch {pr['headRefName']}) also changes {', '.join(both[:5])}")
+            print(f"open PR #{pr['number']} ({pr['title'][:80]}, branch {pr['headRefName']}) also changes {', '.join(both)}")
     # GitHub lists at most 100 files per PR.
     if cut := [f"#{p['number']} ({p['changedFiles']} files)" for p in prs if p.get('changedFiles', 0) > len(p['files'])]:
         print(f"PARTLY READ: only the first 100 files of {', '.join(cut)} were compared. "
