@@ -139,6 +139,8 @@ class MineSessionsTests(unittest.TestCase):
             ("the key " + "sk_" + "live_" + "a" * 24, "a" * 24),
             ("publish with " + "npm_" + "a" * 36, "a" * 36),
             ("the token is abc123xyz", "abc123xyz"),
+            ("the password is: fakevalue1", "fakevalue1"),
+            ("the token is = fakevalue1", "fakevalue1"),
             ("log in with ghp_" + "a" * 24, "a" * 24),
             ("clone https://me:s3cret@host/x", "s3cret"),
             ("redis://:s3cret@host", "s3cret"),

@@ -326,12 +326,90 @@ class RecallTests(unittest.TestCase):
                 self.dialog("open", self.row(text))
                 block = self.recall()[1].split("### open ")[1].split("###")[0]
                 self.assertEqual("NOT ANSWERED" not in block, settled)
+                self.assertNotIn("answered in", block)
 
     def test_open_questions_of_sessions_shown_by_title_only(self):
         self.dialog("asking")
         self.log("newer", self.row("fix the docs", timestamp="2026-06-03T10:00:00.000Z"))
         rest = self.recall("--limit", "1")[1].split("open questions only")[1]
         self.assertIn("- asking 2026-06-02\n  - 06-02T10:00 ASKED, NOT ANSWERED: Drop the old table?\n", rest)
+
+    def age(self, name, stamp=1_700_000_000):
+        os.utime(self.tmp / f"claude/projects/p/{name}.jsonl", (stamp, stamp))
+
+    def test_questions_from_before_the_window_are_still_open(self):
+        early = {"timestamp": "2026-05-01T10:00:00.000Z"}
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the\nold table?"}]}}
+        asked = [self.row("migrate it", gitBranch="early", **early), self.row("", kind="assistant", message={"content": [ask]}, **early)]
+        link = {"type": "pr-link", "prNumber": 9, "prRepository": "me/app", **early}
+        self.log("old", *asked, link)
+        self.log("quiet", self.row("an old message", **early))
+        self.log("replied", *({**x, "uuid": f"r{i}"} for i, x in enumerate(asked)), self.row("leave it", **early))
+        for name in ("old", "quiet", "replied"):
+            self.age(name)
+        self.log("both", *({**x, "uuid": f"b{i}"} for i, x in enumerate(asked)), self.row("done", kind="assistant"))
+        self.fake_gh([self.pr(9)])
+        _, out = self.recall(live=True)
+        self.assertIn(": 1 sessions\n", out)
+        both, old = out.split("## 1 sessions from before the window")
+        line = "- 05-01T10:00 ASKED, NOT ANSWERED: Drop the old table?\n"
+        self.assertIn(line, both)
+        self.assertNotIn("migrate it", both)
+        self.assertNotIn("branches: early", both)
+        self.assertIn(f"- old 2026-05-01  #9\n  {line}", old)
+        self.assertIn("- #9 merged", old)
+        self.assertEqual(out.count("NOT ANSWERED"), 2)
+        for hidden in ("an old message", "leave it"):
+            self.assertNotIn(hidden, out)
+        # The topic finds them by their question, or by what the old session was about.
+        for topic, count in (("drop the old", 2), ("early", 1), ("nothing", 0)):
+            with self.subTest(topic):
+                self.assertEqual(self.recall("--topic", topic)[1].count("NOT ANSWERED"), count)
+        # Opening one shows it whole.
+        self.assertIn("migrate it", self.recall("--session", "old")[1])
+        # A question in the window is one message, not two.
+        self.dialog("now")
+        self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "drop the old")[1].split("### now")[1])
+        # Rows shared with another log only matter in the window.
+        self.log("fork", *asked, self.row("leave it"))
+        self.assertNotIn("shares log rows", self.recall()[1])
+        # Answered there, so the old session has nothing left to show.
+        self.assertNotIn("before the window", self.recall()[1])
+
+    def test_an_old_log_is_not_searched_for_gone_folders(self):
+        self.dialog("a")
+        self.log("old", self.row("AskUserQuestion", cwd=self.tmp / "gone"))
+        self.age("old")
+        self.assertNotIn("gone folders", self.recall()[1])
+
+    def test_a_question_answered_in_a_fork_is_settled(self):
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
+        asked = [self.row("migrate it"), self.row("", kind="assistant", message={"content": [ask]})]
+        said = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "To proceed, the user said:\nkeep it"}
+        self.log("orig", *asked)
+        self.age("orig", 1_800_000_000)
+        for name, after, settled in [
+            ("typed", [self.row("leave it")], True),
+            ("dialog", [self.row("", toolUseResult={"answers": {"Drop the old table?": "No"}})], True),
+            ("feedback", [self.row("", message={"content": [said]})], True),
+            ("unanswered", [self.row("/clear"), self.row("bye", kind="assistant")], False),
+        ]:
+            with self.subTest(name):
+                self.log("fork", *asked, *after)
+                self.age("fork", 1_800_000_100)
+                _, out = self.recall()
+                self.assertEqual("NOT ANSWERED" not in out, settled)
+                self.assertEqual("a question left open here was answered in fork" in out, settled)
+        self.log("fork", *asked)
+        self.age("fork", 1_800_000_100)
+        self.assertIn(": 1 sessions\n", self.recall()[1])
+
+    def test_opening_an_unreadable_session_says_so(self):
+        self.log("a", self.row("hello there"))
+        (self.tmp / "claude/projects/p/abc.jsonl").symlink_to(self.tmp / "nowhere")
+        code, out = self.recall("--session", "abc")
+        self.assertEqual(code, 1)
+        self.assertIn("1 logs could not be read, so NOT checked", out)
 
     def test_a_short_reply_to_the_last_words_is_shown(self):
         ask = self.row("Shall I push it?", kind="assistant")
@@ -460,12 +538,24 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.live_worktrees(trees, []), clean)
         with mock.patch.object(r, "LOOKUP_LIMIT", 0):
             out = r.live_worktrees(trees, [])
-        self.assertIn("2 commits on no remote", out[0])
-        self.assertIn("only 0 branches were looked up", out[-1])
+        unsure = "2 commits on no remote (they may be in a PR: NOT checked on GitHub)"
+        self.assertIn(unsure, out[0])
+        # With one lookup allowed and one needed, nothing was skipped.
+        self.fake_gh()
+        with mock.patch.object(r, "LOOKUP_LIMIT", 1):
+            self.assertNotIn("NOT checked", "".join(r.live_worktrees(trees, [])))
         # After gh failed once, it is not asked again for every branch.
         calls = self.fake_gh()
-        self.assertIn("2 commits on no remote", r.live_worktrees(trees, None)[0])
+        self.assertIn(unsure, r.live_worktrees(trees, None)[0])
         self.assertEqual(calls, [])
+        self.git("branch", "second", "forgotten")
+        with mock.patch.object(r, "gh", side_effect=[None]) as gh:
+            out = r.live_worktrees(trees, [])
+        self.assertEqual(["NOT checked on GitHub" in line for line in out], [True, True])
+        self.assertEqual(gh.call_count, 1)
+        with mock.patch.object(r, "LOOKUP_LIMIT", 1):
+            self.assertEqual(["NOT checked on GitHub" in line for line in r.live_worktrees(trees, [])], [False, True])
+        self.git("branch", "-D", "second")
         # Someone else's PR, checked out under another name, needs no lookup. Work on top of it is still unpushed.
         self.fake_gh()
         self.assertEqual(r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=tip)]), clean)
@@ -520,7 +610,8 @@ class RecallTests(unittest.TestCase):
         live = self.recall("--limit", "1", live=True)[1].split("## Live now: PRs")[1]
         self.assertIn("- #41 open", live)
         self.assertIn("- #42 open", live)
-        self.assertNotIn("#43", live)  # another repo's PR with that number
+        self.assertNotIn("- #43", live)  # another repo's PR with that number
+        self.assertIn("- not read, check by hand: x/y#43\n", live)
         with mock.patch.object(r, "LINKED_LIMIT", 1):
             self.assertIn("- not read, check by hand: #41", self.recall(live=True)[1])
 
@@ -532,6 +623,70 @@ class RecallTests(unittest.TestCase):
     def test_origin_comes_before_other_remotes(self):
         self.git("remote", "add", "a-fork", "github.com:you/app.git")
         self.assertEqual(r.repo_slugs(), ["me/app", "you/app"])
+        calls = self.fake_gh()
+        self.recall()  # with --no-live
+        self.assertEqual(calls, [])
+
+    def test_a_login_in_the_remote_url_is_not_shown(self):
+        for url, slug in [("https://bot:fakevalue1@git.host/app.git", "git.host/app"), ("https://bot:fakevalue1@github.com/Me/App", "me/app")]:
+            with self.subTest(url):
+                self.assertEqual(r.slug_of(url), slug)
+
+    def test_a_missing_or_hanging_command_is_none(self):
+        self.assertIsNone(r.run("no-such-command"))
+        with mock.patch.object(r.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 60)):
+            self.assertIsNone(r.run("gh"))
+
+    def test_stashed_work_is_reported(self):
+        self.commit("init")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        trees = [str(self.tmp / "removed"), str(self.repo)]
+        self.assertEqual(r.live_worktrees(trees, []), ["- every worktree and branch is clean and pushed"])
+        for name in ("a", "b"):
+            (self.repo / name).write_text("x")
+            self.git("stash", "-u")
+        self.assertRegex("\n".join(r.live_worktrees(trees, [])), r"^- 2 stash entries, on no branch, the newest from \d{4}-\d\d-\d\d: git stash list$")
+        run = r.run
+        with mock.patch.object(r, "run", lambda *cmd, **kw: None if "stash" in cmd else run(*cmd, **kw)):
+            self.assertEqual(r.live_worktrees(trees, []), ["- stashed work NOT checked, git stash list failed"])
+
+    def test_masking_never_cuts_the_topic_off(self):
+        self.assertIn("export", r.around("pwd=a pwd=b fix export", re.compile("export"), 240))
+
+    def test_timeline_shows_what_a_summary_left_to_do(self):
+        start = "1. Primary Request: the start " + "x " * 3000 + "7. Pending Tasks: quoted "
+        for name, text, shown in [("listed", f"{start}\n7. **Pending Tasks**:\n- rename it", "SUMMARY: 7. **Pending Tasks**: - rename it"), ("free", "the start " + "x " * 3000 + "rename it", "rename it")]:  # fmt: skip
+            with self.subTest(name):
+                self.log(name, self.row(text, isCompactSummary=True))
+                out = self.recall("--session", name)[1]
+                self.assertIn(shown, out)
+                self.assertNotIn("the start", out)
+        self.assertIn("the start", self.recall("--session", "listed", "--topic", "primary")[1])
+
+    def test_an_edit_in_a_removed_worktree_has_the_repos_path(self):
+        (self.repo / "src").mkdir()
+        (self.repo / "src/a.py").write_text("x")
+        (self.repo / "old").mkdir()
+        (self.repo / "old/src").write_text("x")
+        self.git("add", ".")
+        self.commit("init")
+        self.git("rm", "-rq", "old")
+        (self.repo / "new").mkdir()
+        r.tracked.cache_clear()
+        roots = [str(self.repo)]
+        for folder, target, shown in [
+            ("feat/x", "feat/x/src/a.py", "src/a.py"),
+            ("old", "old/src/a.py", "old/src/a.py"),  # a deleted part of the repo
+            ("scratch", "scratch/new.py", "scratch/new.py"),  # never committed
+            ("src", "src/a.py", "src/a.py"),
+            ("new", "new/src/a.py", "new/src/a.py"),  # still there
+        ]:
+            with self.subTest(folder):
+                self.assertEqual(r.repo_path(f"{self.repo}/{target}", roots, [f"{self.repo}/{folder}"]), shown)
+        # A bare repo's folder has only worktrees in it, so nothing needs to be known to git.
+        hub = self.tmp / "hub"
+        self.git("init", "-q", "--bare", str(hub / ".bare"))
+        self.assertEqual(r.repo_path(f"{hub}/feat/x/new.py", [str(hub)], [f"{hub}/feat/x"]), "new.py")
 
     def test_short_commands_are_requests(self):
         command = "<command-name>/{}</command-name>"

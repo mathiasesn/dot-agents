@@ -12,6 +12,7 @@ from __future__ import annotations  # SKILL.md runs plain python3, which can be 
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import re
@@ -45,8 +46,10 @@ HOUSEKEEPING = re.compile(
 )
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
-WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY"}
+WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
+PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
+SUMMARY_CHARS = 2000
 PR_LIMIT = 100
 BRANCH_LIMIT = 10
 # One gh call each: other people's PRs to read, and branches to look up.
@@ -67,11 +70,14 @@ class Session:
     branches: Counter = field(default_factory=Counter)
     files: Counter = field(default_factory=Counter)
     prs: dict = field(default_factory=dict)  # (repo, number) -> None, in order
+    open: list = field(default_factory=list)  # question events nothing came after, however old
+    old: bool = False  # nothing in the window: only here for its open questions
 
     def hits(self, topic) -> tuple[int, int]:
         """How many of its titles, branches, files and PRs match the topic, and how many messages."""
         about = [self.title, *self.branches, *self.files, *(f"#{n}" for _, n in self.prs)]
-        return sum(bool(topic.search(t)) for t in about), sum(bool(topic.search(t)) for _, _, t in self.events)
+        said = [*self.events, *(q for q in self.open if q not in self.events)]
+        return sum(bool(topic.search(t)) for t in about), sum(bool(topic.search(t)) for _, _, t in said)
 
 
 def run(*cmd: str, cwd=None) -> str | None:
@@ -99,7 +105,7 @@ def clean(text: str, width: int, tail: bool = False) -> str:
 
 def around(text: str, topic, width: int) -> str:
     """The part of text around the first match, masked before it is cut."""
-    text = clean(text, len(text))
+    text = clean(text, sys.maxsize)  # [masked] can be longer than what it hides
     match = topic.search(text)
     start = max(0, match.start() - width // 3) if match else 0
     return ("…" if start else "") + clean(text[start:], width)
@@ -127,6 +133,7 @@ def worktrees() -> tuple[list[str], list[str]]:
 
 
 def slug_of(url: str) -> str:
+    url = re.sub(r"://[^/]*@", "://", url)  # a login, which can hold a token
     match = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
     return match[1].lower() if match else ""
 
@@ -142,11 +149,29 @@ def inside(cwd: str, roots) -> bool:
     return any(cwd == root or cwd.startswith(root.rstrip("/") + "/") for root in roots)
 
 
+@functools.lru_cache(maxsize=None)
+def tracked(name: str) -> bool:
+    """Whether any commit has this file or folder, deleted since or not."""
+    return bool(run("git", "log", "-1", "--all", "--format=%h", "--", f":(top,literal){name}"))
+
+
+@functools.lru_cache(maxsize=None)
+def is_checkout(root: str) -> bool:
+    """False for the folder of a bare repo, which holds nothing but worktrees."""
+    return run("git", "rev-parse", "--is-inside-work-tree", cwd=root) == "true"
+
+
 def repo_path(target: str, roots, folders=()) -> str:
     """target relative to its checkout, or "" for files outside the repo (scratch files) and in .git."""
-    # A session folder can be a subfolder of its checkout, so those only count when the checkout is gone.
     root = max((r for r in roots if inside(target, [r])), key=len, default="")
-    root = root or min((f for f in folders if inside(target, [f])), key=len, default="")
+    # A session folder can be a subfolder of its checkout, so those only count when the checkout is gone.
+    gone = min((f for f in folders if inside(target, [f]) and len(f) > len(root) and not os.path.isdir(f)), key=len, default="")
+    # Inside a checkout, a gone folder is a removed worktree when it is unknown to git but what it holds is not.
+    # ponytail: a session that only ran in a subfolder of a removed worktree keeps the long path.
+    if gone and root and is_checkout(root):
+        worktree = not tracked(os.path.relpath(gone, root)) and tracked(os.path.relpath(target, gone).split("/")[0])
+        gone = gone if worktree else ""
+    root = gone or root
     name = target[len(root) :].lstrip("/") if root else ""
     return "" if name.startswith(".git/") else name
 
@@ -209,13 +234,22 @@ def dated(paths) -> tuple[list, list[Path]]:
     return sorted(out), unread
 
 
-def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, asked: str = ""):
+def last_reply(events) -> int:
+    """The index of the last thing the user said that can settle a question, or -1."""
+    return max((i for i, e in enumerate(events) if e[1] in ("user", "answer") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
+
+
+def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: dict, asked: str = "", old: bool = False):
     """Return (session or None, its gone folders that may be ours, its gone folders with no link to us).
 
     asked: the --session id. Naming a session opens it even when its gone folder may not be ours.
     seen: {row id: the session it was read from}. A fork or resume copies rows, and only the first log keeps them.
+    settled: {row id of a question: the session it was answered in}, which can be a fork of the one that asked.
+    old: last written before the window, so only its open questions matter.
     """
     data = path.read_bytes()
+    if old and b"AskUserQuestion" not in data:
+        return None, set(), set()
     cwds = set()
     for raw in set(CWD.findall(data)):
         with contextlib.suppress(ValueError):  # a damaged line
@@ -235,50 +269,59 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, asked: st
         ours |= maybe
         maybe = set()
     results, queued, sent, custom, shared = dialog_results(rows), [], [], "", Counter()
+    # Every event of the log, as (timestamp, kind, text, row id): what settles a question can be on either side of since.
+    events, before = [], Session(path.stem)
     for row in rows:
         kind, stamp = row.get("type"), row.get("timestamp") or ""
         if kind == "ai-title":
             session.title = row.get("aiTitle") or session.title
         elif kind == "custom-title":
             custom = row.get("customTitle") or custom
-        elif kind == "pr-link" and stamp >= since:
-            session.prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
+        elif kind == "pr-link":
+            (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
         typed = queued_message(row) if kind == "attachment" else ""
-        if not (typed or kind in ("user", "assistant")) or stamp < since or row.get("cwd") not in ours or row.get("isSidechain"):
+        if not (typed or kind in ("user", "assistant")) or row.get("cwd") not in ours or row.get("isSidechain"):
             continue
+        content = (row.get("message") or {}).get("content")
         if (uid := row.get("uuid")) in seen:
-            shared[seen[uid]] += 1
+            if stamp >= since:
+                shared[seen[uid]] += 1
+            for block in content if kind == "assistant" and isinstance(content, list) else []:
+                if block.get("name") == "AskUserQuestion":
+                    events.append((stamp, "copied", "", uid))
+                    if any(what == "answer" for what, _ in dialog_events(block, results)):
+                        settled.setdefault(uid, session.id)
             continue
         if uid:
             seen[uid] = session.id
+        part = session if stamp >= since else before
         if row.get("gitBranch"):
-            session.branches[row["gitBranch"]] += 1
-        content = (row.get("message") or {}).get("content")
+            part.branches[row["gitBranch"]] += 1
         text = BLOCKS.sub("", typed or text_of(content)).strip()
         if typed:
             queued.append((stamp, "user", text))
         elif kind == "assistant":
             if text:
-                session.events.append((stamp, "agent", text))
+                events.append((stamp, "agent", text, uid))
             for block in content if isinstance(content, list) else []:
                 if block.get("type") != "tool_use":
                     continue
                 if block.get("name") == "AskUserQuestion":
-                    session.events += ((stamp, what, said) for what, said in dialog_events(block, results))
+                    events += ((stamp, what, said, uid) for what, said in dialog_events(block, results))
                 elif block.get("name") in ("Edit", "Write", "NotebookEdit") and not results.get(block.get("id"), (False, ""))[0]:
                     target = block["input"].get("file_path") or block["input"].get("notebook_path") or ""
                     if name := repo_path(target, roots, ours):
-                        session.files[name] += 1
+                        part.files[name] += 1
         elif row.get("isCompactSummary"):
-            session.events.append((stamp, "summary", text))
+            events.append((stamp, "summary", text, uid))
         elif is_human(row):
             for question, label in dialog_answers(row):
-                session.events.append((stamp, "answer", f"{question} → {label}"))
+                events.append((stamp, "answer", f"{question} → {label}", uid))
             if names := COMMAND.findall(text):
                 args = ARGS.search(text)
                 text = f"/{names[0]} {args[1] if args else ''}".strip()
             if text and not text.startswith(("<", "[Request interrupted")):
-                session.events.append((stamp, "user", text))
+                events.append((stamp, "user", text, uid))
                 if row.get("promptSource") != "typed":
                     sent.append((stamp, text))
     # A queued message can be logged a second time, as a normal message once it is delivered. The same words
@@ -287,8 +330,18 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, asked: st
         if copy := next((s for s in sent if s[1] == event[2] and s[0] >= event[0]), None):
             sent.remove(copy)
         elif event[2]:
-            session.events.append(event)
-    session.events.sort(key=lambda e: e[0])
+            events.append((*event, None))
+    events.sort(key=lambda e: e[0])
+    replied = last_reply(events)
+    session.open = [e for e in events[replied + 1 :] if e[1] == "question"]
+    for _, kind, _, uid in events[: max(replied, 0)]:
+        if uid and kind in ("question", "copied"):
+            settled.setdefault(uid, session.id)
+    everything = [e[:3] for e in events if e[1] != "copied"]
+    session.events = [e for e in everything if e[0] >= since]
+    if not session.events and session.open:
+        session.old, session.events = True, everything
+        session.branches, session.files, session.prs = before.branches, before.files, before.prs
     session.title = custom or session.title
     if shared:
         copies = ", ".join(f"{n} with {other}" for other, n in shared.most_common(3))
@@ -342,16 +395,20 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
     logs, unread = dated(p for p in claude.glob("*/*.jsonl") if p.stem != current)
     codex_logs, codex_unread = dated(codex.rglob("*.jsonl"))
     unread += codex_unread
-    sessions, maybe, unrelated, seen = [], {}, set(), {}
+    sessions, maybe, unrelated, seen, settled = [], {}, set(), {}, {}
     # Oldest first, so a resumed copy only adds its new rows. A session asked for by id is shown whole.
-    for path in (p for modified, p in logs if modified >= since.timestamp()):
+    # Logs from before the window too: a question in them can still be open.
+    for modified, path in logs:
+        old = modified < since.timestamp()
         try:
-            session, gone, others = read_claude(path, roots, slugs, stamp, {} if asked and path.stem.startswith(asked) else seen, asked)
+            session, gone, others = read_claude(path, roots, slugs, stamp, {} if asked and path.stem.startswith(asked) else seen, settled, asked, old)
         except OSError:
             unread.append(path)
             continue
-        unrelated |= others
         sessions += [session] if session else []
+        if old:
+            continue
+        unrelated |= others
         for folder in gone:
             maybe.setdefault(folder, []).append(path.stem)
     for path in (p for modified, p in codex_logs if modified >= since.timestamp()):
@@ -362,10 +419,15 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
             continue
         unrelated |= others
         sessions += [session] if session else []
-    # One line each, so a topic of several words also matches across line breaks.
     for session in sessions:
+        elsewhere = {settled[e[3]]: None for e in session.open if e[3] in settled}
+        if elsewhere:
+            session.note = "; ".join(filter(None, [session.note, f"a question left open here was answered in {', '.join(elsewhere)}"]))
+        session.open = [e[:3] for e in session.open if e[3] not in settled]
+        # One line each, so a topic of several words also matches across line breaks.
         session.title = " ".join(session.title.split())
-        session.events = [(at, kind, " ".join(text.split())) for at, kind, text in session.events]
+        session.events, session.open = ([(at, kind, " ".join(text.split())) for at, kind, text in part] for part in (session.events, session.open))
+    sessions = [s for s in sessions if s.open or not s.old]
     oldest = logs[0][0] if logs else None
     return sorted(sessions, key=lambda s: s.events[-1][0], reverse=True), maybe, unrelated - maybe.keys(), oldest, unread
 
@@ -376,8 +438,12 @@ def pr_names(session: Session, slug: str) -> str:
 
 def open_questions(session: Session) -> list[str]:
     """The question dialogs nothing came after: the user has the next move."""
-    replied = max((i for i, e in enumerate(session.events) if e[1] in ("user", "answer") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
-    return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.events[replied + 1 :] if kind == "question"]
+    return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.open]
+
+
+def title_line(session: Session, slug: str) -> str:
+    head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title, 100)} {pr_names(session, slug)}".rstrip()
+    return "\n".join([head, *(f"  {line}" for line in open_questions(session))])
 
 
 def digest(session: Session, topic, slug: str) -> str:
@@ -420,8 +486,11 @@ def timeline(session: Session, topic) -> str:
         # Between two user messages, only the agent's closing message says what came of it.
         if not topic and kind == "agent" and i + 1 < len(events) and events[i + 1][1] == "agent":
             continue
-        width = {"summary": 4000, "agent": 700}.get(kind, 500)
-        lines.append(f"- {at[5:16]} {WHO[kind]}: {excerpt(text, topic, width, tail=kind == 'agent')}")
+        width = {"summary": SUMMARY_CHARS, "agent": 700}.get(kind, 500)
+        # A compaction summary ends with what was left to do. The start repeats messages the log has.
+        if kind == "summary" and not topic and (pending := [m.start() for m in PENDING.finditer(text)]):
+            text, kind = text[pending[-1] :], "pending"
+        lines.append(f"- {at[5:16]} {WHO[kind]}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
     kept, size = [], 0
     for line in reversed(lines):
         size += len(line)
@@ -433,10 +502,11 @@ def timeline(session: Session, topic) -> str:
     return "\n".join([*head, *reversed(kept)])
 
 
-def unpushed(ref: str, branch: str, heads: set, lookups, cwd=None) -> int | None:
-    """How many commits of ref are on no remote and in no PR, which keeps them after its branch is deleted. None: git failed.
+def unpushed(ref: str, branch: str, heads: set, lookups: list, cwd=None) -> tuple[int | None, bool]:
+    """Return (how many commits of ref are on no remote and in no PR, whether its PRs could be looked up).
 
-    heads: the last commit of every PR already read. lookups: runs out when no more branches may be looked up on GitHub.
+    A PR keeps its commits after its branch is deleted. The count is None when git failed.
+    heads: the last commit of every PR already read. lookups: one item per branch that may still be looked up on GitHub.
     """
 
     def missing(*held):
@@ -447,17 +517,21 @@ def unpushed(ref: str, branch: str, heads: set, lookups, cwd=None) -> int | None
     if commits is None:
         # A new repo's branch has no commits yet.
         name = run("git", "symbolic-ref", "-q", "HEAD", cwd=cwd) if ref == "HEAD" else None
-        return 0 if name and run("git", "for-each-ref", name, cwd=cwd) == "" else None
+        return (0 if name and run("git", "for-each-ref", name, cwd=cwd) == "" else None), True
     if held := [c for c in commits if c in heads]:
         commits = missing(*held)
     # An older PR, or an earlier one from a branch name used twice.
-    if commits and branch and next(lookups, None) is not None:
-        prs = gh("pr", "list", "--head", branch, "--state", "all", "--limit", "20", "--json", "headRefOid,commits") or []
+    if commits and branch:
+        prs = gh("pr", "list", "--head", branch, "--state", "all", "--limit", "20", "--json", "headRefOid,commits") if lookups else None
+        if prs is None:
+            lookups.clear()  # after one failure, don't wait for the next
+            return len(commits), False
+        lookups.pop()
         if held := [c for c in commits if c in {pr["headRefOid"] for pr in prs}]:
             commits = missing(*held)
         if commits:
             commits = set(commits) - {c["oid"] for pr in prs for c in pr["commits"]}
-    return None if commits is None else len(commits)
+    return None if commits is None else len(commits), True
 
 
 def live_worktrees(trees, prs) -> list[str]:
@@ -465,11 +539,12 @@ def live_worktrees(trees, prs) -> list[str]:
     by_branch = {pr["headRefName"]: pr for pr in reversed(prs or []) if "author" not in pr}
 
     heads = {pr["headRefOid"] for pr in prs or []}
-    lookups = iter(range(LOOKUP_LIMIT if prs is not None else 0))
+    lookups = [True] * (LOOKUP_LIMIT if prs is not None else 0)
 
-    def facts(branch, ahead):
+    def facts(branch, ahead, looked):
         pr = by_branch.get(branch)
         count = "unpushed commits NOT checked" if ahead is None else f"{ahead} commits on no remote"
+        count += "" if looked else " (they may be in a PR: NOT checked on GitHub)"
         return count, f"; PR #{pr['number']} {pr['state'].lower()}" if pr else ""
 
     out, checked, loose = [], set(), 0
@@ -484,25 +559,33 @@ def live_worktrees(trees, prs) -> list[str]:
             out.append(f"- {redact(tree)}: git status failed, uncommitted and unpushed work NOT checked")
             continue
         changed = [redact(line.split(maxsplit=1)[-1]) for line in status.splitlines()]
-        ahead = unpushed("HEAD", branch, heads, lookups, tree)
+        ahead, looked = unpushed("HEAD", branch, heads, lookups, tree)
         if changed or ahead != 0:
             names = f" ({', '.join(changed[:4])}{', …' if len(changed) > 4 else ''})" if changed else ""
-            count, label = facts(branch, ahead)
+            count, label = facts(branch, ahead, looked)
             out.append(f"- {redact(tree)} [{redact(branch) or 'detached'}]: {len(changed)} uncommitted{names}, {count}{label}")
     refs = run("git", "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)%09%(committerdate:short)", "refs/heads")
     if refs is None:
         out.append("- branches without a worktree: unpushed commits NOT checked, git for-each-ref failed")
     for branch, _, date in (line.partition("\t") for line in (refs or "").splitlines()):
-        if branch in checked or (ahead := unpushed(f"refs/heads/{branch}", branch, heads, lookups)) == 0:
+        if branch in checked:
+            continue
+        ahead, looked = unpushed(f"refs/heads/{branch}", branch, heads, lookups)
+        if ahead == 0:
             continue
         if loose == BRANCH_LIMIT:
-            out.append("- older branches have unpushed commits too: git log --branches --not --remotes")
+            out.append("- older branches have commits on no remote too: git log --branches --not --remotes")
             break
         loose += 1
-        count, label = facts(branch, ahead)
+        count, label = facts(branch, ahead, looked)
         out.append(f"- branch {redact(branch)}, not checked out: {count}, last one {date}{label}")
-    if prs is not None and next(lookups, None) is None:
-        out.append(f"- only {LOOKUP_LIMIT} branches were looked up on GitHub: others above may be in a merged PR")
+    # Every worktree shares one stash. A bare repo without worktrees can't list it.
+    if home := next(filter(os.path.isdir, trees), None):
+        stashed = run("git", "stash", "list", "--format=%cs", cwd=home)
+        if stashed is None:
+            out.append("- stashed work NOT checked, git stash list failed")
+        elif stashed:
+            out.append(f"- {len(stashed.split())} stash entries, on no branch, the newest from {stashed.split()[0]}: git stash list")
     return out or ["- every worktree and branch is clean and pushed"]
 
 
@@ -532,7 +615,8 @@ def fetch_prs(numbers=frozenset()) -> list | None:
     return sorted(prs.values(), key=lambda pr: pr["number"], reverse=True)
 
 
-def live_prs(fetched, numbers: set, topic, since: str) -> list[str]:
+def live_prs(fetched, numbers: set, topic, since: str, elsewhere=()) -> list[str]:
+    """elsewhere: the names of linked PRs in other repos, which are not read."""
     if fetched is None:
         return ["- gh failed: PR state NOT checked"]
 
@@ -544,8 +628,8 @@ def live_prs(fetched, numbers: set, topic, since: str) -> list[str]:
         return pr["state"] == "OPEN" or pr["updatedAt"] >= since
 
     out = [pr_line(pr) for pr in fetched if wanted(pr)] or ["- none"]
-    if missing := sorted(numbers - {pr["number"] for pr in fetched}):
-        out.append(f"- not read, check by hand: {', '.join(f'#{n}' for n in missing)}")
+    if missing := [*(f"#{n}" for n in sorted(numbers - {pr["number"] for pr in fetched})), *sorted(elsewhere)]:
+        out.append(f"- not read, check by hand: {', '.join(missing)}")
     if sum("author" not in pr for pr in fetched) >= PR_LIMIT:
         out.append(f"- only your {PR_LIMIT} newest PRs and your open ones were read; search older ones with gh pr list --search")
     return out
@@ -578,6 +662,8 @@ def main(argv=None) -> int:
         return 2
 
     sessions, maybe, unrelated, oldest, unread = collect(args.since, roots, set(slugs), args.session)
+    if unread:
+        print(f"{len(unread)} logs could not be read, so NOT checked: {', '.join(clean(str(p), 200) for p in unread[:3])}")
     if args.session:
         found = [s for s in sessions if s.id.startswith(args.session)]
         print("\n\n".join(timeline(s, topic) for s in found) or f"no session {args.session} from this repo in the window")
@@ -588,15 +674,14 @@ def main(argv=None) -> int:
     if len(slugs) > 1 and not args.no_live:
         slug = (gh("repo", "view", "--json", "nameWithOwner") or {}).get("nameWithOwner", slug).lower()
 
-    shown = [s for s in sessions if any(s.hits(topic))] if topic else sessions
+    old, sessions = [s for s in sessions if s.old], [s for s in sessions if not s.old]
+    shown, waiting = ([s for s in part if any(s.hits(topic))] if topic else part for part in (sessions, old))
     start = "all logs" if args.since == epoch else f"since {args.since:%Y-%m-%d}"
     print(f"# {slug or roots[0]}, {start} (times are UTC): {len(shown)} sessions" + (f" on the topic, of {len(sessions)}" if topic else ""))
     if oldest is None:
         print("NO CLAUDE LOGS FOUND besides this session: Claude Code's history was not checked")
     elif oldest > args.since.timestamp():
         print(f"LOGS START {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: anything earlier is only in git and PR history")
-    if unread:
-        print(f"{len(unread)} logs could not be read, so NOT checked: {', '.join(clean(str(p), 200) for p in unread[:3])}")
     # With a topic, the sessions most about it get the space, however old they are.
     ranked = sorted(shown, key=lambda s: s.hits(topic), reverse=True) if topic else shown
     full = {id(s) for s in ranked[: args.limit]}
@@ -605,8 +690,10 @@ def main(argv=None) -> int:
             print("\n" + digest(session, topic, slug))
     if rest := [s for s in shown if id(s) not in full]:
         print(f"\n## {len(rest)} {'less relevant' if topic else 'older'} sessions, titles and open questions only (--session ID opens one)")
-        for s in rest:
-            print(f"- {s.id} {s.events[-1][0][:10]} {clean(s.title, 100)} {pr_names(s, slug)}".rstrip(), *(f"  {line}" for line in open_questions(s)), sep="\n")
+        print(*(title_line(s, slug) for s in rest), sep="\n")
+    if waiting:
+        print(f"\n## {len(waiting)} sessions from before the window, with a question still open (--session ID opens one)")
+        print(*(title_line(s, slug) for s in waiting), sep="\n")
     if maybe:
         print("\n## Gone folders that may be this repo's (work done in them is NOT above)")
         for folder, ids in sorted(maybe.items())[:10]:
@@ -619,10 +706,12 @@ def main(argv=None) -> int:
         if alike := sorted(f for f in unrelated if re.search(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", f, re.IGNORECASE)):
             print(f"{len(alike)} of them have its name in their path: {', '.join(clean(f, 200) for f in alike[:5])}{', …' if len(alike) > 5 else ''}")
     if not args.no_live:
-        numbers = {n for s in shown for repo, n in s.prs if repo == slug and isinstance(n, int)}
+        linked = {pr for s in (*shown, *waiting) for pr in s.prs if isinstance(pr[1], int)}
+        numbers = {n for repo, n in linked if repo == slug}
+        elsewhere = {f"{repo}#{n}" for repo, n in linked if repo != slug}
         prs = fetch_prs(numbers)
         print("\n## Live now: worktrees and branches", *live_worktrees(trees, prs), sep="\n")
-        print("\n## Live now: PRs (yours, and those the sessions linked)", *live_prs(prs, numbers, topic, args.since.strftime("%Y-%m-%d")), sep="\n")
+        print("\n## Live now: PRs (yours, and those the sessions linked)", *live_prs(prs, numbers, topic, args.since.strftime("%Y-%m-%d"), elsewhere), sep="\n")
     return 0
 
 
