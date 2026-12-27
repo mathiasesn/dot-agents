@@ -1031,6 +1031,8 @@ def check(state, replies, rest, posting=False, planned=None):
         if not already_sent(state, replies, rest):  # otherwise nothing is pushed or staged any more
             bad.insert(0, f"the PR head {pr['headRefOid'][:9]} is not in this branch, so a push would be rejected: someone else pushed, or "
                           'local commits were rewritten. Run gather again. After a rewrite the user approved, ask before a push with --force-with-lease, and do that first')
+        elif 'description' in rest and same(pr['body']) != same(rest['description']):
+            notes.append(f"the PR head {pr['headRefOid'][:9]} is not in this branch; --submit will refuse the description update until you run gather")
     elif not posting:
         head = pr['headRefOid']
         left = unpushed(state, head)
@@ -1052,7 +1054,7 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
     ready = check(state, replies, rest, posting=True)
     if not ready:
         return None
-    _, now, head = ready
+    pr, now, head = ready
     if already_sent(state, replies, rest):
         save(path, state)
         return True
@@ -1061,6 +1063,10 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
             print(f'NOT READY: the approved commit {approved_head} is not on the PR yet: push it first. Only if the user said no to that, run hold, then check again')
         else:
             print('NOT READY: PR head differs from the approved commit. Run check and get fresh approval.')
+        return None
+    if submit and (pr['headRefOid'] != head or pr['state'] != 'OPEN'):
+        print('NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
+              f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.')
         return None
     complete = all_staged(state)
     if state.get('pending'):
@@ -1224,6 +1230,8 @@ def post(path, draft, approved, submit=False):
                         bad.append(f'the approved commit {approved_head} is not on the PR yet: push it first')
                     else:
                         bad.append('PR head differs from the approved commit: run gather, re-check the description against the new head, and get fresh approval')
+                elif not snapshot.is_ancestor(head, 'HEAD'):
+                    bad.append(f'the PR head {head[:9]} is not in this branch: run gather, re-check the description against the new head, and get fresh approval')
             bad += description_problems(state, rest, body)
             remote = remote_for(state['repo'])
             have_head = snapshot.have(head, remote)

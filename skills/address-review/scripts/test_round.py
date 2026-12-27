@@ -2866,6 +2866,41 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 1 and 'already finished' in text and pr['body'] == 'Body', text
     assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
 
+    # R2-F1: resuming a partially staged review with --submit on a moved head stops before staging remaining replies.
+    open(log, 'w').close()
+    world(one(), two())
+    go('gather', url, dest)
+    write(both + '=== description\nNew body\n')
+    tok = token()
+    fail_on.append('denied')
+    assert 'FORBIDDEN' in exits(go, 'post', '--submit', state, draft, tok)
+    assert writes == ['addPullRequestReview', 'ThreadReply'] and set(rnd.load(state)['text']['ids']) == {'T1'}
+    pr['headRefOid'] = g('commit-tree', f'{fixed}^{{tree}}', '-p', fixed, '-m', 'forward-partial')
+    assert rnd.still_on_pr(rnd.load(state), fixed, pr['headRefOid'])
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'without --submit' in text, text
+    assert writes == ['addPullRequestReview', 'ThreadReply'], writes
+    assert set(rnd.load(state)['text']['ids']) == {'T1'} and reviews[-1]['state'] == 'PENDING' and pr['body'] == 'Body' and not rnd.load(state)['done']
+
+    # R2-F2: post --submit refuses updatePullRequest when PR head is not in this branch, and check warns with a note.
+    open(log, 'w').close()
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('desc refused')
+    assert 'GitHub rejected the write' in exits(submit_post)
+    assert reviews[-1]['state'] == 'COMMENTED' and pr['body'] == 'Body' and not rnd.load(state)['done']
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
+    push_elsewhere()
+    code, check_text = go('check', state, draft)
+    assert code == 0 and 'note:' in check_text and 'not in this branch' in check_text and '--submit' in check_text, check_text
+    h2_tok = check_text.split('Approval token: ')[1].splitlines()[0]
+    assert h2_tok.startswith(pr['headRefOid'] + ':')
+    code, text = go('post', '--submit', state, draft, h2_tok)
+    assert code == 1 and 'description is NOT updated' in text and 'not in this branch' in text, text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview'], writes
+    assert pr['body'] == 'Body' and not rnd.load(state)['done']
+
     os.chdir('/')
 
 print('ok')
