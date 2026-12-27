@@ -41,6 +41,7 @@ class MineSessionsTests(unittest.TestCase):
                 row("1", "1. Push and open a draft PR"),
                 row("2", "from a headless run", promptSource="sdk"),
                 row("8", "from an older headless run", promptSource=None, entrypoint="sdk-cli"),
+                row("11", "from the Agent SDK", promptSource=None, entrypoint="sdk-py"),
                 row("9", "summary of the session", isCompactSummary=True),
                 row("10", "from the SDK in the app", promptSource="sdk", entrypoint="claude-desktop"),
                 row("3", "hook text", isMeta=True),
@@ -121,6 +122,7 @@ class MineSessionsTests(unittest.TestCase):
         _, out, _ = self.run_main({"a": [
             row("1", "<command-name>/retro</command-name><command-args>x</command-args>"),
             row("2", [{"type": "text", "text": "<system-reminder>noise</system-reminder>"}]),
+            row("3", '<pasted_content id="0f74">noise</pasted_content id="0f74">'),
         ]})
         self.assertRegex(out, r"1  /retro  \(e\.g\. a\)")
         self.assertIn("0 messages", out)
@@ -141,6 +143,17 @@ class MineSessionsTests(unittest.TestCase):
             ("the token is abc123xyz", "abc123xyz"),
             ("the password is: fakevalue1", "fakevalue1"),
             ("the token is = fakevalue1", "fakevalue1"),
+            ("**Token:** Bearer fakevalue1", "fakevalue1"),
+            ("the token is: Bearer fakevalue1", "fakevalue1"),
+            ("Token: `Bearer fakevalue1`", "fakevalue1"),
+            (r'send {\"token\": \"Bearer fakevalue1\"}', "fakevalue1"),
+            ("**API key:** Basic fakevalue1", "fakevalue1"),
+            ("passphrase: fakevalue1", "fakevalue1"),
+            ("gpg --passphrase fakevalue1", "fakevalue1"),
+            ("AccountKey=fakevalue1", "fakevalue1"),
+            ("use " + "whsec_" + "a" * 32, "a" * 32),
+            ("use " + "ASIA" + "Q7" * 8, "Q7" * 8),
+            ("post to https://hooks.slack.com/services/" + "T00/B00/fakevalue1", "fakevalue1"),
             ("log in with ghp_" + "a" * 24, "a" * 24),
             ("clone https://me:s3cret@host/x", "s3cret"),
             ("redis://:s3cret@host", "s3cret"),

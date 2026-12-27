@@ -17,8 +17,10 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+# Runs of claude -p and of the Agent SDK.
+HEADLESS = {"sdk-cli", "sdk-py", "sdk-ts"}
 HUMAN_SOURCES = {"typed", "queued", "suggestion_accepted"}
-BLOCKS = re.compile(r"<(system-reminder|pasted_content)\b.*?</\1>", re.DOTALL)
+BLOCKS = re.compile(r"<(system-reminder|pasted_content)\b.*?</\1\b[^>]*>", re.DOTALL)
 COMMAND = re.compile(r"<command-name>/?([^<\s]+)</command-name>")
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
@@ -26,15 +28,16 @@ NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do 
 YES = re.compile(r"^(y|yes|ok|okay|go|go ahead|continue|do it|sure|post|push|commit|open|clean up)\b", re.IGNORECASE)
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|AKIA|AIza)[A-Za-z0-9_-]{10,}"
+    r"|\b(?:gh[pousr]_|github_pat_|glpat-|sk-|hf_|xox[baprs]-|[sr]k_(?:live|test)_|whsec_|AKIA|ASIA|AIza)[A-Za-z0-9_-]{10,}"
     r"|\bnpm_[A-Za-z0-9]{36}"
+    r"|\bhooks\.slack\.com/(?:services|workflows|triggers)/\S+"
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
-    # A label (DB_PASSWORD=, "token": , **Password:**, the secret is) or a flag (--api-key x), then a quoted or bare value.
-    r"|(?i:(?:(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_-]key)[A-Za-z0-9_]*(?:\\?[\"'*`]*\s*[:=][*`]*|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
-    r"|--[\w-]*(?:password|passwd|secret|token|api-?key)\s)\s*)(?:\"[^\"]*\"|'[^']*'|\S+)"
+    # A label (DB_PASSWORD=, "token": , **Password:**, the secret is) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
+    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]*(?:\\?[\"'*`]*\s*[:=][*`]*|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
+    r"|--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)\s)\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
@@ -69,7 +72,7 @@ def text_of(content) -> str:
 
 
 def is_human(row: dict) -> bool:
-    if row.get("type") != "user" or row.get("entrypoint") == "sdk-cli":
+    if row.get("type") != "user" or row.get("entrypoint") in HEADLESS:
         return False
     if any(row.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
         return False

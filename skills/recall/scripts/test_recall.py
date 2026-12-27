@@ -15,6 +15,9 @@ from unittest import mock
 import recall as r
 
 STAMP = "2026-06-02T10:00:00.000Z"
+GH = r.gh  # the real one: setUp replaces it
+ASK = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
+OPEN = "ASKED, NOT ANSWERED: Drop the old table?"
 
 
 class RecallTests(unittest.TestCase):
@@ -88,6 +91,9 @@ class RecallTests(unittest.TestCase):
             else:
                 found = [p for p in (mine if "@me" in args else (*mine, *others)) if "open" not in args or p["state"] == "OPEN"]
                 found = [p for p in found if "--head" not in args or p["headRefName"] == args[args.index("--head") + 1]]
+                if "--search" in args:
+                    commit = args[args.index("--search") + 1]
+                    found = [p for p in found if commit in {p["headRefOid"], *(c["oid"] for c in p["commits"])}]
                 found = found[: int(args[args.index("--limit") + 1])]
             found = [{k: v for k, v in p.items() if k in fields} for p in found]
             return (found[0] if found else None) if args[1] == "view" else found
@@ -263,10 +269,12 @@ class RecallTests(unittest.TestCase):
         out.encode()
 
     def test_only_the_headless_rows_of_a_mixed_session_are_dropped(self):
-        self.log("a", self.row("design it together", entrypoint="cli"), self.row("a headless follow-up", entrypoint="sdk-cli"))
-        _, out = self.recall()
-        self.assertIn("design it together", out)
-        self.assertNotIn("headless", out)
+        for source in ("sdk-cli", "sdk-py", "sdk-ts"):
+            with self.subTest(source):
+                self.log("a", self.row("design it together", entrypoint="cli"), self.row("a headless follow-up", kind="assistant", entrypoint=source))
+                _, out = self.recall()
+                self.assertIn("design it together", out)
+                self.assertNotIn("headless", out)
 
     def test_messages_typed_while_the_agent_worked(self):
         def queued(text, stamp, kind="human"):
@@ -309,6 +317,8 @@ class RecallTests(unittest.TestCase):
             ("open", None, "ASKED, NOT ANSWERED: Drop the old table?"),
             ("dismissed", {"is_error": True, "content": "The user doesn't want to proceed."}, "ASKED, NOT ANSWERED: Drop the old table?"),
             ("feedback", {"is_error": True, "content": said}, "ANSWER: Drop the old table? → keep it for now\n"),
+            ("chat", {"is_error": True, "content": said.replace("keep it for now", "The user wants to clarify these questions.\n(No answer provided)")}, OPEN),
+            ("notice", {"is_error": True, "content": said.replace("keep it for now", "[From the app, not the user: a chat message is waiting]")}, OPEN),
             ("invalid", {"is_error": True, "content": "<tool_use_error>bad input"}, None),
             ("answered", {"content": 'Your questions have been answered: "Drop the old table?"="No"'}, None),
         ]:
@@ -318,6 +328,7 @@ class RecallTests(unittest.TestCase):
                     block = next(b for b in self.recall(*args)[1].split("### ") if b.startswith(f"{name} "))
                     if shown:
                         self.assertIn(shown, block)
+                        self.assertEqual("ANSWER: Drop" in block, name == "feedback")
                     else:
                         self.assertNotIn("Drop the old table?", block)
         # What the user sent next settles it for the digest, unless it only steers the tool.
@@ -327,6 +338,65 @@ class RecallTests(unittest.TestCase):
                 block = self.recall()[1].split("### open ")[1].split("###")[0]
                 self.assertEqual("NOT ANSWERED" not in block, settled)
                 self.assertNotIn("answered in", block)
+
+    def test_every_way_to_reply_settles_a_question(self):
+        paste = '<pasted_content id="0f74">\npasted words\n</pasted_content id="0f74">'
+        image = {"type": "image", "source": {}}
+        note = {"type": "queued_command", "commandMode": "prompt", "prompt": [image], "origin": {"kind": "human"}}
+        for name, row, shown in [
+            ("paste", self.row(paste), "USER: [attachment]"),
+            ("paste and words", self.row(f"{paste} use this"), "USER: use this"),
+            ("image", self.row("", message={"content": [image]}), "USER: [attachment]"),
+            ("queued image", self.row("", kind="attachment", attachment=note), "USER: [attachment]"),
+            ("arrow", self.row("<- that one"), "USER: <- that one"),
+            ("reminder", self.row("<system-reminder>noise</system-reminder>"), None),
+            ("shell output", self.row("<bash-stdout>noise</bash-stdout>"), None),
+            ("interrupted", self.row("[Request interrupted by user]"), None),
+            # What other agents and tasks send is not the user's.
+            ("agent", self.row("noise", promptSource="system", origin={"kind": "peer"}), None),
+        ]:
+            with self.subTest(name):
+                self.dialog("a", row)
+                _, out = self.recall()
+                self.assertEqual(OPEN in out, shown is None)
+                self.assertIn(shown or "", out)
+                for hidden in ("noise", "pasted", "interrupted"):
+                    self.assertNotIn(hidden, out)
+
+    def test_a_reply_typed_in_another_folder_settles_a_question(self):
+        queued = {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}}
+        for name, row, settled in [
+            ("message", self.row("leave it", cwd=self.other), True),
+            ("dialog", self.row("", cwd=self.other, toolUseResult={"answers": {"Which?": "leave it"}}), True),
+            ("queued", self.row("", kind="attachment", cwd=self.other, attachment={**queued, "prompt": "leave it"}), True),
+            ("steering", self.row("/effort high", cwd=self.other), False),
+            ("agent", self.row("leave it", kind="assistant", cwd=self.other), False),
+            ("subagent", self.row("leave it", cwd=self.other, isSidechain=True), False),
+        ]:
+            with self.subTest(name):
+                self.dialog("a", row)
+                for args in ((), ("--session", "a")):
+                    self.assertNotIn("leave it", self.recall(*args)[1])
+                self.assertEqual(OPEN not in self.recall()[1], settled)
+
+    def test_an_old_question_in_a_folder_that_may_be_ours_is_named(self):
+        early = {"timestamp": "2026-05-01T10:00:00.000Z", "cwd": str(self.tmp / "gone")}
+        links = [{"type": "pr-link", "prNumber": 1, "prRepository": repo, **early} for repo in ("me/app", "x/y")]
+        asked = self.row("", kind="assistant", message={"content": [ASK]}, **early)
+        folder = f"{self.tmp}/gone (1 sessions, e.g. a)"
+        for name, rows, shown in [
+            ("open", [asked, *links], folder),
+            ("unlinked", [asked], "1 other gone folders"),
+            ("answered", [asked, self.row("leave it", **early), *links], None),
+            ("picked", [asked, self.row("", message={"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "No"}]}, **early), *links], None),
+            ("only talk", [self.row("AskUserQuestion", **early), *links], None),
+        ]:
+            with self.subTest(name):
+                self.log("a", *rows)
+                self.age("a")
+                _, out = self.recall()
+                self.assertIn(shown or "", out)
+                self.assertEqual("gone folders" in out.lower(), shown is not None)
 
     def test_open_questions_of_sessions_shown_by_title_only(self):
         self.dialog("asking")
@@ -367,9 +437,11 @@ class RecallTests(unittest.TestCase):
                 self.assertEqual(self.recall("--topic", topic)[1].count("NOT ANSWERED"), count)
         # Opening one shows it whole.
         self.assertIn("migrate it", self.recall("--session", "old")[1])
+        self.assertEqual(self.recall("--session", "both")[1].count("NOT ANSWERED"), 1)
         # A question in the window is one message, not two.
         self.dialog("now")
         self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "drop the old")[1].split("### now")[1])
+        self.assertEqual(self.recall("--session", "now")[1].count("NOT ANSWERED"), 1)
         # Rows shared with another log only matter in the window.
         self.log("fork", *asked, self.row("leave it"))
         self.assertNotIn("shares log rows", self.recall()[1])
@@ -392,6 +464,7 @@ class RecallTests(unittest.TestCase):
             ("typed", [self.row("leave it")], True),
             ("dialog", [self.row("", toolUseResult={"answers": {"Drop the old table?": "No"}})], True),
             ("feedback", [self.row("", message={"content": [said]})], True),
+            ("result", [self.row("", message={"content": [{**said, "is_error": False}]}, toolUseResult={"answers": {"Drop the old table?": "No"}})], True),
             ("unanswered", [self.row("/clear"), self.row("bye", kind="assistant")], False),
         ]:
             with self.subTest(name):
@@ -400,9 +473,22 @@ class RecallTests(unittest.TestCase):
                 _, out = self.recall()
                 self.assertEqual("NOT ANSWERED" not in out, settled)
                 self.assertEqual("a question left open here was answered in fork" in out, settled)
+                # Opened by id, the first session is read with its own copy of the question.
+                self.assertEqual("was answered in fork" in self.recall("--session", "orig")[1], settled)
         self.log("fork", *asked)
         self.age("fork", 1_800_000_100)
         self.assertIn(": 1 sessions\n", self.recall()[1])
+        # The session /recall runs in can be the fork. Asking for a brief answers nothing.
+        for text, settled in (("leave it", True), ("<command-name>/recall</command-name><command-args>the table</command-args>", False)):
+            with self.subTest(text):
+                self.log("current", *asked, self.row(text))
+                _, out = self.recall()
+                self.assertEqual(OPEN not in out, settled)
+                self.assertIn(": 1 sessions\n", out)
+                self.assertNotIn("leave it", out)
+        (self.tmp / "claude/projects/p/current.jsonl").unlink()
+        (self.tmp / "claude/projects/p/current.jsonl").mkdir()
+        self.assertIn("1 logs could not be read", self.recall()[1])
 
     def test_opening_an_unreadable_session_says_so(self):
         self.log("a", self.row("hello there"))
@@ -561,6 +647,71 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=tip)]), clean)
         self.assertIn("1 commits on no remote", r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=first)])[0])
 
+    def test_a_pr_checked_out_without_its_branch_name_is_not_unpushed(self):
+        self.commit("init")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "--detach")
+        first, tip = self.commit("one"), self.commit("two")
+        trees, clean = [str(self.repo)], ["- every worktree and branch is clean and pushed"]
+        self.assertIn("[detached]: 0 uncommitted, 2 commits on no remote (they may be in a PR: NOT checked", r.live_worktrees(trees, None)[0])
+        theirs = self.pr(8, "OPEN", branch="theirs", headRefOid=tip, commits=[{"oid": first}, {"oid": tip}])
+        self.fake_gh(others=[theirs])
+        self.assertEqual(r.live_worktrees(trees, []), clean)
+        self.git("switch", "-q", "-c", "review-8")
+        self.assertEqual(r.live_worktrees(trees, []), clean)
+        # Work on top of it is still unpushed.
+        self.commit("three")
+        self.assertTrue(r.live_worktrees(trees, [])[0].endswith("[review-8]: 0 uncommitted, 1 commits on no remote"))
+
+    def test_commits_of_two_prs_are_both_left_out(self):
+        self.commit("init")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "-c", "side")
+        side = self.commit("side")
+        self.git("switch", "-q", "-c", "feature", "main")
+        old = self.commit("old")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "side")
+        self.git("branch", "-D", "side")
+        self.fake_gh(others=[self.pr(5, branch="feature", headRefOid=old)])
+        out = r.live_worktrees([str(self.repo)], [self.pr(6, branch="side", headRefOid=side)])
+        self.assertIn("[feature]: 0 uncommitted, 1 commits on no remote", out[0])
+
+    def test_a_branch_in_a_rebase_is_listed_once(self):
+        self.commit("init")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "-c", "feat")
+        for name in ("one", "two"):
+            self.commit(name)
+        for backend, args in (("merge", ("--keep-empty", "-x", "false")), ("apply", ("--apply",))):
+            with self.subTest(backend):
+                if backend == "apply":  # stops on a conflict
+                    for branch, text in (("main", "a"), ("feat", "b")):
+                        self.git("switch", "-q", branch)
+                        (self.repo / "f").write_text(text)
+                        self.git("add", "f")
+                        self.commit("f")
+                    self.git("update-ref", "refs/remotes/origin/main", "main")
+                subprocess.run(["git", "rebase", "-q", *args, "main"], cwd=self.repo, capture_output=True, check=False)
+                out = r.live_worktrees([str(self.repo)], [])
+                self.assertEqual(len(out), 1)
+                self.assertIn("[feat, rebase in progress]:", out[0])
+                self.assertIn(f"{3 if backend == 'apply' else 2} commits on no remote", out[0])
+                self.git("rebase", "--abort")
+        self.git("switch", "-q", "--detach")
+        subprocess.run(["git", "rebase", "-q", "--force-rebase", "-x", "false", "HEAD~1"], cwd=self.repo, capture_output=True, check=False)
+        self.assertIn(" [detached]:", r.live_worktrees([str(self.repo)], [])[0])
+        self.git("rebase", "--abort")
+        self.git("switch", "-q", "feat")
+        # Nothing is unpushed, but it is not finished either.
+        self.git("update-ref", "refs/remotes/origin/feat", "feat")
+        subprocess.run(["git", "rebase", "-q", "--force-rebase", "-x", "false", "HEAD~1"], cwd=self.repo, capture_output=True, check=False)
+        self.assertIn("[feat, rebase in progress]: 0 uncommitted, 0 commits", r.live_worktrees([str(self.repo)], [])[0])
+
+    def test_untracked_files_count_whatever_the_git_config_says(self):
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "new.txt").write_text("x")
+        self.assertIn("1 uncommitted (new.txt)", r.live_worktrees([str(self.repo)], [])[0])
+
     def test_a_failed_git_check_is_never_clean(self):
         self.commit("init")
         self.git("branch", "loose")
@@ -637,6 +788,15 @@ class RecallTests(unittest.TestCase):
         with mock.patch.object(r.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 60)):
             self.assertIsNone(r.run("gh"))
 
+    def test_coloured_output_of_gh_never_stops_the_digest(self):
+        for raw in (None, "\x1b[1;37m[\x1b[m]", ""):
+            with self.subTest(raw), mock.patch.object(r, "run", return_value=raw):
+                self.assertIsNone(GH("pr", "list"))
+        for name in r.COLOUR:
+            os.environ[name] = "1"
+            self.assertIsNone(r.run("printenv", name))
+        self.assertEqual(r.run("printenv", "CODEX_THREAD_ID"), "codex-current")
+
     def test_stashed_work_is_reported(self):
         self.commit("init")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -652,6 +812,9 @@ class RecallTests(unittest.TestCase):
 
     def test_masking_never_cuts_the_topic_off(self):
         self.assertIn("export", r.around("pwd=a pwd=b fix export", re.compile("export"), 240))
+        # Masked before it is cut: the end of a token alone would not be recognised.
+        text = f"{'x ' * 300}ghp_{'a1B2' * 9} {'y' * 50} export"
+        self.assertNotIn("a1B2", r.around(text, re.compile("export"), 240))
 
     def test_timeline_shows_what_a_summary_left_to_do(self):
         start = "1. Primary Request: the start " + "x " * 3000 + "7. Pending Tasks: quoted "
@@ -662,6 +825,10 @@ class RecallTests(unittest.TestCase):
                 self.assertIn(shown, out)
                 self.assertNotIn("the start", out)
         self.assertIn("the start", self.recall("--session", "listed", "--topic", "primary")[1])
+        self.assertIn("no entries match --topic", self.recall("--session", "listed", "--topic", "elephant")[1])
+        self.assertNotIn("no entries match", self.recall("--session", "listed")[1])
+        self.log("long", self.row(f"7. Pending Tasks: {'x ' * 1300} 9. Optional Next Step: ship it", isCompactSummary=True))
+        self.assertIn("ship it", self.recall("--session", "long")[1])
 
     def test_an_edit_in_a_removed_worktree_has_the_repos_path(self):
         (self.repo / "src").mkdir()

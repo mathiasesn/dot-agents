@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "retro" / "scripts"
 from mine_sessions import (  # noqa: E402
     BLOCKS,
     COMMAND,
+    HEADLESS,
     dialog_answers,
     is_human,
     parse_since,
@@ -38,18 +39,24 @@ from mine_sessions import (  # noqa: E402
 ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 CWD = re.compile(rb'"cwd":\s*("(?:[^"\\\n]|\\.)*")')
 SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
-# Commands that only steer the tool: they ask for nothing and answer nothing.
+# Commands that only steer the tool, and this skill: they ask for nothing and answer nothing.
 HOUSEKEEPING = re.compile(
     r"/(?:add-dir|clear|compact|config|context|copy|cost|doctor|effort|exit|export|fast|help|hooks|ide|keybindings|login|logout|mcp|memory"
-    r"|model|output-style|permissions|plugin|quit|release-notes|rename|resume|rewind|status|statusline|tasks|terminal-setup|theme|usage|vim)(?:\s.*)?",
+    r"|model|output-style|permissions|plugin|quit|recall|release-notes|rename|resume|rewind|status|statusline|tasks|terminal-setup|theme|usage|vim)(?:\s.*)?",
     re.DOTALL,
 )
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
+# The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
+NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
+# Rows logged as the user's that the app wrote: <bash-stdout>, <local-command-stdout> and the like.
+APP_TEXT = re.compile(r"<[a-z]+(?:-[a-z]+)+\b|\[Request interrupted")
+# Events that only help to decide which questions are open. They are never shown.
+HIDDEN = ("copied", "elsewhere", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
-SUMMARY_CHARS = 2000
+SUMMARY_CHARS = 4000
 PR_LIMIT = 100
 BRANCH_LIMIT = 10
 # One gh call each: other people's PRs to read, and branches to look up.
@@ -58,6 +65,8 @@ LOOKUP_LIMIT = 30
 PR_FIELDS = "number,title,state,isDraft,headRefName,headRefOid,updatedAt"
 # Slow to fetch, and only worth it for open PRs.
 OPEN_FIELDS = f"{PR_FIELDS},mergeable,reviewDecision,statusCheckRollup"
+# With these set, gh colours its JSON.
+COLOUR = ("CLICOLOR_FORCE", "GH_FORCE_TTY")
 
 
 @dataclass
@@ -81,8 +90,9 @@ class Session:
 
 
 def run(*cmd: str, cwd=None) -> str | None:
+    env = {name: value for name, value in os.environ.items() if name not in COLOUR}
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+        done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
@@ -90,8 +100,10 @@ def run(*cmd: str, cwd=None) -> str | None:
 
 def gh(*args: str):
     """The JSON a gh command prints, or None when it failed."""
-    raw = run("gh", *args)
-    return None if raw is None else json.loads(raw)
+    try:
+        return json.loads(run("gh", *args) or "")
+    except ValueError:
+        return None
 
 
 def clean(text: str, width: int, tail: bool = False) -> str:
@@ -176,13 +188,31 @@ def repo_path(target: str, roots, folders=()) -> str:
     return "" if name.startswith(".git/") else name
 
 
+def message_text(content) -> str:
+    """What a message says, without pasted text and reminders. A message of only a paste or an image still says something."""
+    raw = text_of(content)
+    image = isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "image" for b in content)
+    return BLOCKS.sub("", raw).strip() or ("[attachment]" if image or "<pasted_content" in raw else "")
+
+
+def human_events(row: dict, text: str):
+    """Yield (kind, text) for what the user said in a row: dialog answers and a message."""
+    for question, label in dialog_answers(row):
+        yield "answer", f"{question} → {label}"
+    if names := COMMAND.findall(text):
+        args = ARGS.search(text)
+        text = f"/{names[0]} {args[1] if args else ''}".strip()
+    if text and not APP_TEXT.match(text):
+        yield "user", text
+
+
 def queued_message(row: dict) -> str:
     """What the user typed while the agent was working: logged as an attachment, often only there."""
     note = row.get("attachment")
     if not isinstance(note, dict) or note.get("type") != "queued_command" or note.get("commandMode") != "prompt":
         return ""
     origin = note.get("origin")
-    return text_of(note.get("prompt")) if isinstance(origin, dict) and origin.get("kind") == "human" else ""
+    return message_text(note.get("prompt")) if isinstance(origin, dict) and origin.get("kind") == "human" else ""
 
 
 def dialog_results(rows) -> dict:
@@ -204,7 +234,8 @@ def dialog_events(block: dict, results: dict):
     if not failed or said.startswith("<tool_use_error>"):
         return
     asked = [q.get("question") or "" for q in block["input"].get("questions") or [] if isinstance(q, dict)]
-    if feedback := FEEDBACK.search(said):
+    feedback = FEEDBACK.search(said)
+    if feedback and not feedback[1].startswith(NOT_FEEDBACK):
         yield "answer", f"{' / '.join(asked)} → {feedback[1]}"
     else:
         yield from (("question", question) for question in asked)
@@ -236,7 +267,7 @@ def dated(paths) -> tuple[list, list[Path]]:
 
 def last_reply(events) -> int:
     """The index of the last thing the user said that can settle a question, or -1."""
-    return max((i for i, e in enumerate(events) if e[1] in ("user", "answer") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
+    return max((i for i, e in enumerate(events) if e[1] in ("user", "answer", "elsewhere") and not HOUSEKEEPING.fullmatch(e[2])), default=-1)
 
 
 def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: dict, asked: str = "", old: bool = False):
@@ -245,7 +276,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     asked: the --session id. Naming a session opens it even when its gone folder may not be ours.
     seen: {row id: the session it was read from}. A fork or resume copies rows, and only the first log keeps them.
     settled: {row id of a question: the session it was answered in}, which can be a fork of the one that asked.
-    old: last written before the window, so only its open questions matter.
+    old: last written before the window, so only its open questions matter, and folders that have one.
     """
     data = path.read_bytes()
     if old and b"AskUserQuestion" not in data:
@@ -257,7 +288,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     if not any(inside(c, roots) or not os.path.isdir(c) for c in cwds):
         return None, set(), set()
     # An attended session can have headless rows too (claude -p --continue).
-    rows = [r for r in rows_of(data) if r.get("entrypoint") != "sdk-cli"]
+    rows = [r for r in rows_of(data) if r.get("entrypoint") not in HEADLESS]
     cwds &= {r.get("cwd") for r in rows if isinstance(r.get("cwd"), str)}
     ours = {c for c in cwds if inside(c, roots)}
     gone = {c for c in cwds - ours if not os.path.isdir(c)}
@@ -280,16 +311,25 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         elif kind == "pr-link":
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
         typed = queued_message(row) if kind == "attachment" else ""
-        if not (typed or kind in ("user", "assistant")) or row.get("cwd") not in ours or row.get("isSidechain"):
+        if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
         content = (row.get("message") or {}).get("content")
+        text = typed or message_text(content)
+        if (cwd := row.get("cwd")) not in ours:
+            # Work done elsewhere is not shown, but a reply typed there still answers.
+            if typed or is_human(row):
+                events += ((stamp, "elsewhere", said, None) for _, said in human_events(row, text))
+            for block in content if kind == "assistant" and isinstance(content, list) else []:
+                if block.get("name") == "AskUserQuestion" and any(what == "question" for what, _ in dialog_events(block, results)):
+                    events.append((stamp, "unsure", cwd, None))
+            continue
         if (uid := row.get("uuid")) in seen:
             if stamp >= since:
                 shared[seen[uid]] += 1
             for block in content if kind == "assistant" and isinstance(content, list) else []:
                 if block.get("name") == "AskUserQuestion":
                     events.append((stamp, "copied", "", uid))
-                    if any(what == "answer" for what, _ in dialog_events(block, results)):
+                    if not any(what == "question" for what, _ in dialog_events(block, results)):
                         settled.setdefault(uid, session.id)
             continue
         if uid:
@@ -297,7 +337,6 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         part = session if stamp >= since else before
         if row.get("gitBranch"):
             part.branches[row["gitBranch"]] += 1
-        text = BLOCKS.sub("", typed or text_of(content)).strip()
         if typed:
             queued.append((stamp, "user", text))
         elif kind == "assistant":
@@ -307,7 +346,10 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
                 if block.get("type") != "tool_use":
                     continue
                 if block.get("name") == "AskUserQuestion":
-                    events += ((stamp, what, said, uid) for what, said in dialog_events(block, results))
+                    asked_here = [(stamp, what, said, uid) for what, said in dialog_events(block, results)]
+                    events += asked_here
+                    if uid and not any(e[1] == "question" for e in asked_here):
+                        settled.setdefault(uid, session.id)  # answered in the dialog: a copy of it may still look open
                 elif block.get("name") in ("Edit", "Write", "NotebookEdit") and not results.get(block.get("id"), (False, ""))[0]:
                     target = block["input"].get("file_path") or block["input"].get("notebook_path") or ""
                     if name := repo_path(target, roots, ours):
@@ -315,15 +357,10 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         elif row.get("isCompactSummary"):
             events.append((stamp, "summary", text, uid))
         elif is_human(row):
-            for question, label in dialog_answers(row):
-                events.append((stamp, "answer", f"{question} → {label}", uid))
-            if names := COMMAND.findall(text):
-                args = ARGS.search(text)
-                text = f"/{names[0]} {args[1] if args else ''}".strip()
-            if text and not text.startswith(("<", "[Request interrupted")):
-                events.append((stamp, "user", text, uid))
-                if row.get("promptSource") != "typed":
-                    sent.append((stamp, text))
+            for what, said in human_events(row, text):
+                events.append((stamp, what, said, uid))
+                if what == "user" and row.get("promptSource") != "typed":
+                    sent.append((stamp, said))
     # A queued message can be logged a second time, as a normal message once it is delivered. The same words
     # sent earlier, or typed again later, are another message.
     for event in sorted(queued):
@@ -337,7 +374,10 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     for _, kind, _, uid in events[: max(replied, 0)]:
         if uid and kind in ("question", "copied"):
             settled.setdefault(uid, session.id)
-    everything = [e[:3] for e in events if e[1] != "copied"]
+    if old:
+        waiting = {e[2] for e in events[replied + 1 :] if e[1] == "unsure"}
+        maybe, unrelated = maybe & waiting, unrelated & waiting
+    everything = [e[:3] for e in events if e[1] not in HIDDEN]
     session.events = [e for e in everything if e[0] >= since]
     if not session.events and session.open:
         session.old, session.events = True, everything
@@ -397,6 +437,12 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
     unread += codex_unread
     sessions, maybe, unrelated, seen, settled = [], {}, set(), {}, {}
     # Oldest first, so a resumed copy only adds its new rows. A session asked for by id is shown whole.
+    # This session is not shown, but it can be a fork in which the user just answered.
+    for path in claude.glob(f"*/{current}.jsonl") if current else []:
+        try:
+            read_claude(path, roots, slugs, stamp, {}, settled)
+        except OSError:
+            unread.append(path)
     # Logs from before the window too: a question in them can still be open.
     for modified, path in logs:
         old = modified < since.timestamp()
@@ -405,10 +451,8 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         except OSError:
             unread.append(path)
             continue
-        sessions += [session] if session else []
-        if old:
-            continue
         unrelated |= others
+        sessions += [session] if session else []
         for folder in gone:
             maybe.setdefault(folder, []).append(path.stem)
     for path in (p for modified, p in codex_logs if modified >= since.timestamp()):
@@ -479,7 +523,8 @@ def digest(session: Session, topic, slug: str) -> str:
 
 
 def timeline(session: Session, topic) -> str:
-    events, lines = session.events, []
+    # A question from before the window is shown too, as in the digest.
+    events, lines = [*(q for q in session.open if q not in session.events), *session.events], []
     for i, (at, kind, text) in enumerate(events):
         if topic and not topic.search(text):
             continue
@@ -499,6 +544,8 @@ def timeline(session: Session, topic) -> str:
             break
         kept.append(line)
     head = [f"### {session.id} ({session.agent})  {clean(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
+    if topic and not lines:
+        head.append("no entries match --topic")
     return "\n".join([*head, *reversed(kept)])
 
 
@@ -518,20 +565,37 @@ def unpushed(ref: str, branch: str, heads: set, lookups: list, cwd=None) -> tupl
         # A new repo's branch has no commits yet.
         name = run("git", "symbolic-ref", "-q", "HEAD", cwd=cwd) if ref == "HEAD" else None
         return (0 if name and run("git", "for-each-ref", name, cwd=cwd) == "" else None), True
-    if held := [c for c in commits if c in heads]:
-        commits = missing(*held)
-    # An older PR, or an earlier one from a branch name used twice.
-    if commits and branch:
-        prs = gh("pr", "list", "--head", branch, "--state", "all", "--limit", "20", "--json", "headRefOid,commits") if lookups else None
+    known, listed = [c for c in commits if c in heads], set()
+    if known:
+        commits = missing(*known)
+    allowed = bool(commits and lookups and lookups.pop())
+    # By branch: an older PR, or an earlier one from a branch name used twice. By the oldest commit: a PR
+    # checked out without a branch or under another name. The commits API would miss PRs from forks.
+    for option in ("--head", "--search"):
+        value = branch if option == "--head" else (commits or [""])[-1]
+        if not commits or not value:
+            continue
+        prs = gh("pr", "list", option, value, "--state", "all", "--limit", "20", "--json", "headRefOid,commits") if allowed else None
         if prs is None:
             lookups.clear()  # after one failure, don't wait for the next
             return len(commits), False
-        lookups.pop()
+        listed |= {c["oid"] for pr in prs for c in pr["commits"]}
         if held := [c for c in commits if c in {pr["headRefOid"] for pr in prs}]:
-            commits = missing(*held)
-        if commits:
-            commits = set(commits) - {c["oid"] for pr in prs for c in pr["commits"]}
+            known += held
+            commits = missing(*known)
+        commits = commits and [c for c in commits if c not in listed]
     return None if commits is None else len(commits), True
+
+
+def rebasing(tree: str) -> str:
+    """The branch a checkout is in the middle of rebasing. Git calls it detached until that is done."""
+    for state in ("rebase-merge", "rebase-apply"):
+        path = run("git", "rev-parse", "--git-path", f"{state}/head-name", cwd=tree)
+        with contextlib.suppress(OSError):
+            name = Path(tree, path or "").read_text(encoding="utf-8").strip()
+            if name.startswith("refs/heads/"):
+                return name.removeprefix("refs/heads/")
+    return ""
 
 
 def live_worktrees(trees, prs) -> list[str]:
@@ -552,18 +616,21 @@ def live_worktrees(trees, prs) -> list[str]:
         if not os.path.isdir(tree):
             continue
         branch = run("git", "branch", "--show-current", cwd=tree) or ""
+        moving = "" if branch else rebasing(tree)
+        branch = branch or moving
         checked.add(branch)
         # Without its optional lock, git status never gets in the way of an agent committing there.
-        status = run("git", "--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain", cwd=tree)
+        status = run("git", "--no-optional-locks", "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal", cwd=tree)
         if status is None:
             out.append(f"- {redact(tree)}: git status failed, uncommitted and unpushed work NOT checked")
             continue
         changed = [redact(line.split(maxsplit=1)[-1]) for line in status.splitlines()]
-        ahead, looked = unpushed("HEAD", branch, heads, lookups, tree)
-        if changed or ahead != 0:
+        # In a rebase, the branch still has every commit. HEAD has only those done so far.
+        ahead, looked = unpushed(f"refs/heads/{moving}" if moving else "HEAD", branch, heads, lookups, tree)
+        if changed or moving or ahead != 0:
             names = f" ({', '.join(changed[:4])}{', …' if len(changed) > 4 else ''})" if changed else ""
             count, label = facts(branch, ahead, looked)
-            out.append(f"- {redact(tree)} [{redact(branch) or 'detached'}]: {len(changed)} uncommitted{names}, {count}{label}")
+            out.append(f"- {redact(tree)} [{redact(branch) or 'detached'}{', rebase in progress' if moving else ''}]: {len(changed)} uncommitted{names}, {count}{label}")
     refs = run("git", "for-each-ref", "--sort=-committerdate", "--format=%(refname:lstrip=2)%09%(committerdate:short)", "refs/heads")
     if refs is None:
         out.append("- branches without a worktree: unpushed commits NOT checked, git for-each-ref failed")
