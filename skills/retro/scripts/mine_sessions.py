@@ -33,7 +33,7 @@ SECRET = re.compile(
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
     # A label (DB_PASSWORD=, "token": , **Password:**, the secret is) or a flag (--api-key x), then a quoted or bare value.
-    r"|(?i:(?:(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_-]key)[A-Za-z0-9_]*\\?[\"'*`]*\s*(?:[:=]|\bis\b)[*`]*"
+    r"|(?i:(?:(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_-]key)[A-Za-z0-9_]*(?:\\?[\"'*`]*\s*[:=][*`]*|\\?[\"']?\s*\bis\b)"
     r"|--[\w-]*(?:password|passwd|secret|token|api-?key)\s)\s*)(?:\"[^\"]*\"|'[^']*'|\S+)"
     r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,

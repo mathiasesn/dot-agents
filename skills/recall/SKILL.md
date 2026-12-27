@@ -29,14 +29,15 @@ python3 <skill dir>/scripts/recall.py --since 7d --topic 'export|csv download'
 - `--since`: the window the user named (`30d`, `2026-06-01` or `all`), else `7d`. Never quietly narrow it.
 - `--topic`: a case-insensitive regex. Join the topic's other names with `|`: the feature, its folder, its branch, the error message. Leave it out when no topic was named.
 
-It covers this repo's Claude Code and Codex sessions, every worktree included. Per session: the user's messages and dialog answers, branches, PRs (Claude Code only), edited files and the agent's last words, which is where the work stopped. `ASKED, NOT ANSWERED` is a question dialog the user dismissed or left open. Then the live state: uncommitted and unpushed work, branches without a worktree included, the user's own PRs, and other people's PRs that a session linked. It leaves out this session, headless runs and subagents, and masks likely secrets.
+It covers this repo's Claude Code and Codex sessions, every worktree included. Sessions past the first 10 get one line plus their open questions. Per session: the user's messages and dialog answers, branches, PRs (Claude Code only), edited files and the agent's last words, which is where the work stopped. `ASKED, NOT ANSWERED` is a question dialog the user dismissed or left open. Then the live state: uncommitted and unpushed work, branches without a worktree included, the user's own PRs, and other people's PRs that a session linked. It leaves out this session, headless runs and subagents, and masks likely secrets.
 
 Act on what it reports:
 - **No sessions on the topic:** try other names once, then a wider window. Still none: say so, and brief from step 3 alone.
 - **`LOGS START`:** the window reaches further back than the logs (Claude Code deletes them after `cleanupPeriodDays`, 30 by default). Give that date in the brief, and use git and PR history for the time before.
 - **`NO CLAUDE LOGS FOUND`:** that history was not checked, which is not the same as no work done. Say so.
 - **Gone folders that may be this repo's:** name them in the brief as not covered. `--session <id>` still opens one of their sessions.
-- **`NOT checked`:** PR state is unknown. Say so, and don't take it from the logs.
+- **Other gone folders left out:** nothing ties their sessions to a repo. If some have this repo's name in their path, name those in the brief as not covered.
+- **`NOT checked`, or `not read`:** the PR state, unpushed work or log it names is unknown. Say so, and don't fill it in from the logs.
 
 ## 2. Open the sessions that matter
 

@@ -125,6 +125,11 @@ class MineSessionsTests(unittest.TestCase):
         self.assertRegex(out, r"1  /retro  \(e\.g\. a\)")
         self.assertIn("0 messages", out)
 
+    def test_keeps_prose_about_secrets(self):
+        for text in ("`GH_TOKEN` is unset in CI", "the **secret** is in the vault"):
+            with self.subTest(text):
+                self.assertEqual(m.redact(text), text)
+
     def test_masks_secrets(self):
         for text, secret in [
             ("use password: hunter2hunter2", "hunter2hunter2"),

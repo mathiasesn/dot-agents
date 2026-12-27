@@ -40,6 +40,7 @@ class RecallTests(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(self.repo)
         self.count = 0
+        self.fake_gh()  # never the real one
 
     def git(self, *args, cwd=None):
         done = subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, capture_output=True, text=True)
@@ -73,8 +74,8 @@ class RecallTests(unittest.TestCase):
     def event(self, kind, stamp=STAMP, **payload):
         return {"type": "event_msg", "timestamp": stamp, "payload": {"type": kind, **payload}}
 
-    def fake_gh(self, mine=(), others=(), commits=(), repo="me/app"):
-        """Stub GitHub, honouring the author, the state, the number and the fields asked for."""
+    def fake_gh(self, mine=(), others=(), repo="me/app"):
+        """Stub GitHub, honouring the author, the state, the branch, the number and the fields asked for."""
         calls = []
 
         def gh(*args):
@@ -82,12 +83,11 @@ class RecallTests(unittest.TestCase):
             fields = args[args.index("--json") + 1].split(",")
             if args[:2] == ("repo", "view"):
                 return {"nameWithOwner": repo}
-            if fields == ["commits"]:
-                return {"commits": [{"oid": oid} for oid in commits]}
             if args[:2] == ("pr", "view"):
                 found = [p for p in (*mine, *others) if str(p["number"]) == args[2]]
             else:
                 found = [p for p in (mine if "@me" in args else (*mine, *others)) if "open" not in args or p["state"] == "OPEN"]
+                found = [p for p in found if "--head" not in args or p["headRefName"] == args[args.index("--head") + 1]]
                 found = found[: int(args[args.index("--limit") + 1])]
             found = [{k: v for k, v in p.items() if k in fields} for p in found]
             return (found[0] if found else None) if args[1] == "view" else found
@@ -99,7 +99,7 @@ class RecallTests(unittest.TestCase):
 
     def pr(self, number, state="MERGED", branch="", title="", **extra):
         base = {"number": number, "title": title or f"change {number}", "state": state, "isDraft": False, "headRefName": branch or f"b{number}"}
-        base |= {"headRefOid": "0" * 40, "updatedAt": "2026-05-01T00:00:00Z", "author": {"login": "me"}}
+        base |= {"headRefOid": "0" * 40, "updatedAt": "2026-05-01T00:00:00Z", "author": {"login": "me"}, "commits": []}
         return {**base, "mergeable": "MERGEABLE", "reviewDecision": "", "statusCheckRollup": [{"conclusion": "SUCCESS"}], **extra}
 
     def test_only_this_repos_attended_work_in_the_window(self):
@@ -276,14 +276,24 @@ class RecallTests(unittest.TestCase):
         self.log(
             "a",
             self.row("push it"),
-            self.row("done", kind="assistant", timestamp="2026-06-02T12:00:00.000Z"),
+            self.row("done", kind="assistant", timestamp="2026-06-02T13:00:00.000Z"),
             queued("do NOT push anything", "2026-06-02T11:00:00.000Z"),
             queued("push it", "2026-06-02T11:00:00.000Z"),
+            queued("go on", "2026-06-02T11:00:00.000Z"),
+            queued("go on", "2026-06-02T12:00:00.000Z"),
+            queued("typed twice", "2026-06-02T12:00:00.000Z"),
             queued("from another agent", "2026-06-02T11:00:00.000Z", "peer"),
+            # One of the two is logged again when it is delivered.
+            self.row("go on", timestamp="2026-06-02T12:30:00.000Z", promptSource="queued"),
+            self.row("typed twice", timestamp="2026-06-02T14:00:00.000Z", promptSource="typed"),
         )
         _, out = self.recall("--session", "a")
         self.assertLess(out.index("do NOT push anything"), out.index("agent: done"))
-        self.assertEqual(out.count("push it"), 1)
+        # The same words sent earlier are another message.
+        self.assertIn("06-02T10:00 USER: push it", out)
+        self.assertIn("06-02T11:00 USER: push it", out)
+        self.assertEqual(out.count("go on"), 2)
+        self.assertEqual(out.count("typed twice"), 2)
         self.assertNotIn("another agent", out)
 
     def dialog(self, name, *after, result=None):
@@ -310,9 +320,18 @@ class RecallTests(unittest.TestCase):
                         self.assertIn(shown, block)
                     else:
                         self.assertNotIn("Drop the old table?", block)
-        # What the user typed next settles it for the digest.
-        self.dialog("open", self.row("leave the table alone"))
-        self.assertNotIn("NOT ANSWERED", self.recall()[1].split("### open ")[1].split("###")[0])
+        # What the user sent next settles it for the digest, unless it only steers the tool.
+        for text, settled in [("leave the table alone", True), ("/ship-spec drop it", True), ("/effort high", False), ("/clear", False)]:
+            with self.subTest(text):
+                self.dialog("open", self.row(text))
+                block = self.recall()[1].split("### open ")[1].split("###")[0]
+                self.assertEqual("NOT ANSWERED" not in block, settled)
+
+    def test_open_questions_of_sessions_shown_by_title_only(self):
+        self.dialog("asking")
+        self.log("newer", self.row("fix the docs", timestamp="2026-06-03T10:00:00.000Z"))
+        rest = self.recall("--limit", "1")[1].split("open questions only")[1]
+        self.assertIn("- asking 2026-06-02\n  - 06-02T10:00 ASKED, NOT ANSWERED: Drop the old table?\n", rest)
 
     def test_a_short_reply_to_the_last_words_is_shown(self):
         ask = self.row("Shall I push it?", kind="assistant")
@@ -393,7 +412,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual([line.split(" [")[0] for line in out[:-1]], ["- #9 draft", "- #8 merged", "- #5 merged", "- #4 open"])
         self.assertIn("mergeable; no review decision; checks: 1 success", out[0])
         self.assertIn("by bob", out[3])
-        self.assertEqual(out[-1], "- could not be read, check by hand: #2")
+        self.assertEqual(out[-1], "- not read, check by hand: #2")
         self.assertIn("#6 merged", r.live_prs(fetched, set(), re.compile("csv"), "2026-06-01")[0])
         self.assertEqual(r.live_prs([], set(), None, "2026-06-01"), ["- none"])
         # The slow fields are only asked for where they are shown.
@@ -431,12 +450,60 @@ class RecallTests(unittest.TestCase):
         self.git("switch", "-q", "main")
         self.assertIn("- branch forgotten, not checked out: 2 commits on no remote", r.live_worktrees(trees, [])[0])
         # Its PR was merged and its remote branch deleted: only what the PR never had is unpushed.
-        pr = self.pr(7, branch="forgotten")
-        del pr["author"]
-        self.fake_gh(commits=[first])
-        self.assertIn("1 commits on no remote", r.live_worktrees(trees, [pr])[0])
-        pr["headRefOid"] = self.git("rev-parse", "forgotten")
-        self.assertEqual(r.live_worktrees(trees, [pr]), ["- every worktree and branch is clean and pushed"])
+        clean = ["- every worktree and branch is clean and pushed"]
+        tip = self.git("rev-parse", "forgotten")
+        # Rebased since: the PR still lists the commit, but its last one is not in this branch.
+        self.fake_gh([self.pr(7, branch="forgotten", commits=[{"oid": first}])])
+        self.assertIn("1 commits on no remote", r.live_worktrees(trees, [])[0])
+        # An older PR than those already read, behind a newer one from the same branch name.
+        self.fake_gh([self.pr(9, "CLOSED", branch="forgotten"), self.pr(7, branch="forgotten", headRefOid=tip)])
+        self.assertEqual(r.live_worktrees(trees, []), clean)
+        with mock.patch.object(r, "LOOKUP_LIMIT", 0):
+            out = r.live_worktrees(trees, [])
+        self.assertIn("2 commits on no remote", out[0])
+        self.assertIn("only 0 branches were looked up", out[-1])
+        # After gh failed once, it is not asked again for every branch.
+        calls = self.fake_gh()
+        self.assertIn("2 commits on no remote", r.live_worktrees(trees, None)[0])
+        self.assertEqual(calls, [])
+        # Someone else's PR, checked out under another name, needs no lookup. Work on top of it is still unpushed.
+        self.fake_gh()
+        self.assertEqual(r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=tip)]), clean)
+        self.assertIn("1 commits on no remote", r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=first)])[0])
+
+    def test_a_failed_git_check_is_never_clean(self):
+        self.commit("init")
+        self.git("branch", "loose")
+        run = r.run
+        for command, lines in [("rev-list", ["[main]: 0 uncommitted, unpushed commits NOT checked", "branch loose, not checked out: unpushed commits NOT checked"]),
+                               ("for-each-ref", ["branches without a worktree: unpushed commits NOT checked"])]:  # fmt: skip
+            with self.subTest(command), mock.patch.object(r, "run", lambda *cmd, command=command, **kw: None if command in cmd else run(*cmd, **kw)):
+                out = "\n".join(r.live_worktrees([str(self.repo)], []))
+                for line in lines:
+                    self.assertIn(line, out)
+
+    def test_other_worktrees_are_not_written_to(self):
+        (self.repo / "a.txt").write_text("x")
+        self.git("add", "a.txt")
+        self.commit("init")
+        os.utime(self.repo / "a.txt", (1_700_000_000, 1_700_000_000))
+        index = (self.repo / ".git/index").read_bytes()
+        r.live_worktrees([str(self.repo)], [])
+        self.assertEqual((self.repo / ".git/index").read_bytes(), index)
+
+    def test_names_in_the_live_state_are_masked(self):
+        token = "ghp_" + "a1B2" * 9
+        self.commit("init")
+        (self.repo / f"{token}.txt").write_text("x")
+        self.git("switch", "-q", "-c", f"on/{token}")
+        self.git("branch", f"off/{token}")
+        tree = self.tmp / token
+        self.git("worktree", "add", "-q", "-b", "other", str(tree))
+        (tree / "new.txt").write_text("x")
+        self.fake_gh([self.pr(7, "OPEN", branch=f"pr/{token}")])
+        _, out = self.recall(live=True)
+        self.assertNotIn("a1B2", out)
+        self.assertGreaterEqual(out.count("[masked]"), 5)
 
     def test_many_unpushed_branches_are_cut(self):
         self.commit("init")
@@ -445,6 +512,112 @@ class RecallTests(unittest.TestCase):
         out = r.live_worktrees([str(self.repo)], [])
         self.assertEqual(sum("not checked out" in line for line in out), r.BRANCH_LIMIT)
         self.assertIn("older branches", out[-1])
+
+    def test_linked_prs_of_every_session_are_read(self):
+        for n, repo in ((41, "me/app"), (42, "me/app"), (43, "x/y")):
+            self.log(f"s{n}", self.row(f"review {n}"), {"type": "pr-link", "timestamp": STAMP, "prNumber": n, "prRepository": repo})
+        self.fake_gh(others=[self.pr(n, "OPEN", author={"login": "bob"}) for n in (41, 42, 43)])
+        live = self.recall("--limit", "1", live=True)[1].split("## Live now: PRs")[1]
+        self.assertIn("- #41 open", live)
+        self.assertIn("- #42 open", live)
+        self.assertNotIn("#43", live)  # another repo's PR with that number
+        with mock.patch.object(r, "LINKED_LIMIT", 1):
+            self.assertIn("- not read, check by hand: #41", self.recall(live=True)[1])
+
+    def test_the_newest_pr_names_a_branch_used_twice(self):
+        prs = [{k: v for k, v in self.pr(n, state, branch="main").items() if k != "author"} for n, state in ((9, "OPEN"), (7, "MERGED"))]
+        (self.repo / "new.txt").write_text("x")
+        self.assertIn("PR #9 open", r.live_worktrees([str(self.repo)], prs)[0])
+
+    def test_origin_comes_before_other_remotes(self):
+        self.git("remote", "add", "a-fork", "github.com:you/app.git")
+        self.assertEqual(r.repo_slugs(), ["me/app", "you/app"])
+
+    def test_short_commands_are_requests(self):
+        command = "<command-name>/{}</command-name>"
+        self.log("a", self.row(command.format("prs")), self.row(command.format("effort")), self.row("ok"))
+        _, out = self.recall()
+        self.assertIn("USER: /prs\n", out)
+        self.assertNotIn("/effort", out)
+
+    def test_a_topic_matches_across_line_breaks(self):
+        self.log("a", self.row("the csv\ndownload"))
+        self.codex("cx", self.repo, self.event("user_message", message="the csv  download"))
+        self.assertIn("2 sessions on the topic, of 2", self.recall("--topic", "csv download")[1])
+
+    def test_titles(self):
+        self.log("auto", self.row("hello there"), {"type": "ai-title", "aiTitle": "Speed up exports"})
+        self.log("named", self.row("hello there"), {"type": "custom-title", "customTitle": "payments"}, {"type": "ai-title", "aiTitle": "Other"})
+        _, out = self.recall()
+        self.assertRegex(out, r"### auto .*  Speed up exports\n")
+        self.assertRegex(out, r"### named .*  payments\n")
+        self.assertIn("1 sessions on the topic", self.recall("--topic", "payments")[1])
+
+    def test_a_fork_older_than_its_original_never_hides_the_start(self):
+        shared = [self.row("the goal"), self.row("the decision")]
+        for name, mtime, text in (("fork", 1_800_000_000, "only in the fork"), ("orig", 1_800_000_100, "went on")):
+            self.log(name, *shared, self.row(text))
+            os.utime(self.tmp / f"claude/projects/p/{name}.jsonl", (mtime, mtime))
+        _, out = self.recall()
+        self.assertEqual(out.count("the goal"), 1)
+        self.assertIn("note: shares log rows, shown only there: 2 with fork", out)
+        _, out = self.recall("--session", "orig")
+        for text in ("the goal", "the decision", "went on"):
+            self.assertIn(text, out)
+        self.assertNotIn("note:", out)
+
+    def test_only_edits_that_happened_are_listed(self):
+        def edit(name, path, key="file_path"):
+            return {"type": "tool_use", "id": path, "name": name, "input": {key: str(self.repo / path)}}
+
+        def result(path, failed):
+            return {"type": "tool_result", "tool_use_id": path, "is_error": failed, "content": "x"}
+
+        edits = [edit("Edit", "done.py"), edit("Write", "rejected.py"), edit("NotebookEdit", "plot.ipynb", "notebook_path")]
+        results = [result("done.py", False), result("rejected.py", True), result("plot.ipynb", False)]
+        self.log("a", self.row("go for it"), self.row("", kind="assistant", message={"content": edits}), self.row("", message={"content": results}))
+        self.assertIn("edited: done.py, plot.ipynb\n", self.recall()[1])
+
+    def test_an_unreadable_log_is_named_not_fatal(self):
+        self.log("a", self.row("asked here"))
+        self.codex("cx", self.repo)
+        projects, sessions = self.tmp / "claude/projects/p", self.tmp / "codex/sessions"
+        for folder in (projects, sessions):
+            (folder / "dangling.jsonl").symlink_to(self.tmp / "nowhere")
+        for folder in (projects / "folder.jsonl", sessions / "folder.jsonl"):
+            folder.mkdir()
+            (folder / "x").write_text("x")  # some file systems give an empty folder size 0
+        code, out = self.recall()
+        self.assertEqual(code, 0)
+        self.assertIn("asked here", out)
+        self.assertIn("said in cx", out)
+        self.assertIn("4 logs could not be read, so NOT checked", out)
+
+    def test_an_empty_log_says_nothing_about_how_far_back_they_reach(self):
+        self.log("a", self.row("hello there"))
+        self.log("empty")
+        os.utime(self.tmp / "claude/projects/p/empty.jsonl", (1_700_000_000, 1_700_000_000))
+        self.assertIn("LOGS START", self.recall()[1])
+
+    def test_gone_folders_with_the_repos_name_are_named(self):
+        self.log("a", self.row("hello there", cwd=self.tmp / "gone/app-fix"))
+        self.log("b", self.row("hello there", cwd=self.tmp / "gone/apple"))
+        _, out = self.recall()
+        self.assertIn("2 other gone folders", out)
+        self.assertIn(f"1 of them have its name in their path: {self.tmp}/gone/app-fix\n", out)
+
+    def test_the_digest_keeps_the_last_messages_and_the_end_of_the_last_words(self):
+        self.log("a", *(self.row(f"message {i}") for i in range(6)), self.row(f"{'x ' * 600}Shall I push it?", kind="assistant"))
+        self.log("b", self.row("hello there"), self.row("subagent words", kind="assistant", isSidechain=True))
+        _, out = self.recall()
+        for i, shown in enumerate((True, False, False, True, True, True)):
+            self.assertEqual(f"message {i}" in out, shown)
+        self.assertIn("Shall I push it?", out)
+        self.assertNotIn("subagent words", out)
+
+    def test_annotations_are_not_run(self):
+        # str | None fails on Python 3.9, which plain python3 still is on some machines.
+        self.assertEqual(r.run.__annotations__["return"], "str | None")
 
     def test_outside_a_repo(self):
         os.chdir(self.other)
