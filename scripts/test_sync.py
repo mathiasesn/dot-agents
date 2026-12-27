@@ -216,6 +216,10 @@ class SyncTest(unittest.TestCase):
         self.assertIn("instructions/REVIEW.md", rule)
         self.assertNotIn("## Live test is mandatory", rule)
 
+    def test_pi_links_distinct_names_in_same_parent(self):
+        self.sync("--only", "pi", env={"PI_CODING_AGENT_DIR": str(self.repo)})
+        self.assertEqual((self.repo / "prompts").readlink(), self.repo / "commands")
+
     def test_pi_repairs_links_after_repo_moves(self):
         old = self.home / "old"
         (old / "scripts").mkdir(parents=True)
