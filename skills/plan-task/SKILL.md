@@ -40,7 +40,7 @@ Run it as written: `uv run` would load `uv.toml` and `.venv` from the repo, whic
 You don't need to read the script. It asks origin for the base, and prints the base branch and SHA, the specs directory, existing specs, Jira keys, and
 the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
 each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
-Next turn, fetch the other keys on the `Jira:` line (a `possible` one may not be a ticket) and the GitHub
+Next turn, fetch the other keys on the `Jira:` line (skip a `possible` one that is no ticket, such as UTF-8) and the GitHub
 issues that the PR or issue text links (`gh issue view <n> --json title,body,comments`). Read the parent
 epic's comments, the linked tickets the task depends on, and the existing specs that cover the same area.
 
@@ -139,10 +139,10 @@ ask again, and say how many are left.
 ### 5. Check and hand over
 
 ```bash
-python3 -I <this skill's dir>/scripts/plan.py check <spec path>
+python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 ```
 
-Pass the same `--base` as in step 1. Then, in one edit:
+`<SHA>` is the one `gather` printed, so the spec is checked against the code you read. Then, in one edit:
 
 - fix everything under `FIX`;
 - compare each cited line with what the spec claims about it, and correct the claim or the citation;
@@ -194,8 +194,8 @@ Anything the user raises becomes a new open question: return to step 4.
 | Symptom | Fix |
 | --- | --- |
 | `not inside a git repository` | Ask which repo the task targets, then `cd` there |
-| `(not a branch on origin)` after the base | Fine for a tag, a SHA or a local branch you named. Otherwise ask which branch the work starts from, and pass it as `--base` |
-| `NOT READ: git ...` | Origin can't be read (offline, or no access), so the base can be old: say so at hand-over |
+| `origin can't be read` | Ask the user to fix the access. If they want to go on without it, run it again with `--base origin/main`, and say at hand-over that the base can be old |
+| `NO SPECS FOLDER` | Fix the reason shown, or use the fallback folder in step 3 |
 | `NOT READ: gh ...` | If `gh` is logged out, ask the user to run `! gh auth login`; meanwhile list the PR context as an open question |
 | A Jira ticket can't be fetched | Ask the user to paste its text; keep its key in Problem / Why |
 | `python3` is older than 3.11 | Use a newer one by name (`python3.12 -I ...`), or ask the user to install it. Never `uv run` it |

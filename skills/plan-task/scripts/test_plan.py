@@ -36,11 +36,14 @@ def thread(body, line, old, total):
 
 gh_error = ''  # what gh says when it can't answer anything
 no_threads = False
+no_fetch = False
 pr_state = 'OPEN'
 calls = []
 
 
 def fake_run(*cmd):
+    if no_fetch and cmd[:2] == ('git', 'fetch'):
+        return subprocess.CompletedProcess(cmd, 1, '', 'disk full')
     if cmd[0] != 'gh':
         return real_run(*cmd)
     calls.append(' '.join(cmd))
@@ -67,6 +70,15 @@ def fake_run(*cmd):
 
 def g(*a):
     return subprocess.run(['git', *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def stops(*args):
+    """The message a command stops with."""
+    try:
+        cli(*args)
+    except SystemExit as e:
+        return str(e.code)
+    raise AssertionError(f'{args} should stop')
 
 
 def cli(*args):
@@ -132,17 +144,22 @@ with tempfile.TemporaryDirectory() as d:
 
     # From a worktree the specs go to the main checkout, ignored, and an existing .gitignore is kept.
     specs = Path(d, 'repo', 'specs')
+    no_fetch = True
+    for args in ((), ('--base', 'main')):
+        assert stops('gather', f'{d}/out', *args) == f"origin/main is at {new[:9]}, which can't be fetched: disk full"
+    no_fetch = False
     g('config', 'fetch.prune', 'true')
     g('update-ref', 'refs/remotes/origin/old', old)
     refs = g('for-each-ref')
     code, out = cli('gather', f'{d}/out', '#5')
     assert f'Base: origin/main at {new}\n' in out and g('for-each-ref') == refs, 'the refs here are never changed, whatever the config says'
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
-    assert 'Jira: possible, from the branch or title: ABC-12; also mentioned: ABC-9\n' in out, out
+    assert 'Jira: possible, from the branch or title: ABC-12; possible, from the text: ABC-9, ISO-8601\n' in out, out
     assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
     assert 'app/api.py:7 (resolved, outdated)\n**bo**: second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
+    assert 'Jira: ABC-9; possible, from the branch or title: ABC-12; possible, from the text: ISO-8601\n' in cli('gather', f'{d}/out', '#5', 'ABC-9')[1]
     assert '## PR #5' in cli('gather', f'{d}/out')[1], 'the PR of the branch is read without naming it'
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
@@ -173,11 +190,11 @@ with tempfile.TemporaryDirectory() as d:
     g('checkout', '-q', '-b', 'stacked', 'origin/main')
     g('push', '-q', 'origin', 'stacked')
     note = ' has commits that are not on origin. To start from those: --base refs/heads/stacked\n'
-    assert note not in cli('gather', f'{d}/out', '--base', 'stacked')[1]
+    assert note not in cli('gather', f'{d}/out', '--base', 'stacked')[1] + cli('gather', f'{d}/out')[1]
     pushed = g('rev-parse', 'HEAD')
     ahead = commit('app/more.py', 'more = 1\n')
     assert f'The local stacked ({ahead[:9]}){note}Base: origin/stacked at {pushed}\n' in cli('gather', f'{d}/out', '--base', 'stacked')[1]
-    assert f'Base: refs/heads/stacked (not a branch on origin) at {ahead}\n' in cli('gather', f'{d}/out', '--base', 'refs/heads/stacked')[1]
+    assert f'Base: refs/heads/stacked (from this repository, not from origin) at {ahead}\n' in cli('gather', f'{d}/out', '--base', 'refs/heads/stacked')[1]
     assert '## PR #5' not in cli('gather', f'{d}/out')[1]
     g('checkout', '-q', 'abc-12-export')
     g('push', '-q', 'origin', 'abc-12-export')
@@ -195,7 +212,7 @@ with tempfile.TemporaryDirectory() as d:
     # Deleted on origin, with its old ref still here.
     g('-C', '../other', 'push', '-q', 'origin', ':development')
     assert 'origin/development' in g('for-each-ref') and f'Base: origin/main at {new}\n' in cli('gather', f'{d}/out')[1]
-    assert f'Base: origin/development (not a branch on origin) at {old}\n' in cli('gather', f'{d}/out', '--base', 'origin/development')[1]
+    assert f'Base: origin/development (from this repository, not from origin) at {old}\n' in cli('gather', f'{d}/out', '--base', 'origin/development')[1]
     g('-C', '../origin.git', 'branch', '-m', 'main', 'trunk')
     assert f'Base: origin/trunk at {new}\n' in cli('gather', f'{d}/out')[1], 'the default branch of origin'
     g('-C', '../origin.git', 'branch', '-m', 'trunk', 'main')
@@ -212,19 +229,24 @@ with tempfile.TemporaryDirectory() as d:
     previous = g('rev-parse', 'HEAD~1')
     g('remote', 'set-head', 'origin', 'main')
     for name in ('HEAD~1', 'HEAD^', '@~1'):
-        assert f'Base: {name} (not a branch on origin) at {previous}\n' in cli('gather', f'{d}/out', '--base', name)[1], name
+        assert f'Base: {name} (from this repository, not from origin) at {previous}\n' in cli('gather', f'{d}/out', '--base', name)[1], name
     os.rename('../origin.git', '../gone.git')
-    for args in ((), ('--base', 'main')):
-        out = cli('gather', f'{d}/out', *args)[1]
-        assert 'NOT READ: git ls-remote --symref origin: fatal' in out and 'Base: origin/' in out and f' at {new}\n' in out, out
+    assert stops('gather', f'{d}/out').startswith("origin can't be read: fatal: ") and '--base origin/main' in stops('gather', f'{d}/out')
+    for name in ('HEAD', 'HEAD~1', 'main', 'origin/main'):
+        out = cli('gather', f'{d}/out', '--base', name)[1]
+        assert out.startswith('NOT READ: git ls-remote') and f"\nBase: {name} (from this repository, not from origin) at {g('rev-parse', name)}\n" in out, out
+    assert stops('gather', f'{d}/out', '--base', 'gone') == 'no such base: gone'
     os.rename('../gone.git', '../origin.git')
 
     spec = specs / 'x.md'
     (specs / 'older.md').write_text('old\n')
 
-    def checked(text, *args):
+    def checked(text, base='origin/main'):
         spec.write_text(text)
-        return cli('check', str(spec), *args)
+        return cli('check', str(spec), '--base', base)
+
+    assert stops('check', str(specs / 'gone.md'), '--base', 'HEAD').startswith('cannot read the spec: ')
+    assert stops('check', str(specs / 'older.md'), '--base', 'gone') == 'no such commit: gone'
 
     code, out = checked(SPEC.replace('\ng\n', '\nOn node:22, ~15:30 or 2026-01-02T10:00+02:00.\n'))
     assert code == 0 and 'FIX' not in out and 'NOT CHECKED' not in out, out
@@ -285,7 +307,7 @@ with tempfile.TemporaryDirectory() as d:
         ('localhost:3000', 'localhost:3000  |  no such path'),
         ('specs/older.md:12', 'specs/older.md:12  |  no such path'),
     ):
-        code, out = checked(plain.replace('\ng\n', f'\n- **see _`{cite}`_** and\n'), '--base', 'HEAD')
+        code, out = checked(plain.replace('\ng\n', f'\n- **see _`{cite}`_** and\n'), 'HEAD')
         assert code == 0 and f'\n- {want}' in out, (cite, out)
         if cite in ('app/api.py:2', 'app/node_modules/h3/index.mjs:71'):
             os.chdir('app')
@@ -294,10 +316,10 @@ with tempfile.TemporaryDirectory() as d:
 
     # Common ways to write one that is not read are shown as written.
     for cite in ('app/api.py:99', '(app/api.py:99)', '[x](app/api.py:99)', '**app/api.py**:99', '`app/api.py`:99', '`app/api.py#L99`', 'app/api.py:L99',
-                 '`app/api.py:2:99`', '`app/api.py:2,99`', '`app/api.py:99:return`', 'gone.py:99', '`app/{id}.py`:99', 'file.md:99`'):
-        code, out = checked(plain.replace('\ng\n', f'\nsee {cite} here\n'), '--base', 'HEAD')
+                 '`app/api.py:2:99`', '`app/api.py:2,99`', '`app/api.py:99:return`', 'gone.py:99', '`app/{id}.py`:99', 'file.md:99`', 'Evidence:app/api.py:99', '**Evidence**:app/api.py:99', 'see:`app/api.py`:99', 'note#1:app/api.py:99'):
+        code, out = checked(plain.replace('\ng\n', f'\nsee {cite} here\n'), 'HEAD')
         assert code == 0 and f'- {cite}  |  not `path:line` in backticks' in out, (cite, out)
-    for text in ('postgres:16', '`21:00`, 22 people', '{"a":1, "b":22}', 'http://localhost:3000/L', '`app/b.py`: #12', 'v1.2.3', 'and/or 3:1', '`app/run localhost:3000`', '`app/run --bind 0.0.0.0:80`', 'https://o.r/' + 'a/' * 50000, './' * 50000, 'a.' * 50000 + '::'):
+    for text in ('postgres:16', '`21:00`, 22 people', '{"a":1, "b":22}', 'http://localhost:3000/L', '`app/b.py`: #12', 'v1.2.3', 'and/or 3:1', 'o/r#12', '`#FFF`/`#000`', '`app/run localhost:3000`', '`app/run --bind 0.0.0.0:80`', 'https://o.r/' + 'a/' * 50000, './' * 50000, 'a.' * 50000 + '::'):
         code, out = checked(plain.replace('\ng\n', f'\nsee {text}.\n'))
         assert code == 0 and 'NOT CHECKED' not in out, text
 
@@ -335,11 +357,11 @@ with tempfile.TemporaryDirectory() as d:
         assert code == 1 and want in out, (want, out)
 
     # A misspelled name without a line number is shown.
-    assert 'write the full path): app/new.py, gone.py\n' in checked(SPEC.replace('\ng\n', '\n`gone.py`, `obj.attr`, `/tmp/x.py`\n'))[1]
+    assert 'write the full path): app/new.py, gone.py\n' in checked(SPEC.replace('\ng\n', '\n`gone.py`, `obj.attr`, `/tmp/x.py`, `app/b.go()`, `app/*.py`\n'))[1]
 
     # Files, new ones too, and folders are compared with the open PRs. Without that section, all the spec names are.
     for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/', [14]), ('fresh/*.py', [14]), ('fresh/**/*.py', [14]),
-                      ('fresh/or*.py', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
+                      ('fresh/or*.py', [14]), ('fresh/{orch,x}.py', [14]), ('fresh/sub/{a,b}.py', []), ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', []), ('`fresh/orch.py`', [14]), ('app/{[id],x}/page.ts', [7, 13, 15]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
                       ('test_fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('**/', []), ('./', []), ('/', [])):
         out = checked(SPEC.replace('app/api.py` and new `app/new.py', name))[1]
         assert [n for n in (7, 9, 11, 13, 14, 15) if f'open PR #{n} ' in out] == prs, (name, out)
@@ -379,9 +401,9 @@ with tempfile.TemporaryDirectory() as d:
     Path('specs').mkdir()
     Path('specs/design.md').write_text('x\n')
     os.symlink('gone', 'specs/.#design.md')
-    out = cli('gather', f'{d}/out')[1]
+    out = cli('gather', f'{d}/out', '#5')[1]
     os.unlink('specs/.#design.md')
-    assert f'Specs: {d}/new/specs/plan-task\n' in out and 'existing, newest first (1): ../design' in out, out
+    assert f'Specs: {d}/new/specs/plan-task\n' in out and 'existing, newest first (1): ../design\n' in out.split('Discussion')[0], out
     assert g('status', '--porcelain', '-uall') == '?? specs/design.md', 'a file not in git yet is not hidden'
 
     # Nothing is written through a link in the repository.
@@ -392,14 +414,13 @@ with tempfile.TemporaryDirectory() as d:
     os.replace('specs/plan-task/new', 'specs/plan-task/.gitignore')
     assert 'NOT IGNORED BY GIT: add' in cli('gather', f'{d}/out')[1]
     os.rename('specs', 'moved')
-    for make, want in ((lambda: os.symlink(outside, 'specs'), 'is outside the repository'), (lambda: Path('specs').write_text('x'), 'no specs folder: ')):
+    for make, want in ((lambda: os.symlink(outside, 'specs'), 'is outside the repository'),
+                       (lambda: (Path('specs').mkdir(), os.symlink(outside, 'specs/plan-task')), 'is outside the repository'),
+                       (lambda: Path('specs').write_text('x'), 'NO SPECS FOLDER: ')):
         make()
-        try:
-            cli('gather', f'{d}/out')
-            raise AssertionError(want)
-        except SystemExit as e:
-            assert want in str(e.code)
-        os.unlink('specs')
+        out = cli('gather', f'{d}/out', '#5')[1]
+        assert want in out and '## PR #5' in out, out
+        os.rename('specs', f'{d}/used-{len(os.listdir(d))}')
     assert (outside / 'rc').read_text() == 'export A=1\n' and os.listdir(outside) == ['rc']
 
     # Notes a project tracks in specs/, and the lines of its own .gitignore, are kept.
@@ -423,6 +444,14 @@ with tempfile.TemporaryDirectory() as d:
         os.rename('specs', 'moved')
     cli('gather', f'{d}/out')
     assert Path('specs').is_dir()
+    # As a link to another ignored folder.
+    os.rename('specs', 'moved/specs')
+    os.symlink('moved/specs', 'specs')
+    Path('specs/one.md').write_text('x\n')
+    Path('moved/.gitignore').write_text('*\n')
+    Path('moved/other.md').write_text('x\n')
+    out = cli('gather', f'{d}/out')[1]
+    assert f'Specs: {d}/notes/moved/specs\n  existing, newest first (1): one\n' in out, out
 
     # Specs go inside a bare repository, so they outlive a worktree and two repositories in one folder don't share them. In a mirror clone the local
     # branches are kept as they are.
@@ -447,6 +476,11 @@ with tempfile.TemporaryDirectory() as d:
     g('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', f'{d}/origin.git', 'sub')
     os.chdir('sub')
     assert f'Specs: {d}/own/sub/specs\n' in cli('gather', f'{d}/out')[1]
+    # specs/ is itself a submodule: its files are the project's own.
+    os.chdir(f'{d}/new')
+    g('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', f'{d}/origin.git', 'specs')
+    assert f'Specs: {d}/new/specs/plan-task\n' in cli('gather', f'{d}/out')[1]
+    assert g('-C', 'specs', 'status', '--porcelain') == ''
     os.chdir('/')
 
 print('ok')
