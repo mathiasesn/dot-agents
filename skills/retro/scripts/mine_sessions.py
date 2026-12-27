@@ -36,8 +36,11 @@ PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
 # A type hint: str, str | None, Dict[str, str]. From the first bracket to the last is one piece: matching each pair can take forever.
 NAMES = r"[\w.]+(?:\s*\|\s*[\w.]+)*"
 TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
-# What code reads or compares instead of a secret. A default value after the name can be one.
-NOT_A_VALUE = r"(?!None(?:[\s,;:)]|\Z)|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[][\"'][^\"'\n]*[\"'][)\]](?:[\s,;:)]|\Z))"
+QUOTED = r"(?:\"[^\"]*\"|'[^']*')"
+# None and an environment lookup are no secret, but a default inside the lookup or after "or" can be one.
+NO_SECRET = r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]" + QUOTED + r"[)\]])(?=[\s,;:)]|\Z)(?!\s+or\s)"
+LOOKUP = r"os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[](?:" + QUOTED + r"|[^)\]\n\"']){0,200}[)\]]"
+VALUE = r"(?!" + NO_SECRET + r")(?:(?:(?:None|" + LOOKUP + r")\s+or\s+)+" + QUOTED + "|" + LOOKUP + "|" + QUOTED + r"|\S+)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
@@ -53,9 +56,8 @@ SECRET = re.compile(
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
-    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?:`*(?![*`])|[*`]+(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)" + NOT_A_VALUE + r"(?:\"[^\"]*\"|'[^']*'|\S+)"
-    r"|://[^/\s:@]*:[^/\s@]+@",
+    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=|\s*" + TYPE + r"\s*=\s*" + NO_SECRET + r")(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?)"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)" + VALUE + r"|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -112,7 +114,8 @@ def normalise(text: str) -> str:
 
 
 def redact(text: str) -> str:
-    return SECRET.sub("[masked]", text)
+    # "is the token expired?" is still a question when its last word is masked.
+    return SECRET.sub(lambda m: "[masked]" + ("?" if re.search(r"\?[^\w\s]*\Z", m[0]) else ""), text)
 
 
 def dialog_answers(row: dict):

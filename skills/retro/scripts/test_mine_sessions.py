@@ -165,6 +165,11 @@ class MineSessionsTests(unittest.TestCase):
             "password = None",
             'token = os.environ["GH_TOKEN"]',
             'token = os.getenv("GH_TOKEN")',
+            'token: str = os.getenv("GH_TOKEN")',
+            "def f(token: str | None = None):",
+            "`GH_TOKEN`: a token with repo scope",
+            "`API_KEY`: the key the server reads",
+            "- **`.secrets`**: the file",
         ):
             with self.subTest(text):
                 self.assertEqual(m.redact(text), text)
@@ -210,6 +215,11 @@ class MineSessionsTests(unittest.TestCase):
             ('password: list[str] | dict[str, str] | None = "fakevalue1"', "fakevalue1"),
             ('password: Annotated[str, Field(min_length=8)] = "fakevalue1"', "fakevalue1"),
             ('token = os.getenv("TOKEN","fakevalue1")', "fakevalue1"),
+            ('password = os.getenv("DB_PASSWORD", "fakevalue1")', "fakevalue1"),
+            ('password: str = os.environ.get("PW", "a) fakevalue1")', "fakevalue1"),
+            ('password = None or "fakevalue1"', "fakevalue1"),
+            ('password = os.environ["A"] or os.getenv("B") or "fakevalue1"', "fakevalue1"),
+            ("`DB_PASSWORD`: `fakevalue`", "fakevalue"),
             ("password: None-fakevalue1", "fakevalue1"),
             ("login --password = fakevalue1", "fakevalue1"),
             ("login --password=fakevalue1", "fakevalue1"),
@@ -246,6 +256,8 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("secret_" * 5_000)
         m.redact("token: str[]" * 5_000)
         m.redact("password: " + "a[]|" * 5_000)
+        m.redact('token = os.getenv("a" ' * 3_000)
+        m.redact("token: None or " * 5_000)
         self.assertLess(time.perf_counter() - start, 2)
 
     def test_empty_period_and_missing_root(self):

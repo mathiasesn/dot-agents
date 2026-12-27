@@ -54,16 +54,14 @@ HOUSEKEEPING = re.compile(
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
 NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
-# Code, where a question mark asks nothing.
-CODE = re.compile(r"(```|~~~).*?(?:\1|\Z)|`[^`\n]*`", re.DOTALL)
-SENTENCE = re.compile(r"\S(?:[^.!?]|[.!?](?![*_)]*(?:\s|\Z)))*(?:[.!?][*_)]*|\Z)")
-# A question the agent goes on to answer itself, or a single word: "Honestly? Not much."
-RHETORICAL = re.compile(r"\W*(?:(?:why|how|hvorfor|hvordan)\b|\S+\Z)", re.IGNORECASE)
-# A line of a list of options: a bullet, a number, a table row, or indented under one.
-OPTION = re.compile(r"\s+\S|[-*•]\s|\||\**\(?(?:\d{1,2}|[A-Za-z])[.)]")
+# Code, where a question mark asks nothing. A fence starts its line.
+CODE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`", re.DOTALL | re.MULTILINE)
+# A question mark at the end of a word, quotes and emphasis included. A URL's is not.
+ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
 HIDDEN = ("copied", "elsewhere", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
+ELSEWHERE = " (the user replied elsewhere)"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
 SUMMARY_CHARS = 4000
@@ -142,7 +140,8 @@ def excerpt(text: str, topic, width: int, tail: bool = False) -> str:
 def worktrees() -> tuple[list[str], list[str]]:
     """Return (the checkouts, the folders of a bare repo that sessions may also run in)."""
     trees, hubs = [], []
-    for block in (run("git", "worktree", "list", "--porcelain") or "").split("\n\n"):
+    listed = run("git", "worktree", "list", "--porcelain")
+    for block in (listed or "").split("\n\n"):
         first, *facts = block.splitlines() or [""]
         path = first.removeprefix("worktree ")
         if "bare" in facts:
@@ -152,6 +151,8 @@ def worktrees() -> tuple[list[str], list[str]]:
         elif path:
             trees.append(path)
     trees += filter(None, [run("git", "rev-parse", "--show-toplevel")])
+    if listed is None and trees:
+        print("other worktrees NOT checked, nor the sessions in them: git worktree list failed")
     return list(dict.fromkeys(trees)), hubs
 
 
@@ -189,14 +190,18 @@ def repo_path(target: str, roots, folders=()) -> str:
     root = max((r for r in roots if inside(target, [r])), key=len, default="")
     # A session folder can be a subfolder of its checkout, so those only count when the checkout is gone.
     gone = min((f for f in folders if inside(target, [f]) and len(f) > len(root) and not os.path.isdir(f)), key=len, default="")
-    # Inside a checkout, a gone folder is a removed worktree when it is unknown to git but what it holds is not.
-    # ponytail: a session that only ran in a subfolder of a removed worktree keeps the long path.
-    if gone and root and is_checkout(root):
-        worktree = not tracked(os.path.relpath(gone, root)) and tracked(os.path.relpath(target, gone).split("/")[0])
-        gone = gone if worktree else ""
-    root = gone or root
-    name = target[len(root) :].lstrip("/") if root else ""
-    return "" if name.startswith(".git/") else name
+    base = root if root and is_checkout(root) else gone or root
+    name = target[len(base) :].lstrip("/") if base else ""
+    if name.startswith(".git/"):
+        return ""
+    if name and not os.path.isdir(os.path.dirname(target)):
+        # In a removed worktree or a scratch folder. The repo's path starts at the first part git knows.
+        parts = name.split("/")
+        known = next((i for i, part in enumerate(parts) if tracked(part)), None)
+        if known is None:
+            return name if root else ""
+        name = "/".join(parts[known:])
+    return name
 
 
 def message_text(content) -> str:
@@ -433,20 +438,25 @@ def read_codex(path: Path, roots, slugs: set, since: str):
             continue
         ours = inside(cwd, roots)
         if not ours and cwd and not os.path.isdir(cwd):
-            if not linked:
+            if linked:
+                ours, session.note = True, "partly or fully in a removed folder, matched by its remote"
+            else:
                 unrelated.add(cwd)
-                continue
-            ours, session.note = True, "partly or fully in a removed folder, matched by its remote"
-        if not ours:
-            continue
         kind = {"user_message": "user", "agent_message": "agent"}.get(payload.get("type"))
-        if kind and (text := BLOCKS.sub("", payload.get("message") or "").strip()):
+        text = BLOCKS.sub("", payload.get("message") or "").strip() if kind else ""
+        if not ours:
+            # Work done elsewhere is not shown, but a reply typed there still answers.
+            if text and kind == "user":
+                session.events.append((stamp, "elsewhere", text))
+            continue
+        if text:
             session.events.append((stamp, kind, text))
         elif payload.get("type") == "patch_apply_end" and payload.get("success"):
             names = (repo_path(os.path.join(cwd, target), roots, [cwd]) for target in payload.get("changes") or {})
             session.files.update(filter(None, names))
     if last := last_words(session.events):
         session.last = (*last, None)
+    session.events = [e for e in session.events if e[1] not in HIDDEN]
     return (session if session.events else None), unrelated
 
 
@@ -510,24 +520,24 @@ def open_questions(session: Session) -> list[str]:
     return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.open]
 
 
-def last_question(session: Session) -> str:
-    """The plain-text question the agent's last message ends with, its options included. "" when it ends in anything else."""
+def may_ask(session: Session, after: int = 0) -> str:
+    """The agent's last message around its last question mark, or "" without one, when the user replied, or when under `after` characters follow it.
+
+    Whether that still waits on the user is for the reader to judge: text alone does not tell a question from one the agent answered itself.
+    """
     text = redact(session.last[2]) if session.last else ""
     # Without its code, but with every character in the same place.
-    plain = CODE.sub(lambda m: (" " if m[1] else "x") * len(m[0]), text)
-    at, start = len(plain), None
-    # From the end: past the options, to the last line that is not one.
-    for line in reversed(plain.splitlines(keepends=True)):
-        at -= len(line)
-        option = not line.strip() or OPTION.match(line)
-        asked = [m for m in SENTENCE.finditer(line) if re.search(r"(?<!\?)\?[*_)]*\Z", m[0])]
-        # A question ends its line, or has only a remark after it in the last one.
-        asked = [m for m in asked if m.end() == len(line.rstrip()) or not (option or RHETORICAL.match(m[0]))]
-        if asked and not line.lstrip().startswith(("#", ">")):
-            start = at + asked[-1].start()
-        if not option:
-            break
-    return "" if start is None else clean(text[start:], 240)
+    marks = [m.start() for m in ASKS.finditer(CODE.sub(lambda m: "x" * len(m[0]), text))]
+    if not marks or len(" ".join(text[marks[-1] :].split())) < after:
+        return ""
+    start = max(0, marks[-1] - 240)
+    return ("…" if start else "") + clean(text[start:], 480)
+
+
+def replied_elsewhere(session: Session) -> int:
+    """The index of the agent's last event when the user replied to it in a fork or from another folder, so not in these events. Else -1."""
+    spoke = max((i for i, e in enumerate(session.events) if e[1] == "agent"), default=-1)
+    return -1 if session.last or last_reply(session.events[spoke + 1 :]) >= 0 else spoke
 
 
 def request(session: Session) -> str:
@@ -539,8 +549,8 @@ def title_line(session: Session, slug: str) -> str:
     # Codex gives its sessions no title.
     head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
     asked = open_questions(session)
-    if not asked and (question := last_question(session)):
-        asked = [f"- {session.last[0][5:16]} agent's last question: {question}"]
+    if not asked and (words := may_ask(session)):
+        asked = [f"- {session.last[0][5:16]} agent may be asking: {words}"]
     return "\n".join([head, *(f"  {line}" for line in asked)])
 
 
@@ -569,13 +579,11 @@ def digest(session: Session, topic, slug: str) -> str:
     spoke = max((i for i, e in enumerate(session.events) if e[1] == "agent"), default=-1)
     after = session.events[spoke + 1 :]
     if closing:
-        words = clean(closing[2], 500, tail=True)
-        # Answered in a fork or from another folder, so the reply is not in this block.
-        elsewhere = " (the user replied elsewhere)" if not session.last and last_reply(after) < 0 else ""
-        out.append(f"- {closing[0][5:16]} agent's last words{elsewhere}: {words}")
+        elsewhere = ELSEWHERE if replied_elsewhere(session) >= 0 else ""
+        out.append(f"- {closing[0][5:16]} agent's last words{elsewhere}: {clean(closing[2], 500, tail=True)}")
         # Long options after a question push it out of those words.
-        if (question := last_question(session)).rstrip("…") not in words:
-            out.append(f"- {closing[0][5:16]} agent's last question: {question}")
+        if question := may_ask(session, after=400):
+            out.append(f"- {closing[0][5:16]} agent may be asking: {question}")
     # A short reply ("no") to those last words.
     for at, kind, text in after:
         if kind in ("user", "answer") and SMALL_TALK.fullmatch(text):
@@ -586,6 +594,8 @@ def digest(session: Session, topic, slug: str) -> str:
 def timeline(session: Session, topic) -> str:
     # A question from before the window is shown too, as in the digest.
     events, lines = [*(q for q in session.open if q not in session.events), *session.events], []
+    # Its reply settled every question before it, so none was put in front.
+    answered = replied_elsewhere(session)
     for i, (at, kind, text) in enumerate(events):
         if topic and not topic.search(text):
             continue
@@ -596,7 +606,8 @@ def timeline(session: Session, topic) -> str:
         # A compaction summary ends with what was left to do. The start repeats messages the log has.
         if kind == "summary" and not topic and (pending := [m.start() for m in PENDING.finditer(text)]):
             text, kind = text[pending[-1] :], "pending"
-        lines.append(f"- {at[5:16]} {WHO[kind]}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
+        elsewhere = ELSEWHERE if i == answered else ""
+        lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
     kept, size = [], 0
     for line in reversed(lines):
         size += len(line)
