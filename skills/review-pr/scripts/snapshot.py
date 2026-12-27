@@ -36,7 +36,7 @@ def run(*cmd, check=True):
     # A commit message can hold any bytes: show the odd ones as a replacement mark instead of crashing
     r = subprocess.run(cmd, capture_output=True, text=True, errors='replace', check=False)
     if check and r.returncode:
-        sys.exit(f"{' '.join(cmd[:6])} failed ({r.returncode}): {r.stderr.strip()[:500]}")
+        sys.exit(f"{' '.join(re.sub(r' -c [^ ]+', '', ' '.join(cmd)).split(' ')[:6])} failed ({r.returncode}): {r.stderr.strip()[:500]}")
     return r
 
 
@@ -45,7 +45,9 @@ def gh(*args):
 
 
 def git(*args, check=True):
-    return run('git', '-c', 'core.hooksPath=/dev/null', *args, check=check)
+    # User settings that change what log, grep and diff print
+    plain = ('log.showSignature=false', 'diff.relative=false', 'color.ui=false', 'color.grep=false')
+    return run('git', '-c', 'core.hooksPath=/dev/null', *(a for s in plain for a in ('-c', s)), *args, check=check)
 
 
 def out(*args):

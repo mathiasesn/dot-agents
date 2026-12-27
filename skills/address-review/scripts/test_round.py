@@ -586,6 +586,17 @@ with tempfile.TemporaryDirectory() as tmp:
         text = go('gather', f'{url}#{anchor}', dest)[1]
         assert ('Read again (1)' in text) == shown and ('NOTHING TO DO' in text) != shown
         assert not rnd.load(state)['todo']
+    # A thread to answer is listed once, also when its own link is given.
+    world(one())
+    text = go('gather', f"{url}#discussion_r{threads[0]['comments']['nodes'][0]['databaseId']}", dest)[1]
+    assert 'Threads to answer (1)' in text and 'Read again' not in text
+    # A review that was never submitted is no checkpoint. What I wrote on the PR is not a work item, but reviewers get to read it.
+    world(revs=[rev(1, 'ann', 'COMMENTED', 'older point'), rev(3, 'me', 'COMMENTED', 'Deferred on purpose'), {**seen(2, 'me', '2026-12-31'), 'state': 'PENDING'}])
+    text = go('gather', url, dest)[1]
+    assert 'older point' in text and 'Deferred on purpose' not in text
+    with open(rnd.refresh_context.__globals__['snapshot'].out('rev-parse', '--path-format=absolute', '--git-common-dir') + '/review-context/fix-a.md') as f:
+        assert 'Deferred on purpose' in f.read()
+    world(thread('T3', [say(4, 'ann', 'crash'), {**say(5, 'ann', 'STILL CRASHES'), 'createdAt': '2026-12-10T00:00:00Z'}], resolved=True))
     # My reply counts too, when I never posted a round.
     threads[0]['comments']['nodes'].insert(1, say(6, 'me', 'fixed'))
     assert 'Read again (1)' in go('gather', url, dest)[1]
@@ -1243,7 +1254,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert approved('post', state, draft)[0] == 6
     reviews[-1].update(state='COMMENTED', body='sent by hand')
     code, text = go('check', state, draft)
-    assert code == 1 and 'submitted by hand' in text
+    assert code == 1 and 'submitted by hand' in text and 'already ends' not in text and 'new since gather' not in text
     write('=== reply T1\nOther\n=== summary\nDone')
     assert 'other replies' not in go('check', state, draft)[1]  # it is not pending any more
 
@@ -1816,7 +1827,7 @@ with tempfile.TemporaryDirectory() as tmp:
     threads.append(mine_last)
     text = go('check', state, draft)[1]
     assert 'new since gather, @bo: Also the README' in text and 'new since gather, @ann: Also size 0' in text
-    assert 'new since gather, @ann in T9: hm' in text and 'My answer' not in text and 'T9 has feedback' not in text and 'in T1' not in text
+    assert 'new since gather, @ann in T9: hm' in text and 'My answer' not in text and 'T9 has feedback' not in text and 'in T1' not in text and 'T9 has no reply' not in text
     mine_last.update(thread('T9', [say(90, 'ann', 'hm')]))
     assert 'T9 has no reply in the staged review' in go('check', state, draft)[1]
     go('gather', url, dest)
@@ -2077,6 +2088,31 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(rnd.snapshot, 'gh', fake_gh):
         assert '.github/workflows/ci.yml' in str(rnd.auto_push_blocks(rnd.load(state), workflow, ([], [], [])))
 
+    # The user's git settings don't change what the gate reads.
+    key = os.path.join(tmp, 'sign')
+    real_run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key], check=True)
+    g('reset', '-q', '--hard', fixed)
+    os.makedirs('sub', exist_ok=True)
+    commit('sub/x.txt', 'x\n')
+    commit('ci.yml', 'run: python -m tool\n')
+    since = g('rev-parse', 'HEAD')
+    for path in ('tool.py', 'aaa.yml'):
+        with open(path, 'w') as f:
+            f.write('x\n')
+        g('add', path)
+    g('update-index', '--add', '--cacheinfo', f'160000,{fixed},module')
+    g('-c', 'gpg.format=ssh', '-c', f'user.signingkey={key}.pub', 'commit', '-S', '-qm', 'signed')
+    settings = {'log.showSignature': 'true', 'diff.relative': 'true', 'color.ui': 'always', 'color.grep': 'always', 'grep.lineNumber': 'true', 'grep.column': 'true', 'diff.ignoreSubmodules': 'all'}
+    for name in settings:
+        g('config', name, settings[name])
+        os.chdir('sub')
+        with patch.object(rnd.snapshot, 'gh', fake_gh):
+            assert 'touches CI/hooks/deps (aaa.yml, module, tool.py)' in rnd.auto_push_blocks(rnd.load(state), since, ([], [], [])), name
+        os.chdir('..')
+        assert [line.split(' ', 1)[1] for _, _, _, line in rnd.unpushed({}, since)] == ['t signed'], name
+        g('config', '--unset', name)
+    g('reset', '-q', '--hard', fixed)
+
     # Every shared branch asks, and so does a PR whose head is its own base.
     world()
     go('gather', url, dest)
@@ -2133,6 +2169,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert rnd.ci_scripts(['src/tool.py', 'src/too.py', 'src/other.py']) == {'src/tool.py'}, line
         commit(name, 'run: git commit -m "x" && ls --system tool && pip install my-m tool\n')
         assert not rnd.ci_scripts(['src/tool.py']), line
+    commit('node.yml', 'run: node tools/gen && tsx "./job" && node lib && node elsewhere.js && echo skip\n')
+    assert rnd.ci_scripts(['tools/gen.js', 'job.ts', 'lib/index.mjs', 'skip.ts', 'gen.test.js', 'tools/generate.js', 'src/elsewhere.ts']) == {'tools/gen.js', 'job.ts', 'lib/index.mjs'}
     assert rnd.ci_scripts(['build.py', 'helper.py', 'scripts/build.sh', 'test_build.py', 'app.py']) == {'build.py', 'helper.py', 'scripts/build.sh'}
     built = g('rev-parse', 'HEAD')
     commit('build.py', 'changed\n')
@@ -2141,9 +2179,9 @@ with tempfile.TemporaryDirectory() as tmp:
     commit('makefile', 'test:\n')
     commit('sub.justfile', 'test:\n')
     assert '(makefile, sub.justfile)' in blocks(built)
-    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'docs/BUILDING', '.gitignore', 'a/.editorconfig', '.github/ISSUE_TEMPLATE/bug.md',
-                 'src/makefiles.py', 'data/fixture.json', 'src/environment.py', 'src/lockfile.txt'):
-        assert not rnd.SENSITIVE.search(path), path
+    for path in ('docs/prod.txt', 'src/config.ts', 'src/app.js', 'data/global.jsonl', 'src/build.py', 'src/a.tsx', 'README', 'x/LICENSE', 'src/profile.py', 'src/upload_file.py', 'logo.PNG', '.gitignore', 'a/.editorconfig', '.github/ISSUE_TEMPLATE/bug.md',
+                 'src/makefiles.py', 'src/environment.py', 'src/lockfile.txt'):
+        assert not rnd.sensitive(path), path
     for path in '''
         .appveyor.yml .babelrc.js .cargo/config .claude/skills/a.md .devcontainer/devcontainer.json .drone.yml .envrc .eslintrc
         .eslintrc.json .gitattributes .github/actions/x/run.js .github/workflows/ci.yml .gitlab-ci.yml .gitmodules .justfile
@@ -2161,8 +2199,11 @@ with tempfile.TemporaryDirectory() as tmp:
         pytest.ini render.yaml requirements-dev.txt requirements/dev.in requirements/prod.txt scripts/check.sh settings.gradle.kts
         setup.cfg setup.py taskfile.yml tox.ini turbo.json vercel.json vite.config.ts web/vitest.config.mts wrangler.jsonc x.cmake
         x.config.cjs x.config.js x.config.mts x.config.tsx x.jenkinsfile x/GNUmakefile
+        Dockerfile-gpu Dockerfile_gpu Dockerfile.go cloudbuild-prod.yaml cloudbuild.prod.yaml buildspec-test.yml lefthook-local.yml Taskfile-ci.yml
+        fastlane/Fastfile Earthfile SConstruct SConscript magefile.go Makefile.am karma.conf.js hatch_build.py tasks.py docs/conf.py fabfile.py
+        dangerfile.ts Jakefile.js rakefile.rb makefile.py unknown.tool NEWTOOL data/values.json x.tf vendor/lib.so
     '''.split():
-        assert rnd.SENSITIVE.search(path), path
+        assert rnd.sensitive(path), path
     for i, runner in enumerate(('taskfile.yml', '.lefthook.yml', 'tox.ini', 'sub/noxfile.py', '.pre-commit-config.yaml', 'actions/setup/action.yml',
                                 'composer.json', 'sub/build.gradle', 'pom.xml', 'setup.py', 'sub/package.json', 'sub/run.sh', 'Taskfile.ci.yml', 'build/common.makefile',
                                 'lefthook.ci.yml', '.github/workflows/auto-lock.yml', '.github/workflows/dependency-lock.yaml', 'deploy/unknown-runner.toml', 'bin2/run')):
