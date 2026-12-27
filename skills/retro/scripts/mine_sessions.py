@@ -36,13 +36,16 @@ PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
 # A type hint: str, str | None, Dict[str, str]. From the first bracket to the last is one piece: matching each pair can take forever.
 NAMES = r"[\w.]+(?:\s*\|\s*[\w.]+)*"
 TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
-# With its prefix (f"") and escaped quotes. Strings in a row are one value, and so is """text""".
-QUOTED = r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'))+"
+# With its prefix (f"") or escaped as in JSON (\\"a\\"). Strings in a row are one value, and so is """text""".
+STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:(?!\\\").)*\\\")+", re.DOTALL)
 OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
-# None and an environment lookup are no secret, but a default inside a call or after "or" can be one.
-NO_SECRET = r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]" + QUOTED + r"[)\]])(?=[\s,;:)]|\Z)(?!" + OR + ")"
-CALL = r"[\w.]+[(\[](?:" + QUOTED + r"|[^)\]\"']){0,200}[)\]]"
-VALUE = r"(?!" + NO_SECRET + r")(?:(?:(?:" + CALL + "|" + QUOTED + r"|[\w.]+)" + OR + ")+(?:" + QUOTED + "|" + CALL + ")|" + CALL + "|" + QUOTED + r"|\S+)"
+# The next piece of a bare value, up to a space or a default (||"x"), and of what is in its brackets.
+BARE = re.compile(r"[(\[]|(?!(?:\|\||\?\?)[\"'])(?:[^\s(\[|?]+|[|?])")
+BRACKETED = re.compile(STRING.pattern + r"|[()\[\]]|[^()\[\]\"'\\]+|.", re.DOTALL)
+# Brackets longer than this, and more defaults than that, are not followed: it keeps masking fast.
+BRACKET_CHARS, DEFAULTS = 500, 10
+# None and an environment lookup without a default are no secret.
+NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
@@ -57,9 +60,9 @@ SECRET = re.compile(
     r"|(?i:\bbearer\s+)\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
-    # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), then a quoted or bare value, its scheme (Bearer) included.
-    r"|(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=|\s*" + TYPE + r"\s*=\s*" + NO_SECRET + r")(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)" + VALUE + r"|://[^/\s:@]*:[^/\s@]+@",
+    # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
+    r"|(?P<label>(?i:(?:(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key)[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\s*(?::=|=>|={2,3}|:\s*" + TYPE + r"\s*=(?!=)|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)\b)(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[\"']))"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+)?)(?=\S))|://[^/\s:@]*:[^/\s@]+@",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -115,9 +118,51 @@ def normalise(text: str) -> str:
     return re.sub(r"[\s.,;:!?]+", " ", text).strip()
 
 
+def bare_end(text: str, start: int) -> tuple[int, bool]:
+    """Where an unquoted value ends, and whether it has brackets: cfg.get("a", "b")["c"] is one value."""
+    at, depth, brackets, limit = start, 0, False, min(len(text), start + BRACKET_CHARS)
+    while at < limit:
+        piece = (BRACKETED if depth else BARE).match(text, at, limit)
+        if not piece:
+            return at, brackets
+        if piece[0] in ("(", "["):
+            depth, brackets = depth + 1, True
+        elif depth and piece[0] in (")", "]"):
+            depth -= 1
+        at = piece.end()
+    if at == len(text) and not depth:
+        return at, brackets
+    return re.compile(r"\S+").match(text, start).end(), False
+
+
+def value_end(text: str, start: int) -> int:
+    """Where the value of a label ends, the defaults after it (or "x", || "x") included."""
+    end = at = start
+    for _ in range(DEFAULTS):
+        string = STRING.match(text, at)
+        stop, code = (string.end(), True) if string else bare_end(text, at)
+        # In "the password is x or y", y is prose. A string or a call is a default.
+        if at == start or code:
+            end = stop
+        more = re.compile(OR).match(text, stop)
+        if not more:
+            break
+        at = more.end()
+    return end
+
+
 def redact(text: str) -> str:
-    # "is the token expired?" is still a question when its last word is masked.
-    return SECRET.sub(lambda m: "[masked]" + ("?" if re.search(r"\?[^\w\s]*\Z", m[0]) else ""), text)
+    out, at = [], 0
+    while found := SECRET.search(text, at):
+        end = value_end(text, found.end()) if found["label"] else found.end()
+        if found["label"] and NO_SECRET.fullmatch(text, found.end(), end):
+            out.append(text[at:end])
+        else:
+            # "is the token expired?" is still a question when its last word is masked.
+            asks = "?" if re.search(r"\?[^\w\s]*\Z", text[max(found.start(), end - 20) : end]) else ""
+            out += [text[at : found.start()], "[masked]", asks]
+        at = end
+    return "".join([*out, text[at:]])
 
 
 def dialog_answers(row: dict):

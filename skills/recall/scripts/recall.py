@@ -171,7 +171,10 @@ def inside(cwd: str, roots) -> bool:
 @functools.lru_cache(maxsize=None)
 def ever_tracked() -> set[str]:
     """Every file and folder that any commit has, deleted since or not."""
-    files = (run("git", "-c", "core.quotePath=false", "log", "--all", "--format=", "--name-only", "--no-relative") or "").splitlines()
+    listed = run("git", "-c", "core.quotePath=false", "log", "--all", "--format=", "--name-only", "--no-relative")
+    if listed is None:
+        print("files edited in removed folders NOT checked, so some are missing or have a long path: git log failed")
+    files = (listed or "").splitlines()
     return {*files, *(str(folder) for file in set(files) for folder in Path(file).parents)}
 
 
@@ -186,6 +189,11 @@ def repo_path(target: str, roots, folders=()) -> str:
     root = max((r for r in roots if inside(target, [r])), key=len, default="")
     # A session folder can be a subfolder of its checkout, so those only count when the checkout is gone.
     gone = min((f for f in folders if inside(target, [f]) and len(f) > len(root) and not os.path.isdir(f)), key=len, default="")
+    # Next to the checkout, app-fix is a worktree of app, wherever the session ran.
+    beside = next((r + target[len(r) :].split("/")[0] for r in roots if target.startswith(r)), "")
+    gone = beside if beside and not os.path.isdir(beside) else gone
+    if not root and not gone:
+        return ""
     base = root if root and is_checkout(root) else gone or root
     name = target[len(base) :].lstrip("/") if base else ""
     if name.startswith(".git/"):
@@ -220,11 +228,11 @@ def human_events(row: dict, text: str):
         args = ARGS.search(text)
         named_first = text.lstrip().startswith("<command-name>")
         text = f"/{command[1]} {args[1] if args else ''}".strip()
-        if STEERING.match(text) or (named_first and not APP_REQUEST.match(text)):
+        if named_first and not APP_REQUEST.match(text):
             return
     else:
         text = APP_BLOCKS.sub("", text)
-    if text and not APP_TEXT.match(text):
+    if text and not APP_TEXT.match(text) and not STEERING.match(text):
         yield "user", text
 
 
@@ -341,8 +349,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
         message = row.get("message") or {}
-        if message.get("model") == "<synthetic>":
-            continue  # the app's own notice, such as a usage limit
+        if message.get("model") == "<synthetic>" and not row.get("isVirtual"):
+            continue  # The app's own notice, such as a usage limit. The virtual ones are tool calls made in code.
         content = message.get("content")
         text = typed or message_text(content)
         if (cwd := row.get("cwd")) not in ours:
@@ -370,7 +378,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if row.get("gitBranch"):
             part.branches[row["gitBranch"]] += 1
         if typed:
-            queued.append((stamp, "user", text))
+            queued += ((stamp, what, said) for what, said in human_events(row, text))
         elif kind == "assistant":
             if text:
                 events.append((stamp, "agent", text, uid))
@@ -832,7 +840,7 @@ def main(argv=None) -> int:
     if oldest is None:
         print("NO CLAUDE LOGS FOUND besides this session: Claude Code's history was not checked")
     elif oldest > args.since.timestamp():
-        print(f"LOGS START {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: anything earlier is only in git and PR history")
+        print(f"CLAUDE LOGS START {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: earlier Claude Code work is only in git and PR history")
     # With a topic, the sessions most about it get the space, however old they are.
     ranked = sorted(shown, key=lambda s: s.hits(topic), reverse=True) if topic else shown
     full = {id(s) for s in ranked[: args.limit]}

@@ -169,6 +169,9 @@ class MineSessionsTests(unittest.TestCase):
             "def f(token: str | None = None):",
             'if token or "x" in name:',
             "check_token || exit 1",
+            "the token is not valid",
+            'token = os.getenv(\n    "GH_TOKEN"\n)',
+            'connect(token=os.environ["GH_TOKEN"]), then go on',
             "`GH_TOKEN`: a token with repo scope",
             "`API_KEY`: the key the server reads",
             "- **`.secrets`**: the file",
@@ -179,6 +182,18 @@ class MineSessionsTests(unittest.TestCase):
     def test_keeps_a_default_of_none(self):
         self.assertIn("None", m.redact("def f(token: str = None):"))
         self.assertIn("os.Getenv", m.redact('token := os.Getenv("TOKEN")'))
+
+    def test_masks_no_more_than_the_value(self):
+        for text, kept in [
+            ('{"password": "a b", "user": "bob"}', '{"[masked], "user": "bob"}'),
+            ("the password is fakevalue1 or ask Bob", "the [masked] or ask Bob"),
+            ("password: (see below", "[masked] below"),
+            ("(the token is fakevalue1?)", "(the [masked]?"),
+            ("password: it's fakevalue1 that's all", "[masked] fakevalue1 that's all"),
+            ("password: (see below. Then " + "go on " * 100, "[masked] below. Then " + "go on " * 100),
+        ]:
+            with self.subTest(text[:40]):
+                self.assertEqual(m.redact(text), kept)
 
     def test_masks_secrets(self):
         for text, secret in [
@@ -237,6 +252,20 @@ class MineSessionsTests(unittest.TestCase):
             ('connect(os.getenv("DB_PASSWORD") or "fakevalue1")', "fakevalue1"),
             (r'send {"password": "ab\"cd fakevalue1"}', "fakevalue1"),
             ('password = f"my fakevalue1"', "fakevalue1"),
+            (r'send {\"password\": \"my fakevalue1\"}', "fakevalue1"),
+            ("password=ab(k)fakevalue1", "fakevalue1"),
+            ("password: ab[2]fakevalue1", "fakevalue1"),
+            ("password=ab(fakevalue1", "fakevalue1"),
+            ("password=ab)fakevalue1", "fakevalue1"),
+            ('password=ab(c)) or "my fakevalue1"', "fakevalue1"),
+            ("password=ab||fakevalue1", "fakevalue1"),
+            ('password = process.env.PW||"my fakevalue1"', "fakevalue1"),
+            ('token = cfg.get(key("a"), "my fakevalue1")', "fakevalue1"),
+            ('password = (os.getenv("A") or "my fakevalue1")', "fakevalue1"),
+            ('password = os.environ["A"].strip() or "my fakevalue1"', "fakevalue1"),
+            ('password = vault.read(path)["pw"] or "my fakevalue1"', "fakevalue1"),
+            ("password = f(x) or a or b('my fakevalue1')", "fakevalue1"),
+            ('login(password=a or f("my fakevalue1"))', "fakevalue1"),
             ('password = """my fakevalue1"""', "fakevalue1"),
             ("login --password = fakevalue1", "fakevalue1"),
             ("login --password=fakevalue1", "fakevalue1"),
@@ -278,6 +307,11 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token: " + "a or " * 10_000)
         m.redact("token: " + "a||" * 10_000)
         m.redact("token: " + 'f("a", ' * 5_000)
+        m.redact("token = f(" + 'b"a", ' * 60 + ")")
+        m.redact("token = f(" + '""' * 60)
+        m.redact("token=(" * 5_000)
+        m.redact("token=a or " * 5_000)
+        m.redact(r'token: \"a ' * 5_000)
         m.redact('token: "a" ' * 5_000)
         m.redact("token: " + '"a"' * 10_000)
         m.redact("token: " + 'a"' * 10_001)

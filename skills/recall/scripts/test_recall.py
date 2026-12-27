@@ -155,6 +155,9 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn("work in both", out)
         self.assertIn(f"{gone} (1 sessions, e.g. both)", out)
         self.assertIn("1 other gone folders", out)
+        self.assertNotIn("more\n", out)
+        self.log("many", *({**row, "cwd": f"{gone}{n}"} for n in range(10) for row in (self.row("hi"), *({**link, "prRepository": repo} for repo in ("me/app", "x/y")))))
+        self.assertIn("\n- and 1 more\n", self.recall()[1])
         # Asking for the session by id opens it, and says why it was left out.
         code, out = self.recall("--session", "both")
         self.assertEqual(code, 0)
@@ -271,7 +274,8 @@ class RecallTests(unittest.TestCase):
         self.assertIn("NO CLAUDE LOGS FOUND", self.recall()[1])
         self.log("a", self.row("hello there"))
         out = self.recall("--since", "all")[1]
-        self.assertIn("LOGS START", out)
+        # Codex keeps its own logs, which can go back further.
+        self.assertRegex(out, r"CLAUDE LOGS START [\d-]+: earlier Claude Code work is only in")
         self.assertNotIn("NO CLAUDE LOGS", out)
         self.log("old", self.row("written long ago"))
         os.utime(self.tmp / "claude/projects/p/old.jsonl", (1_700_000_000, 1_700_000_000))
@@ -293,8 +297,9 @@ class RecallTests(unittest.TestCase):
     def test_only_the_headless_rows_of_a_mixed_session_are_dropped(self):
         for source in ("sdk-cli", "sdk-py", "sdk-ts"):
             with self.subTest(source):
-                self.log("a", self.row("design it together", entrypoint="cli"), self.row("a headless follow-up", kind="assistant", entrypoint=source))
+                self.log("a", self.row("design it together", entrypoint="cli"), self.row("a headless follow-up", kind="assistant", entrypoint=source, cwd=self.tmp / "gone"))
                 _, out = self.recall()
+                self.assertNotIn("gone folders", out)
                 self.assertIn("design it together", out)
                 self.assertNotIn("headless", out)
 
@@ -372,6 +377,8 @@ class RecallTests(unittest.TestCase):
             ("paste and words", self.row(f"{paste} use this"), "USER: use this"),
             ("image", self.row("", message={"content": [image]}), "USER: [attachment]"),
             ("queued image", self.row("", kind="attachment", attachment=note), "USER: [attachment]"),
+            ("queued preview", self.row("", kind="attachment", attachment={**note, "prompt": "<preview-annotation-context>noise</preview-annotation-context>\nkeep it"}), "USER: keep it"),
+            ("queued recall", self.row("", kind="attachment", attachment={**note, "prompt": "/recall noise"}), None),
             ("arrow", self.row("<- that one"), "USER: <- that one"),
             ("whole element", self.row("<user-card>a</user-card>"), "USER: <user-card>a</user-card>"),
             ("element first", self.row("<my-element></my-element> does not render"), "USER: <my-element></my-element> does not render"),
@@ -464,6 +471,8 @@ class RecallTests(unittest.TestCase):
                 self.assertEqual("agent may be asking: " + (shown or "") in self.recall()[1], "Option 7" in text)
         self.log("a", self.row("migrate it"), self.row(f"Why now? {'So. ' * 200}Merge it?", kind="assistant"))
         self.assertRegex(self.recall("--limit", "0")[1], r"may be asking: ….*So\. Merge it\?\n")
+        self.log("a", self.row("migrate it"), self.row(f"Merge it? {'So. ' * 900}", kind="assistant"))
+        self.assertLess(len(re.search("may be asking: (.*)", self.recall("--limit", "0")[1])[1]), 500)
         # Masked before it is cut: the end of a quoted secret alone would not be recognised.
         self.log("a", self.row("migrate it"), self.row(f'password="{"blue horse " * 30}" Keep it?', kind="assistant"))
         self.assertNotIn("horse", self.recall("--limit", "0")[1])
@@ -930,7 +939,8 @@ class RecallTests(unittest.TestCase):
 
     def test_linked_prs_of_every_session_are_read(self):
         for n, repo in ((41, "me/app"), (42, "me/app"), (43, "x/y")):
-            self.log(f"s{n}", self.row(f"review {n}"), {"type": "pr-link", "timestamp": STAMP, "prNumber": n, "prRepository": repo})
+            links = ({"type": "pr-link", "timestamp": STAMP, "prNumber": number, "prRepository": repo} for number in (n, None))
+            self.log(f"s{n}", self.row(f"review {n}"), *links)
         self.fake_gh(others=[self.pr(n, "OPEN", author={"login": "bob"}) for n in (41, 42, 43)])
         live = self.recall("--limit", "1", live=True)[1].split("## Live now: PRs")[1]
         self.assertIn("- #41 open", live)
@@ -1031,7 +1041,7 @@ class RecallTests(unittest.TestCase):
             with self.subTest(folder):
                 self.assertEqual(r.repo_path(f"{self.repo}/{target}", roots, [f"{self.repo}/{folder}"]), shown)
         # The session need not have run in the removed worktree, which can be next to the checkout too.
-        for removed in (self.repo / "feat/x", self.repo / ".claude/worktrees/x", self.tmp / "next-to-it"):
+        for removed in (self.repo / "feat/x", self.repo / ".claude/worktrees/x", self.tmp / "my repo-fix"):
             self.assertEqual(r.repo_path(f"{removed}/src/a.py", roots), "src/a.py")
         # Whatever branch has the file, its name, the folder this runs in and git's config.
         self.git("switch", "-qc", "other")
@@ -1042,11 +1052,19 @@ class RecallTests(unittest.TestCase):
         self.git("config", "diff.relative", "true")
         os.chdir(self.repo / "new")
         r.ever_tracked.cache_clear()
-        self.assertEqual(r.repo_path(f"{self.tmp}/next-to-it/src/é.py", roots), "src/é.py")
+        self.assertEqual(r.repo_path(f"{self.tmp}/my repo-fix/src/é.py", roots), "src/é.py")
         # Deleted scratch folders are not the repo's, though a name in them is.
         for name in ("scratch-old/README.md", "notes/src/draft.md"):
             self.assertEqual(r.repo_path(f"{self.repo}/{name}", roots), name)
-        self.assertEqual(r.repo_path(f"{self.tmp}/scratch-old/README.md", roots), "")
+        self.assertEqual([r.repo_path(f"{self.tmp}/{name}", roots) for name in ("scratch-old/README.md", "scratch-old/src/a.py", "my repo-fix/new.txt")], [""] * 3)
+        self.assertEqual(r.repo_path(f"{self.tmp}/my repo-fix/README.md", roots), "README.md")
+        # Still there, so not a removed worktree.
+        self.assertEqual(r.repo_path(f"{self.other}/src/a.py", roots), "")
+        r.ever_tracked.cache_clear()
+        with mock.patch.object(r, "run", lambda *a, **k: None), contextlib.redirect_stdout(io.StringIO()) as out:
+            r.repo_path(f"{self.repo}/feat/x/src/a.py", roots)
+        self.assertIn("NOT checked", out.getvalue())
+        r.ever_tracked.cache_clear()
         # Outside every checkout, what git does not know is a scratch file.
         gone = f"{self.tmp}/gone"
         self.assertEqual([r.repo_path(f"{gone}/{name}", roots, [gone]) for name in ("src/a.py", "labels/queue.py")], ["src/a.py", ""])
@@ -1103,6 +1121,12 @@ class RecallTests(unittest.TestCase):
         results = [result("done.py", False), result("rejected.py", True), result("plot.ipynb", False)]
         self.log("a", self.row("go for it"), self.row("", kind="assistant", message={"content": edits}), self.row("", message={"content": results}))
         self.assertIn("edited: done.py, plot.ipynb\n", self.recall()[1])
+        # Tools called from code are logged in rows of their own, which name no model either.
+        virtual = {"isVirtual": True, "message": {"model": "<synthetic>", "content": [edit("Edit", "in_code.py"), ASK]}}
+        self.log("a", self.row("go for it"), self.row("", kind="assistant", **virtual))
+        out = self.recall()[1]
+        self.assertIn("edited: in_code.py\n", out)
+        self.assertIn(OPEN, out)
 
     def test_an_unreadable_log_is_named_not_fatal(self):
         self.log("a", self.row("asked here"))
