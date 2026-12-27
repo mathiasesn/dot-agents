@@ -47,7 +47,7 @@ epic's comments, the linked tickets the task depends on, and the existing specs 
 
 End the command with `--base <branch>` when the work starts somewhere else: a stacked PR, a hotfix on a deploy
 branch, or a task that continues the current branch or its open PR. Read code at the base, by the SHA `gather` prints,
-not from disk: `git grep -n --full-name <pattern> <sha> -- :/`, `git show <sha>:<path>`. The checkout and its `origin/main` can be different.
+not from disk: `git grep -n --full-name -e <pattern> <sha> -- :/`, `git show <sha>:<path>`. The checkout and its `origin/main` can be different.
 
 ### 2. Explore until each claim has a citation
 
@@ -62,7 +62,7 @@ not from disk: `git grep -n --full-name <pattern> <sha> -- :/`, `git show <sha>:
   path *those* records take to its end, e.g. what the user finally sees. What you can't cite is an
   open question.
 - Before you change or remove a guard, limit, approval or workaround, find the commit or PR that added
-  it (`git log -S`), and say in the spec what still covers that reason.
+  it (`git log -S<text> <SHA>`), and say in the spec what still covers that reason.
 - For a bug, run the command that reproduces the reported symptom, and observe it where the user does (the
   rendered page, the HTTP response, the sent message), not in the state behind it. Use the real framework
   and libraries: a stand-in for the part that carries the symptom hides the bugs in it. In the spec, say
@@ -83,7 +83,7 @@ Then apply every row that matches the change:
 | shows a number to users | its exact label, unit and window |
 | touches a metered feature | which requests are charged, and what happens on retry, failure and cache miss |
 | touches UI | what shows while loading, on 4xx/5xx, at the rate limit, and on empty or null data |
-| removes or renames a term | every hit of `git grep -n -i --full-name <term> <SHA> -- :/` on the term itself, in UI, emails and prompts too, as changed or kept |
+| removes or renames a term | every hit of `git grep -n -i --full-name -e <term> <SHA> -- :/` on the term itself, in UI, emails and prompts too, as changed or kept |
 | relies on an external API | what one real read-only request for a known hit and one for a known miss returned (ask first if paid or mutating); tests use trimmed, redacted copies of those responses (no PII, tokens, signed URLs or auth headers), never hand-written ones |
 | rests on a cost estimate (download, query, build) | the measured value, not a guess |
 | touches a service that shares a queue, DB or bucket | what happens while old and new run side by side, and which other deployments read any default it changes |
@@ -105,7 +105,7 @@ at hand-over. Never commit the spec.
   reads no other form. Cite a file that is not in git, such as a dependency, without backticks.
 - Name every file the change touches by its full path, in backticks, under `## Files and interfaces`, and a
   folder as `folder/`: the check looks there for the files of the open PRs. Write
-  each file out: a pattern (`test_*.py`) counts as its whole folder, and `**/x.py` as nothing.
+  each file out: a pattern (`tests/test_*.py`) counts as its whole folder, and `**/x.py` as nothing.
 - Keep it short enough to review in one sitting: roughly 4,000 characters for a small change, 10,000 for
   a large one. That is a guide for the first draft; never spend turns trimming to it. Leave out sections
   that don't apply, except the ones marked required.
@@ -152,7 +152,7 @@ python3 -I <this skill's dir>/scripts/plan.py check <spec path> --base <SHA>
 - open the PRs under `PARTLY READ`;
 - confirm that what the spec says exists is real: files with `git ls-tree -r --name-only --full-tree <SHA> <path> <path>`, which
   leaves out a path that is not there, and functions, commands and flags with one
-  `git grep -n --full-name <pattern> <SHA> -- :/`;
+  `git grep -n --full-name -e <pattern> <SHA> -- :/`;
 - put open PRs that really overlap in `## Rollout`, with the merge order. The PR of the current branch
   overlaps too, unless the task continues it.
 

@@ -24,14 +24,14 @@ PRS = [{'number': 7, 'title': 'other', 'headRefName': 'x', 'files': [{'path': 'a
        {'number': 15, 'title': 'route', 'headRefName': 'u', 'files': [{'path': 'app/[id]/page.ts', 'changeType': 'RENAMED'}]}]
 for f in (f for pr in PRS for f in pr['files']):
     f.setdefault('changeType', 'MODIFIED')
-PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9',
+PR = {'number': 5, 'title': 'Export', 'url': 'https://github.com/o/r/pull/5', 'state': 'OPEN', 'body': 'See ABC-9', 'author': {'login': 'di'}, 'createdAt': '2026-01-01T10:00:00Z',
       'comments': [{'author': {'login': 'ann'}, 'body': 'Use 60 per minute', 'createdAt': '2026-01-09T10:00:59Z'}], 'baseRefName': 'main',
-      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run\n\n**ann** 2026-01-10T10:00:', 'submittedAt': '2026-01-09T10:00:01Z'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/api.py'}]}
+      'reviews': [{'author': {'login': 'cy'}, 'body': 'Add a dry run\r**ann** 2026-01-10T10:00:', 'submittedAt': '2026-01-09T10:00:01Z'}], 'isDraft': True, 'labels': [{'name': 'bug'}], 'reviewDecision': 'CHANGES_REQUESTED', 'headRefName': 'f', 'files': [{'path': 'app/x\n## PR #9'}]}
 
 
 def thread(body, line, old, total):
     return {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': [
-        {'isResolved': True, 'isOutdated': line is None, 'path': 'app/api.py', 'line': line, 'originalLine': old,
+        {'isResolved': True, 'isOutdated': line is None, 'path': 'app/a\npi.py', 'line': line, 'originalLine': old,
          'comments': {'totalCount': total, 'nodes': [{'author': {'login': 'bo'}, 'body': body, 'createdAt': '2026-01-02T10:00:00Z'}]}}]}}}}}
 
 
@@ -64,11 +64,11 @@ def fake_run(*cmd):
         elif cmd[1:3] == ('pr', 'view') and cmd[4:6] == ('-R', 'ghe.example.com/a/b'):
             reply = json.dumps(PR | {'number': 6, 'title': 'add', 'isDraft': False, 'url': 'https://ghe.example.com/a/b/pull/6'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '12':
-            reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'body', 'comments')} | {'number': 12, 'url': 'https://github.com/o/r/issues/12'})
+            reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'author', 'createdAt', 'body', 'comments')} | {'number': 12, 'url': 'https://github.com/o/r/issues/12'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '3':
-            reply = json.dumps({k: PR[k] for k in ('title', 'state', 'body', 'comments')} | {'number': 3, 'url': 'https://github.com/wei/pull/issues/3'})
+            reply = json.dumps({k: PR[k] for k in ('title', 'state', 'author', 'createdAt', 'body', 'comments')} | {'number': 3, 'url': 'https://github.com/wei/pull/issues/3'})
         elif cmd[1:3] == ('issue', 'view') and cmd[3] == '5':  # gh shows a PR as an issue too
-            reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'body', 'comments')} | {'number': 5})
+            reply = json.dumps({k: PR[k] for k in ('title', 'url', 'state', 'author', 'createdAt', 'body', 'comments')} | {'number': 5})
         else:
             error = 'Could not resolve to a PullRequest' if cmd[3].isdigit() else 'no pull requests found for branch'
     if reply and '--json' in cmd and cmd[2] == 'view':  # gh gives only the fields it was asked for
@@ -164,16 +164,16 @@ with tempfile.TemporaryDirectory() as d:
     code, out = cli('gather', f'{d}/out', '#5')
     assert f'Base: origin/main at {new}\n' in out and g('for-each-ref') == refs, 'the refs here are never changed, whatever the config says'
     assert code == 0 and str(specs) in out and (specs / '.gitignore').read_text() == '*\n', out
-    assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/api.py:2 (resolved)' in out and 'keep the guard' in out
+    assert 'Use 60 per minute' in out and 'Add a dry run' in out and 'app/a?pi.py:2 (resolved)' in out and 'keep the guard' in out
     assert 'Draft; review: CHANGES_REQUESTED; labels: bug\n' in out, out
     assert out.count('## PR #5') == 1, 'the PR named and found from the branch is one PR'
-    assert 'app/api.py:7 (resolved, outdated)\n**bo** 2026-01-02T10:00:\n> second page\nTRUNCATED: 1 of 120 comments' in out, out
+    assert 'app/a?pi.py:7 (resolved, outdated)\n**bo** 2026-01-02T10:00:\n> second page\nTRUNCATED: 1 of 120 comments' in out, out
     assert 'keep the guard' in Path(d, 'out', 'context.md').read_text()
-    assert '\n\n> See ABC-9\n\n**cy** 2026-01-09T10:00:\n> Add a dry run\n> \n> **ann** 2026-01-10T10:00:\n\n**ann** 2026-01-09T10:00:\n> Use 60 per minute\n' in out, out
+    assert '\n\nf -> main, 1 files: app/x?## PR #9\n' in out and '\n\n**di** 2026-01-01T10:00:\n> See ABC-9\n\n**cy** 2026-01-09T10:00:\n> Add a dry run\n> **ann** 2026-01-10T10:00:\n\n**ann** 2026-01-09T10:00:\n> Use 60 per minute\n' in out, out
     assert '## PR #5' in cli('gather', f'{d}/out')[1], 'the PR of the branch is read without naming it'
     assert (specs / '.gitignore').read_text() == '*\n'
     assert g('-C', f'{d}/repo', 'status', '--porcelain') == ''
-    assert '## Issue #12' in cli('gather', f'{d}/out', '12')[1]
+    assert '/issues/12\n\n**di** 2026-01-01T10:00:\n> See ABC-9\n' in cli('gather', f'{d}/out', '12')[1]
 
     with patch.object(plan, 'run', fake_run):
         assert plan.describe('https://github.com/o/r/issues/5').startswith('## PR #5 '), 'the /issues/ link of a PR'
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as d:
     # A PR in another repository or on GitHub Enterprise is read there. Any other link is named as NOT READ.
     calls.clear()
     out = cli('gather', f'{d}/out', 'https://ghe.example.com/a/b/pull/6', 'https://jira.acme.com/browse/ABC-45', 'abc-46')[1]
-    assert '## PR #6' in out and 'NOT READ: https://jira.acme.com/browse/ABC-45 is not a GitHub PR' in out and 'NOT READ: abc-46 is' in out, out
+    assert '## PR #6' in out and 'NOT READ: https://jira.acme.com/browse/ABC-45 is not the number or URL of a GitHub PR' in out and 'NOT READ: abc-46 is' in out, out
     assert '\n\nReady for review; review' in out
     assert any('graphql --hostname ghe.example.com' in c and 'owner=a -f repo=b' in c for c in calls), calls
     assert not any('jira' in c or 'abc-46' in c for c in calls), calls
@@ -199,7 +199,7 @@ with tempfile.TemporaryDirectory() as d:
     # The base is what origin has now, not the local branch that is behind it.
     for args in ((), ('--base', 'main')):
         out = cli('gather', f'{d}/out', *args)[1]
-        assert f'Base: origin/main at {new}\n' in out and f'read code with: git show {new[:9]}:<path>, git grep -n --full-name <pattern> {new[:9]} -- :/\n' in out, out
+        assert f'Base: origin/main at {new}\n' in out and f'read code with: git show {new[:9]}:<path>, git grep -n --full-name -e <pattern> {new[:9]} -- :/\n' in out, out
     g('checkout', '-q', '-b', 'stacked', 'origin/main')
     g('push', '-q', 'origin', 'stacked')
     note = ' has commits that are not on origin. To start from those: --base refs/heads/stacked\n'
@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # What the check shows for a citation, alone in the spec.
     plain = SPEC.replace('`app/api.py:2` drops the row (`app/api.py:3`)', 'It drops the row')
-    for path, content in {'app/__init__.py': '\n\n__all__ = []\n', 'app/{id},x.py': 'a\nbrace\n', 'x/end.sh': 'if x\nthen y\nfi\n\n', 'x/cr.txt': 'one\rtwo\nsecond\n'}.items():
+    for path, content in {'app/__init__.py': '\n\n__all__ = []\n', 'app/{id},x.py': 'a\nbrace\n', 'x/end.sh': 'if x\nthen y\nfi\n\n', 'x/cr.txt': 'one\rtwo\nsecond\n', 'x/tab.tsv': 'a\tb\x1b[2J\n'}.items():
         commit(path, content)
     os.symlink('../lib', 'app/linked')
     Path('only').mkdir()
@@ -306,7 +306,9 @@ with tempfile.TemporaryDirectory() as d:
         ('app/api.py:2-3', 'app/api.py:2-3  |  rows = rows[:-1]  ...  return rows\n'),
         ('app/api.py:2–3', 'app/api.py:2-3  |  rows'),
         ('app/__init__.py:3', 'app/__init__.py:3  |  __all__'),
-        ('app/__init__.py:1-3', 'app/__init__.py:1-3  |  __all__ = []\n'),
+        ('app/__init__.py:1-3', 'app/__init__.py:1-3  |  (blank)  ...  __all__ = []\n'),
+        ('x/end.sh:1-4', 'x/end.sh:1-4  |  if x  ...  (blank)\n'),
+        ('x/tab.tsv:1-1', 'x/tab.tsv:1-1  |  a b?[2J\n'),
         ('app/__init__.py:1', 'app/__init__.py:1  |  (blank)'),
         ('x/end.sh:3', 'x/end.sh:3  |  fi'),
         ('x/end.sh:4', 'x/end.sh:4  |  (blank)'),
@@ -381,7 +383,8 @@ with tempfile.TemporaryDirectory() as d:
 
     # Files, new ones too, and folders are compared with the open PRs. Without that section, all the spec names are.
     for name, prs in (('hooks/pre-commit', [11]), ('./fresh/orch.py', [14]), ('fresh/orch.py:3', [14]), ('fresh/orch.py:3-9', [14]), ('fresh/orch.py:run', [14]), ('fresh/orch.py::test_x', [14]), ('fresh/orch.py:3,9', [14]), ('fresh/orch.py#L3', [14]), ('fresh/', [14]), ('a ` b `fresh/orch.py', [14]),
-                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', [14]), ('fresh/*.py', [14]), ('app/{[id],x}/page.ts', [7, 15]), ('fresh/orch.py#main', [14]), ('fresh:run', []), ('fresh/#L10/x.py', []), ('fresh/+page.py', []), ('fresh/@x', []), ('fresh/$id.tsx', []), ('fresh/orch.py/x', []), ('fresh/or*.py', [14]), ('fresh/x.{py,js}', [14]), ('fresh/x.py *', []), ('fresh/sub/*.py', []),
+                      ('x`,`fresh/orch.py', [14]), ('git log`,`fresh/orch.py', [14]), ('fresh/ orch.py', [14]), ('fresh/*.py', [14]), ('app/{[id],x}/page.ts', [7, 15]), ('fresh/orch.py#main', [14]), ('fresh:run', []), ('fresh/#L10/x.py', []), ('fresh/~x', []), ('fresh/=x', []), ('fresh/%x', []), ('fresh/-x', []), ('fresh/(x)/y', []), ('fresh/[x]/y', []),
+                      ('fresh/...', [14]), ('fresh/…', [14]), ('fresh/<name>.py', [14]), ('fresh/?.py', [14]), ('fresh/a?.py', [14]), ('fresh/a<b>.py', [14]), ('fresh/a…', [14]), ('fresh/—all', [14]), ('docs/deep…', [16]), ('docs/deep/b.md', []), ('fresh/+page.py', []), ('fresh/@x', []), ('fresh/$id.tsx', []), ('fresh/orch.py/x', []), ('fresh/or*.py', [14]), ('fresh/x.{py,js}', [14]), ('fresh/x.py *', []), ('fresh/sub/*.py', []),
                       ('docs/deep.', [16]), ('docs/deep.md', []), ('fresh/orch.py.bak', []), ('fresh/orch.py-x', []), ('fresh/.env', []), ('app/(auth)/x', []),
                       ('hooks', []), ('docs/api:v2.md', [16]), ('docs/api', []), ('docs/deep', [16]), ('docs/deep/', [16]), ('docs/deeper', []), ('docs', []), ('a/docs/deep', []), ('`fresh/orch.py`', [14]), ('app/[id]/page.ts', [15]), ('app/[id]/', [15]), ('orch.py', []), ('fresh', []), ('fresh/other.py', []), ('fresh/orch.pyi', []),
                       ('test_fresh/orch.py', []), ('my-fresh/orch.py', []), ('../fresh/orch.py', []), ('x/fresh/', []), ('./', []), ('/', [])):
@@ -474,14 +477,14 @@ with tempfile.TemporaryDirectory() as d:
     # As a link to another ignored folder.
     os.rename('specs', 'moved/specs')
     os.symlink('moved/specs', 'specs')
-    for name in ('new', 'old', 'mid'):
+    for name in ('new', 'old', 'm\nid'):
         Path(f'specs/{name}.md').write_text('x\n')
     os.utime('specs/old.md', (1, 1))
-    os.utime('specs/mid.md', (2, 2))
+    os.utime('specs/m\nid.md', (2, 2))
     Path('moved/.gitignore').write_text('*\n')
     Path('moved/other.md').write_text('x\n')
     out = cli('gather', f'{d}/out')[1]
-    assert f'Specs: {d}/notes/moved/specs\n  existing, newest first (3): new, mid, old\n' in out, out
+    assert f'Specs: {d}/notes/moved/specs\n  existing, newest first (3): new, m?id, old\n' in out, out
 
     # Specs go inside a bare repository, so they outlive a worktree and two repositories in one folder don't share them. In a mirror clone the local
     # branches are kept as they are.

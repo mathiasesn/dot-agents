@@ -152,7 +152,7 @@ def describe(ref):
     m = PR_URL.search(ref)
     number = m[5] if m else ref.lstrip('#')
     where = ('-R', f'{m[1]}/{m[2]}/{m[3]}') if m else ()
-    base = 'number,title,url,state,body,comments'
+    base = 'number,title,url,state,author,createdAt,body,comments'
     pr = None
     if not m or m[4] == 'pull':
         r = run('gh', 'pr', 'view', number, *where, '--json', base
@@ -173,7 +173,7 @@ def describe(ref):
                      + ', '.join(one_line(f['path']) for f in d['files'][:30]) + (', ...' if count > 30 else ''))
         parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
                                 'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none')]))
-    parts += [quoted(d['body']), *said(d['comments'] + (d.get('reviews') or []))]
+    parts += [*said([d]), *said(d['comments'] + (d.get('reviews') or []))]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
         pages = gh_json('api', 'graphql', '--hostname', host, '--paginate', '-f', f'owner={owner}', '-f', f'repo={name}', '-F', f"n={d['number']}",
@@ -196,7 +196,7 @@ def gather(a):
     branch = git('branch', '--show-current')
     print(f'Base: {base} at {sha}')
     print(f"Checkout: {branch or 'detached HEAD'}. It can differ from the base, so read code with: "
-          f'git show {sha[:9]}:<path>, git grep -n --full-name <pattern> {sha[:9]} -- :/')
+          f'git show {sha[:9]}:<path>, git grep -n --full-name -e <pattern> {sha[:9]} -- :/')
 
     try:
         specs = specs_dir(root)
@@ -213,7 +213,7 @@ def gather(a):
         if re.fullmatch(r'#?\d+', ref) or PR_URL.search(ref):
             refs.append(ref)
         else:
-            print(f'NOT READ: {ref} is not a GitHub PR or issue, read it with another tool')
+            print(f'NOT READ: {ref} is not the number or URL of a GitHub PR or issue. If it is one, give its URL, otherwise read it with another tool')
     if branch:
         r = run('gh', 'pr', 'view', '--json', 'url,state')  # without the name: gh takes 24 for PR #24, and misses a PR from a fork
         if r.returncode == 0:
@@ -279,8 +279,8 @@ def check(a):
             body = body.split('\n') if body else []
             start, end = int(first), int(last or first)
             if 0 < start <= end <= len(body):
-                lines = [one_line(x.strip())[:140] for x in body[start - 1:end] if x.strip()] or ['(blank)']
-                cited[key] = lines[0] + (f'  ...  {lines[-1]}' if len(lines) > 1 else '')
+                shown = [one_line(' '.join(body[n - 1].split()))[:140] or '(blank)' for n in dict.fromkeys((start, end))]
+                cited[key] = '  ...  '.join(shown)
             else:
                 bad.append(f'{key}: the file has {len(body)} lines at {base}')
         elif path.startswith(elsewhere):
@@ -314,7 +314,8 @@ def check(a):
 
     def named(path):
         ways = [(path, re.escape(path) + r'(?![\w/-]|\.\w)')]
-        ways += [(d, re.escape(d) + ('/?' if '/' in d else '/') + r'''(?=[^\s`/]*[*{]|\.?(?:[\s`'",;:)\]>|]|\Z))''')
+        # What follows the folder is a pattern, or not the start of a longer path.
+        ways += [(d, re.escape(d) + ('/?' if '/' in d else '/') + r'(?=[^\s`/]*[*{?<…]|(?![\w/(\[@$+=~%#-]|\.\w))')
                  for d in map(str, PurePosixPath(path).parents) if d != '.']
         return any(plain in names and re.search(rf'(?<![\w/.-])(\./)?{way}', names) for plain, way in ways)
 
