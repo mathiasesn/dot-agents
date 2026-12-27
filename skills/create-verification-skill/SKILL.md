@@ -33,12 +33,13 @@ If a missing asset that the app never uses blocks startup, such as a static dir 
 
 ## 2. Write the skill
 
-`<app>` is the repo or app name in kebab-case. Create `.agents/skills/verify-<app>/`, then link it for Claude Code from the repo root:
+`<app>` is the repo or app name in kebab-case. Create `.agents/skills/verify-<app>/`, or use the folder where the repo already keeps its skills. Then link it for Claude Code from the repo root, with `s` set to the folder you wrote:
 
 ```bash
+s=.agents/skills/verify-<app>
 p=.claude/skills/verify-<app>
-[ -e "$p" ] && [ ! -L "$p" ] || { mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> "$p"; }
-[ "$p" -ef .agents/skills/verify-<app> ] || echo "$p does not lead to the new skill"
+[ -e "$p" ] && [ ! -L "$p" ] || { mkdir -p .claude/skills && ln -sfn "../../$s" "$p"; }
+[ "$p" -ef "$s" ] || echo "$p does not lead to the new skill"
 ```
 
 The command replaces an old link but leaves a real folder alone. If it prints a line, either that real folder holds an older version of this skill, so update the skill there instead, or `.claude/skills` leads to another folder: remove the link the command just made there and tell the user that Claude Code won't load the skill.
