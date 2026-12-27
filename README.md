@@ -92,18 +92,22 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`plan-task`](skills/plan-task/SKILL.md) | Interviews you into a complete `spec.md` before any code |
 | [`architect`](skills/architect/SKILL.md) | Sketches types, signatures and module structure before code, then stays in the loop |
 | [`principle-redesign-from-first-principles`](skills/principle-redesign-from-first-principles/SKILL.md) | Applies when integrating a new requirement into an existing design |
-| [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems |
+| [`how`](skills/how/SKILL.md) | Explains how a part of the codebase works, from a read-only pass over the code (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+| [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
+| [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 **Fix and verify**
 
 | Skill | What it does |
 |---|---|
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
+| [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Generates a project-local skill that checks one property tests rarely reach, such as a race, with a model checker, verifier, proof or property tests (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
 | [`hillclimb`](skills/hillclimb/SKILL.md) | Improves one number over many attempts, keeping only changes that beat the noise (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Audits a repo's `verify-*` skill against the current app, drives every feature and drafts proven corrections (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+| [`maintain-formal-verification-skill`](skills/maintain-formal-verification-skill/SKILL.md) | Brings a formal check back in line with changed code, and tells drift from a real bug (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`no-comments`](skills/no-comments/SKILL.md) | Strips comments with the `comment-sicko` agent, then fixes the workarounds they excused |
 
 **Review and PRs**
@@ -111,7 +115,9 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | Skill | What it does |
 |---|---|
 | [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| [`blast-radius`](skills/blast-radius/SKILL.md) | Finds what a change could break outside its diff, and proves the one fact that makes it safe (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
+| [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vets a performance number with seven questions before you report or act on it (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`review-pr`](skills/review-pr/SKILL.md) | Reviews someone else's PR, reproducing every finding at the PR head |
 | [`address-review`](skills/address-review/SKILL.md) | Handles a new reviewer round on your own PR: fix or push back with proof, and prepare one review for you to submit |
 | [`prs`](skills/prs/SKILL.md) | Lists your open PRs and what each needs next, or the PRs waiting on your review |
@@ -288,5 +294,7 @@ which only exists in a Claude Code install.
 <div align="center">
 
 [MIT](LICENSE) © 2026 Mathias Nielsen
+
+`architect`, `correct`, `no-comments`, `principle-fix-root-causes`, `principle-redesign-from-first-principles` and `comment-sicko` are copied or adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT © 2026 Lauren Tan
 
 </div>

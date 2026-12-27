@@ -49,6 +49,7 @@ run_py skills/diagnose/evals/tests/check_cases.py
 
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
+  export SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS=LICENSE # accepts file names too
   se_out=$(mktemp -d)
   out=$(mktemp)
   trap 'rm -rf "$se_out" "$out"' EXIT
