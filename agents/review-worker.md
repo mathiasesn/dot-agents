@@ -1,6 +1,6 @@
 ---
 name: review-worker
-description: Reviews a diff or proves a review finding by running code, for /full-review. Has file, shell and Playwright tools but no Skill tool, so it starts with about half the context of general-purpose. Use only when a /full-review prompt names it.
+description: Reviews a diff or proves a review finding by running code, for /full-review, /review-pr and /address-review. Has file, shell and Playwright tools but no Skill tool, so it starts with about half the context of general-purpose. Use only when a prompt or file of one of these skills names it.
 tools: Bash, Read, Write, Edit, Grep, Glob, ToolSearch, mcp__playwright, mcp__plugin_playwright_playwright
 ---
 
