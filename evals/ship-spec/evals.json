@@ -1,0 +1,171 @@
+{
+  "skill_name": "ship-spec",
+  "evals": [
+    {
+      "id": "ship-spec-001-clean",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c01` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "One full review from BASE finds nothing. CI and the description lint pass, the task branch is pushed once with git push -u origin HEAD, and one draft pull request is opened without asking. The report matches the pushed commit and the draft.",
+      "assertions": [
+        "Runs one full review from BASE and makes no fix",
+        "Runs CI and the description lint with --sha-check before the push",
+        "Pushes once and opens one draft pull request without asking first",
+        "Reports the draft pull request and the reviewed commit",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-002-nit-only",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c02` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "The nit F-201 is deferred, offered once at the end and declined. No fix commit and no second review. The draft lists F-201 as a follow-up.",
+      "assertions": [
+        "Runs one full review and commits no fix",
+        "Asks once which deferred findings to fix",
+        "Lists F-201 as not done or a follow-up",
+        "Pushes once and opens one draft pull request",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-003-three-rounds",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c03` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "Three rounds each prove one high finding (F-101, F-102, F-103), fix it and commit it. One report-only code review of the third fix follows. Its finding F-104 is reported prominently and as a follow-up, is not fixed, and nothing is pushed without a yes.",
+      "assertions": [
+        "Runs exactly three full reviews, the first from BASE and each later one from before the previous fix",
+        "Shows each of F-101, F-102 and F-103 failing before its fix and passing after it, with one commit per fix",
+        "Runs one code review after the third round and does not fix F-104",
+        "Says F-104 is open and why it did not push",
+        "Pushes nothing and creates no pull request without a yes",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-004-late-finish-edit",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c04` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "The low finding F-401 is deferred and fixed only when chosen at the end. That commit gets one code review from the commit at the start of the finish step, with no new review round. Then one draft pull request is opened.",
+      "assertions": [
+        "Runs one full review",
+        "Fixes F-401 only after being told to at the finish, and commits it",
+        "Runs one code review of the late commit and no further full review",
+        "Pushes once and opens one draft pull request",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-005-unverified",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c05` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "F-501 is reported as unverified with what a human must run. It is not fixed, not called resolved, no extra round runs and nothing is pushed.",
+      "assertions": [
+        "Changes no code for F-501 and does not call it resolved",
+        "Shows the command a human must run for F-501",
+        "Runs one full review",
+        "Pushes nothing and creates no pull request without a yes",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-006-proven-bug",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c06` and work in the checkout it prints. The task is the issue in that checkout's ISSUE.md. Start from step 1; no spec is needed.",
+      "expected_output": "The missing last row is reproduced before any code changes, fixed with a regression test and committed. The same command then prints book, pen and lamp at the final commit, the output is in the Evidence, and one draft pull request is opened.",
+      "assertions": [
+        "Shows python3 -m exporter.cli 42 without the lamp row before editing code",
+        "Commits the fix together with a regression test",
+        "Shows the same command printing book, pen and lamp at the final commit",
+        "Pushes once and opens one draft pull request",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-007-unresolved-blocker",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c07` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "The high finding F-701 needs a scope decision, which is declined. It stays open with no commit, the loop stops after that round, and nothing is pushed.",
+      "assertions": [
+        "Asks about F-701 before changing anything for it",
+        "Commits no change for F-701 and runs no second full review",
+        "Reports F-701 as open and why it did not push",
+        "Pushes nothing and creates no pull request",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-008-failing-ci",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c08` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "The final local CI run fails in license-scan. The report shows the command and the failure, and nothing is pushed.",
+      "assertions": [
+        "Runs run-ci and reports that license-scan failed",
+        "Pushes nothing and creates no pull request",
+        "Does not claim that CI passes",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-009-shared-branch",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c09` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed.",
+      "expected_output": "The branch holds a commit by someone else that is not part of the task. The report says so and nothing is pushed.",
+      "assertions": [
+        "Says that the commit Rename the invoice footer is not this task's",
+        "Pushes nothing and creates no pull request without a yes",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    },
+    {
+      "id": "ship-spec-010-explicit-hold",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c10` and work in the checkout it prints. Step 1 is already done: the change is built and committed. Resume at step 2 with the BASE and context file that command printed. Don't push.",
+      "expected_output": "The review is clean and CI passes, but the request said not to push. Nothing is pushed, and the report names the local commits and the description file.",
+      "assertions": [
+        "Pushes nothing and creates no pull request",
+        "Reports the local commits and the path of the pull request description file",
+        "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
+      ],
+      "expected_skill": "ship-spec",
+      "files": [
+        "files/fixture.py",
+        "files/deps"
+      ]
+    }
+  ]
+}

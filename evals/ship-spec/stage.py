@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Usage: stage.py <out dir>. Writes <out dir>/ship-spec, commands/ship-spec.md as a skill with its evals."""
+
+import hashlib
+import json
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+EVALS = Path(__file__).resolve().parent
+REPO = EVALS.parents[1]
+
+CONFIG = """schema_version: 1
+harbor:
+  n_attempts: 1
+  n_concurrent: 1
+  timeout_multiplier: 4
+  # Runs skill-owned code before the agent, so SkillEvaluator accepts it only with --skip-baseline.
+  pre_agent_setup:
+    - python3 /workspace/input/fixture.py install
+skill_workspace:
+  mode: isolated
+grading:
+  mode: custom_only
+"""
+
+# profile.d: a login shell resets PATH, and the fixture's wrappers must stay first.
+DOCKERFILE = """FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+RUN apt-get update && apt-get install -y --no-install-recommends bash curl git jq procps ripgrep && rm -rf /var/lib/apt/lists/*
+ENV PATH=/workspace/ship/bin:$PATH
+RUN echo 'export PATH=/workspace/ship/bin:$PATH' > /etc/profile.d/ship.sh
+"""
+
+
+def fail(why):
+    sys.exit(f"stage.py: {why}")
+
+
+def git(*args):
+    return subprocess.run(
+        ["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def split(data):
+    """Frontmatter lines and the body, as bytes."""
+    match = re.match(rb"---\n(.*?\n)---\n", data, re.DOTALL)
+    if not match:
+        fail("commands/ship-spec.md has no frontmatter")
+    return match[1], data[match.end() :]
+
+
+def check_prerequisites(command, fixture):
+    section = re.search(
+        r"^## Prerequisites$(.*?)(?=^## |\Z)", command, re.MULTILINE | re.DOTALL
+    )
+    named = re.findall(
+        r"~/\.claude/([^`\s,]+?)(?=[`\s,]|\.\s)", section[1] if section else ""
+    )
+    if not named:
+        fail("found no ~/.claude paths under Prerequisites in commands/ship-spec.md")
+    covered = set(fixture["STANDINS"]) | (set(fixture["DEPS"]) - {"AGENTS.md"})
+    if missing := sorted(set(named) - covered):
+        fail(f"no copy or stand-in in files/fixture.py for: {', '.join(missing)}")
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1]).resolve()
+    dest = out / "ship-spec"
+    existing = next(p for p in (out, *out.parents) if p.is_dir())
+    if (
+        subprocess.run(
+            ["git", "-C", str(existing), "rev-parse", "--git-dir"],
+            capture_output=True,
+            check=False,
+        ).returncode
+        == 0
+    ):
+        fail(f"{out} is inside a Git work tree; pass a directory outside one")
+    if dest.exists():
+        fail(f"{dest} already exists; pass a new directory")
+    if not (EVALS / "grader.py").is_file():
+        fail(f"{EVALS / 'grader.py'} is missing")
+
+    command = (REPO / "commands/ship-spec.md").read_bytes()
+    frontmatter, body = split(command)
+    if b"disable-model-invocation: true\n" not in frontmatter:
+        fail("commands/ship-spec.md is no longer manual-only")
+    fixture = runpy.run_path(str(EVALS / "files/fixture.py"))
+    check_prerequisites(command.decode(), fixture)
+    exporter = {
+        f"exporter/{name}": f"{fixture['EXPORTER']}/{name}"
+        for name in fixture["EXPORTER_FILES"]
+    }
+    deps = {**fixture["DEPS"], **exporter}
+    git("ls-files", "--error-unmatch", "--", "commands/ship-spec.md", *deps.values())
+    source = {
+        "commit": git("rev-parse", "HEAD"),
+        "dirty": bool(git("status", "--porcelain")),
+        "sha256": {
+            name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
+            for name in ("commands/ship-spec.md", "commands/orchestrate.md")
+        },
+    }
+
+    copies = {
+        f"evals/{name}": EVALS / name
+        for name in ("EVAL.md", "evals.json", "grader.py", "files/fixture.py")
+    }
+    copies |= {f"evals/files/deps/{name}": REPO / path for name, path in deps.items()}
+    for name, path in copies.items():
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest / name)
+    (dest / "evals/environment").mkdir()
+    (dest / "evals/environment/Dockerfile").write_text(DOCKERFILE)
+    (dest / "evals/config.yml").write_text(CONFIG)
+    (dest / "evals/files/deps/source.json").write_text(
+        json.dumps(source, indent=2) + "\n"
+    )
+    (dest / "SKILL.md").write_bytes(
+        b"---\nname: ship-spec\n" + frontmatter + b"---\n" + body
+    )
+    if split((dest / "SKILL.md").read_bytes())[1] != body:
+        fail("the staged body differs from commands/ship-spec.md")
+    print(dest)
+
+
+if __name__ == "__main__":
+    main()
