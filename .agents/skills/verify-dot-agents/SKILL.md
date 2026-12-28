@@ -17,7 +17,7 @@ Nothing stays running and nothing needs a login or a download. From the repo roo
 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo.
+Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
 With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash:
 
@@ -30,7 +30,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 ## Doctor
 
-Part of the same command, before anything is driven. First the prerequisites: the paths are isolated, the scratch repo has its own Git directory, `python3` is new enough and the copy matches the source hash. A failure there is exit 2. Then `./sync.sh --help` must start, exit 0 in time and change nothing: a failure there is in the code under test, so it is exit 1.
+Part of the same command, before anything is driven. First the prerequisites: the paths are isolated, the scratch repo has its own Git directory, `python3` is new enough, a Bash script can run from the scratch directory and the copy matches the source hash. A failure there is exit 2. Then `./sync.sh --help` must start, exit 0 in time and change nothing: a failure there is in the code under test, so it is exit 1.
 
 ## Drive
 

@@ -30,7 +30,16 @@ PROBE = {"command": "false", "args": ["local"]}
 FIXTURE = "zz-verify-probe"
 IDS = ["preview", "install", "repeat", "add", "prune", "preflight"]
 SKILL_DIRS = ["home/.agents/skills", "claude/skills", "codex/skills", "pi/skills", "home/.config/opencode/skills"]
-USER_JSON = ["claude/.claude.json", "claude/settings.json", "pi/mcp.json", "home/.config/opencode/opencode.json"]
+USER_SERVERS = {"user-server": {"command": "true"}}
+USER_JSON = {  # your own entries, in the same sections sync.py merges into
+    "claude/.claude.json": {"mcpServers": USER_SERVERS},
+    "claude/settings.json": {
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]}},
+    "pi/mcp.json": {"mcpServers": USER_SERVERS},
+    "home/.config/opencode/opencode.json": {
+        "mcp": {"servers": {"user-server": {"type": "local", "command": ["true"]}}}},
+}
+CLAUDE_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "RTK.md"]
 LOGICAL = {
     "repo": "$REPO", "home": "$HOME", "claude": "$CLAUDE_CONFIG_DIR", "codex": "$CODEX_HOME",
     "pi": "$PI_CODING_AGENT_DIR", "blocklist": "$DOT_AGENTS_BLOCKLIST",
@@ -112,7 +121,11 @@ def run(argv, env, cwd):
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        proc.wait()
+        if proc.returncode is None:
+            try:
+                os.waitpid(proc.pid, 0)  # not proc.wait(): an interrupt can leave Popen's lock held
+            except ChildProcessError:
+                pass
     return code, out, err
 
 
@@ -290,15 +303,25 @@ def seed(base, canaries):
         (base / d).mkdir(parents=True)
         (base / d / "user-notes.txt").write_text(canaries["file"])
         (base / d / "user-dangling").symlink_to(base / "outside" / "missing")
-    for rel in USER_JSON:
-        (base / rel).write_text(json.dumps({"userKey": canaries["key"]}))
+    for rel, entries in USER_JSON.items():
+        (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
+
+
+def contains(have, want):
+    """Whether everything in want is still in have, which may hold more."""
+    if isinstance(want, dict):
+        return isinstance(have, dict) and all(k in have and contains(have[k], v) for k, v in want.items())
+    if isinstance(want, list):
+        return isinstance(have, list) and all(x in have for x in want)
+    return have == want
 
 
 def lost_seeds(base, canaries):
     lost = [f"{d}/user-notes.txt" for d in SKILL_DIRS if text(base / d / "user-notes.txt") != canaries["file"]]
     target = str(base / "outside" / "missing")
     lost += [f"{d}/user-dangling" for d in SKILL_DIRS if link(base / d / "user-dangling") != target]
-    lost += [f"{rel} userKey" for rel in USER_JSON if load(base / rel, "userKey") != canaries["key"]]
+    lost += [rel for rel, entries in USER_JSON.items()
+             if not contains(load(base / rel), {"userKey": canaries["key"], **entries})]
     return [logical(x) for x in lost]
 
 
@@ -314,6 +337,10 @@ def doctor(base, files):
     code, _, _ = run(["python3", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], env, repo)
     check(rec, "child python3 is 3.11 or newer", 0, code)
     check(rec, "copy matches the source hash", True, content_hash(repo, files) == SOURCE["content_sha256"])
+    probe = base / "tmp" / "probe.sh"
+    probe.write_text("#!/usr/bin/env bash\n")
+    probe.chmod(0o700)
+    check(rec, "a Bash script runs from the scratch directory", 0, run([str(probe)], env, repo)[0])
     if failed(rec):
         raise Blocked("doctor failed: " + "; ".join(failed(rec)))
     # The prerequisites hold, so from here a failure is the candidate's.
@@ -361,13 +388,13 @@ def agent_name(path):
 def check_install(base, rec):
     repo, env = base / "repo", child_env(base)
     src = {d: sorted(p.name for p in (repo / d).glob(pattern)) for d, pattern in (
-        ("commands", "*.md"), ("agents", "*.md"), ("workflows", "*.js"), ("instructions", "*.md"))}
+        ("commands", "*.md"), ("agents", "*.md"), ("workflows", "*.js"))}
     src["skills"] = sorted(p.parent.name for p in (repo / "skills").glob("*/SKILL.md"))
     check(rec, "copied source directories with nothing to install", [], [d for d, names in src.items() if not names])
     links = {
         **{f"{d}/{n}": f"skills/{n}" for d in SKILL_DIRS for n in src["skills"]},
         **{f"claude/{d}/{n}": f"{d}/{n}" for d in ("commands", "agents", "workflows") for n in src[d]},
-        **{f"claude/{n}": f"instructions/{n}" for n in src["instructions"]},
+        **{f"claude/{n}": f"instructions/{n}" for n in CLAUDE_INSTRUCTIONS},
         **{f"home/.config/opencode/commands/{n}": f"commands/{n}" for n in src["commands"]},
         "codex/AGENTS.md": "instructions/AGENTS.md",
         "pi/AGENTS.md": "instructions/AGENTS.md",
@@ -395,9 +422,10 @@ def check_install(base, rec):
         ("secret_mention_hook.py", "UserPromptSubmit", None),
     ):
         check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
-              any(str(repo / "scripts" / script) in h.get("command", "")
-                  for e in hooks.get(event, []) if not matcher or e.get("matcher") == matcher
-                  for h in e.get("hooks", [])))
+              (repo / "scripts" / script).is_file()
+              and any(str(repo / "scripts" / script) in h.get("command", "")
+                      for e in hooks.get(event, []) if not matcher or e.get("matcher") == matcher
+                      for h in e.get("hooks", [])))
 
     rule = text(plugin / "rules/AGENTS.md")
     for what, ok in {

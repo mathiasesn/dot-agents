@@ -21,7 +21,7 @@
 
 Preconditions:
 
-- A clean checkout or export, run from its root. The helper seeds `user-notes.txt` and a broken link `user-dangling` in each skills directory, and a `userKey` in `$CLAUDE_CONFIG_DIR/.claude.json`, `$CLAUDE_CONFIG_DIR/settings.json`, `$PI_CODING_AGENT_DIR/mcp.json` and `$HOME/.config/opencode/opencode.json`. All of them must survive every sync.
+- A clean checkout or export, run from its root. The helper seeds `user-notes.txt` and a broken link `user-dangling` in each skills directory, and a `userKey` plus a user MCP server or hook in `$CLAUDE_CONFIG_DIR/.claude.json`, `$CLAUDE_CONFIG_DIR/settings.json`, `$PI_CODING_AGENT_DIR/mcp.json` and `$HOME/.config/opencode/opencode.json`. All of them must survive every sync.
 
 Every ID comes from the same command:
 

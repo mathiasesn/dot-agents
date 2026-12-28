@@ -67,7 +67,7 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
 | Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule pointing at REVIEW.md, a generated skill per command and agent per source agent, each with its name | that the plugin loads or the rule applies |
-| Claude Code | a link per skill, command, agent, workflow and instruction file; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each naming the scratch repo's script; user keys kept | that a hook runs or enforces anything |
+| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each naming an existing script in the scratch repo; user keys, servers and hooks kept | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
 | OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |
