@@ -223,8 +223,12 @@ class RecallTests(unittest.TestCase):
                 self.assertIn("Did it.", self.recall()[1])
         # A background task that ends while the brief is being written does not end the brief.
         ended = self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"})
-        self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), ended, self.row("Brief two.", kind="assistant"))
-        self.assertIn("agent's last words: Should I push it?", self.recall()[1])
+        # Nor does approving a blocked command.
+        approved = self.row("go on", origin={"kind": "auto-continuation"}, promptSource="system", isMeta=True)
+        for between in (ended, approved):
+            with self.subTest(between):
+                self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), between, self.row("Brief two.", kind="assistant"))
+                self.assertIn("agent's last words: Should I push it?", self.recall()[1])
         for typed in ("$recall", "[$recall](/x/SKILL.md) the export", "/recall"):
             with self.subTest(typed):
                 self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), self.event("agent_message", message="Drop it?"),
@@ -1048,10 +1052,11 @@ class RecallTests(unittest.TestCase):
         tree = self.tmp / token
         self.git("worktree", "add", "-q", "-b", "other", str(tree))
         (tree / "new.txt").write_text("x")
-        self.fake_gh([self.pr(7, "OPEN", branch=f"pr/{token}")])
+        self.fake_gh([self.pr(7, "OPEN", branch=f"pr/{token}", title=f"rotate {token}")])
+        self.log("a", self.row("hello there", gitBranch=f"was/{token}"))
         _, out = self.recall(live=True)
         self.assertNotIn("a1B2", out)
-        self.assertGreaterEqual(out.count("[masked]"), 5)
+        self.assertGreaterEqual(out.count("[masked]"), 7)
 
     def test_many_unpushed_branches_are_cut(self):
         self.commit("init")

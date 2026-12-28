@@ -364,7 +364,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
         # A finished task or another agent's message starts a new turn. One that arrives during a turn is an attachment,
         # and what follows can still be the brief.
-        if (row.get("origin") or {}).get("kind", "human") != "human":
+        if (row.get("origin") or {}).get("kind") in ("task-notification", "peer"):
             events.append((stamp, "notice", "", None))  # what the agent says next is about its own work again
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
