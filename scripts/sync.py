@@ -1450,7 +1450,6 @@ def main():
         print(line, file=sys.stderr)
     if blocked and not args.dry_run:
         raise SystemExit(1)
-    syncer.foreign = [d for _, d, _, reason in blocked if reason.endswith("checkout")]
 
     if not args.dry_run and (REPO / ".git").exists():
         try:
@@ -1499,6 +1498,8 @@ def main():
 
     try:
         for h in targets:
+            syncer.foreign = [d for owner, d, _, reason in blocked
+                              if owner == h and reason.endswith("checkout")]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:

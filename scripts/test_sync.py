@@ -1807,6 +1807,13 @@ class SyncTest(unittest.TestCase):
             errors = self.refused("--only", "opencode", env={"HOME": str(home)})
             self.assertIn(f"{home / '.config'} is linked to another checkout; fix or remove that link",
                           errors[0])
+        with self.subTest("a refused override does not hide another harness's preview"):
+            checkout = self.tempdir() / "checkout"
+            shutil.copytree(self.repo, checkout, symlinks=True)
+            env = {"HOME": str(checkout), "CODEX_HOME": str(checkout)}
+            preview = self.previewed("--only", "codex,claude", env=env).stdout
+            self.assertIn(f"link {checkout / '.claude' / 'CLAUDE.md'}", preview)
+            self.assertNotIn(f"link {checkout / 'AGENTS.md'}", preview)
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"
             shutil.copytree(self.repo, checkout, symlinks=True)
