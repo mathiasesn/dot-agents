@@ -37,18 +37,20 @@ from pathlib import Path
 MAX_WORKFLOW = 8000  # characters
 BIG_SESSION = 100_000  # tokens; every later turn reads them again
 SPEC_PARTS = ('Goals', 'Non-goals', 'Constraints', 'Acceptance criteria', 'Test seams', 'Defaults')
+BY_HAND = ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source', 'Env vars and config keys', 'PR discussion')
 LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum)$')
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
 DOCS = 'mdx?|rst|adoc'  # documents can be named like a test, as in api-spec.md
-TEST = re.compile(r'^(.*/)?((tests?|testdata|__tests__|__snapshots__|e2e)/(?!(.*/)?README[^/]*$).+'  # expected output too
-                  rf'|spec/(?!.*\.({DOCS}|txt)$)(?![^/]*\.(ya?ml|json|toml)$).+|test_(?![^/]*\.({DOCS})$)[^/]*|[^/]*_test\.(?!({DOCS}|txt)$)\w+'
+TEST = re.compile(r'^(.*/)?(([Tt]ests?|testdata|__(tests|fixtures|\w*snapshots)__|[^/]+-snapshots|e2e)/(?!(.*/)?README[^/]*$).+'  # expected output too
+                  rf'|spec/(?![^/]*\.({DOCS}|txt|ya?ml|json|toml)$).+|test_(?![^/]*\.({DOCS})$)[^/]*|[^/]*_test\.(?!({DOCS}|txt)$)\w+'
                   rf'|[^/]*([.-]test|[._-]spec)\.(?!({DOCS}|txt|ya?ml|json|toml)$)\w+'
                   r'|[^/]+\.snap|conftest\.py|tests\.py|[^/]*Tests?\.(java|kt|cs|swift|scala|php))$')
 # Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
 SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(s|ing)?\b|\bassum'
-                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore'
+                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore|ignore_collect|collection_modifyitems|deselect'
                   r'|[@\[]ignore\b|,\s*ignore\s*[(=\])]|\.ignore\(|\bignore:|go:build', re.IGNORECASE)
+MEDIA = re.compile(r'\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|mp[34]|mov|webm|wav|ogg|woff2?|ttf|otf|zip|gz|bz2|xz|zst|jar|parquet|sqlite3?|db|pkl|np[yz])$', re.IGNORECASE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
 
 
@@ -176,12 +178,14 @@ def closed(text):
 
 
 def whole_intent(text):
-    """A PR body in Intent can have ## headings of its own, before the script's first section: make them ###."""
+    """A PR body in Intent can have ## headings of its own: make them ###. Intent ends at the last Range, which the script
+    writes right after it, or else at the first section that is written by hand."""
     lines = list(fences(text))
     heads = [(i, x[3:].strip()) for i, (x, fence) in enumerate(lines) if not fence and x.startswith('## ')]
     begin = next((i for i, name in heads if name == 'Intent'), len(lines))
-    end = max((i for i, name in heads if name == 'Range'), default=0)
-    inner = {i for i, _ in heads if begin < i < end}
+    after = [(i, name) for i, name in heads if i > begin]
+    end = next((i for i, name in reversed(after) if name == 'Range'), None) or next((i for i, name in after if name in BY_HAND), len(lines))
+    inner = {i for i, _ in after if i < end}
     return '\n'.join('#' * (i in inner) + x for i, (x, _) in enumerate(lines))
 
 
@@ -190,7 +194,7 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
     spec goes into Intent too, in the place of an earlier text with the same first and last line."""
     old = sections(whole_intent(ctx.read_text())) if ctx.exists() else {}
-    more = sections(read(add)) if add else {}
+    more = sections(whole_intent(read(add))) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
     top = old.pop('', '')
@@ -377,10 +381,11 @@ def flags(*span, allow=()):
 
     def show(line):
         return ''.join(c if c.isprintable() or c == '\t' else '?' for c in line.strip()[:140])
-    # --text: git shows no lines of a file that it takes for binary. A line that is not text can hold any word by chance.
+    # --text: git shows no lines of a file that it takes for binary. Media can hold any word by chance. UTF-16 has a \0 in each letter.
     for p, s, x in diff_lines(git_diff('--text', *span)):
-        kind = '' if chr(0xFFFD) in x else 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
-        if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
+        x = x.replace('\0', '')
+        kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
+        if s == '+' and kind and not MEDIA.search(p) and not any(t.strip() and t.strip() in x for t in allow):
             found.append(f'{kind}: {p}: {show(x)}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
     gone = {}
@@ -567,7 +572,7 @@ def context(a):
         'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none',
     }
     merge_context(ctx, new, add)
-    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text())]
+    missing = [k for k in BY_HAND[:4] if k not in sections(ctx.read_text())]
     print(f'{ctx}\nFilled in: {", ".join(new)}. Still missing: {", ".join(missing) or "nothing"}.')
     print(git_diff('--stat', span).splitlines()[-1] if files else 'the range is empty')
     return 0

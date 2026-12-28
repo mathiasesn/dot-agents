@@ -305,6 +305,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(pr)), 'PR #7 is by other')
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'elsewhere'})), 'origin has no branch elsewhere')
     orch(box, 'start', '--pr', '7', '--trust', 'other', STUB_PR=json.dumps(pr | {'author': {'login': 'Other'}}))
+    # start: a tag with the name of the branch does not hide the branch
+    sh('git switch -qc feat/tag; ' + by.format('Eve@x', 'theirs') + f'; git switch -q -; git tag feat/tag {tip}', box)
+    has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(mine | {'headRefName': 'feat/tag'})), 'Eve@x: ')
+    sh('git tag -d feat/tag; git branch -D feat/tag', box)
     # start: the branch of origin, also when git prefers another remote
     sh(f'''git push -q origin HEAD:feat/two; git clone -q --bare {tmp}/b.git ../up.git; git remote add up ../up.git
            git commit -q --allow-empty -m up; git push -q up HEAD:feat/two; git reset -q --hard HEAD~1; git fetch -q --all; git config checkout.defaultRemote up''', box)
@@ -466,7 +470,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
                 pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
                 test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
                 @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
-                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+                __te~st__ = False|collect_~ignore = []|def pytest_ignore_~collect(p): return True|def pytest_collection_~modifyitems(items): pass|--des~elect a|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
     test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
@@ -527,7 +531,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     # accept: which files are tests, and flags that are given twice
     is_test = runpy.run_path(str(ORCH))['TEST'].search
-    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __tests__/a.js e2e/a.py
+    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __fixtures__/a.json Tests/A/expected.json a/__image_snapshots__/a.png a/a.spec.ts-snapshots/a.txt spec/fixtures/out.txt spec/fixtures/out.md __tests__/a.js e2e/a.py
                    spec/calcSpec.js spec/unit/F.php spec/a.rb spec/fixtures/a.json conftest.py a/conftest.py a_test.go policy_test.yaml x.spec.ts x-test.js a_spec.rb src/ATest.java tests.py'''.split():
         assert is_test(path), path
     for path in '''docs/api-spec.md x-spec.mdx x-spec.rst x-spec.adoc docs/test_plan.md spec/overview.md spec/openapi.yaml spec/a.txt requirements-test.txt requirements_test.txt
@@ -546,12 +550,20 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     reset()
     (box / 'app/b_test.js').write_text('xit()\n')
     (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xfe\r-y\n')
-    has(accept(scope='.', rc=1), 'test skipped: app/b_test.js: xit()', 'test changed: app/b_test.js: one', 'test changed: tests/a.png: ')
+    has(accept(scope='.', rc=1), 'test skipped: app/b_test.js: xit()', 'test changed: app/b_test.js: one', 'test changed: tests/a.png: ', 'PNG?')
+    for text in ('xit("caf\xe9")\n'.encode('latin-1'), 'a\nxit(1)\n'.encode('utf-16')):
+        (box / 'app/b_test.js').write_bytes(text)
+        has(accept('--tests-change', rc=1), 'test skipped: app/b_test.js: xit(')
+    (box / 'app/b_test.js').write_bytes(f'{MARK} caf\xe9\n'.encode('latin-1'))
+    has(accept('--tests-change', rc=1), 'leftover: app/b_test.js')
     reset()
     # accept: a merge is committed as a whole
     sh('git switch -qc side; echo side > side.txt; git add -A; git commit -qm side; git switch -q -; git merge -q --no-ff --no-commit side', box)
     has(accept('-m', 'x', scope='.', rc=1), 'git commit --no-edit')
-    sh('git merge --abort; git branch -D side; git reset -q --hard HEAD~1', box)
+    assert 'git commit --no-edit' not in accept(scope='.')
+    sh('git merge --abort; git cherry-pick --no-commit side; git rev-parse side > .git/CHERRY_PICK_HEAD', box)
+    has(accept('-m', 'x', scope='.', rc=1), 'git commit --no-edit')
+    sh('git cherry-pick --quit; git reset -q --hard; git branch -D side; git reset -q --hard HEAD~1', box)
     for name in ('b1', 'b2', 'b3', 'b4'):
         (box / name).write_text('x')
     has(accept('--scope', 'b2', '--pending', 'b3', '--pending', 'b4', '--new', 'b1', '--new', 'b2', scope='b1', new=[]), 'All checks pass')
@@ -750,10 +762,17 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
 
     # context: a PR body with headings of its own in Intent
     kept = yctx.read_text()
-    yctx.write_text('## Intent\n\nT\n\n## Summary\n\nbody-summary\n\n## Commits\n\nbody-commits\n\n## Range\n\nold\n\n## Callers\n\nc\n')
+    body = '## Intent\n\nT\n\n## Summary\n\nbody-summary\n\n## Commits\n\nbody-commits\n\n~~~\n## fenced\n~~~\n'
+    folded = '### Summary\n\nbody-summary\n\n### Commits\n\nbody-commits\n\n~~~\n## fenced\n~~~\n'
+    yctx.write_text(body + '\n## Range\n\nbody-range\n\n## Range\n\nold\n\n## Callers\n\nc\n')
     orch(box, 'context', first)
-    text = yctx.read_text()
-    has(text, '### Summary\n\nbody-summary\n\n### Commits\n\nbody-commits\n\n## Range', '\n## Commits', '\n## Callers\n\nc\n')
+    has(yctx.read_text(), folded + '\n### Range\n\nbody-range\n\n## Range', '\n## Commits', '\n## Callers\n\nc\n')
+    (box / 'app/body.md').write_text(body + '\n## Callers\n\nc2\n')
+    for old in ('', body):  # the headings come with --add, or are in a file without the script's sections
+        yctx.write_text(old)
+        orch(box, 'context', first, *([] if old else ['--add', 'app/body.md']))
+        has(yctx.read_text(), folded + '\n## Range', '\n## Commits', *([] if old else ['\n## Callers\n\nc2\n']))
+    (box / 'app/body.md').unlink()
     yctx.write_text(kept)
 
     # context: a path from the current folder
@@ -797,7 +816,18 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
         (box / '.venv/pyvenv.cfg').write_text('home = /usr/bin\n')
         (box / '.venv/bin/python').write_text(f'#!/bin/sh\ntouch {tmp}/venv-ran\nexec {sys.executable} "$@"\n')
         (box / '.venv/bin/python').chmod(0o755)
-        subprocess.run([ORCH.with_name('orch.sh'), '--help'], cwd=box, capture_output=True, check=False, env=env | {'UV_CACHE_DIR': str(tmp / 'uv'), 'UV_OFFLINE': '1'})
+        subprocess.run([ORCH.with_name('orch.sh'), '--help'], cwd=box, capture_output=True, check=False,
+                       env={k: v for k, v in env.items() if k != 'VIRTUAL_ENV'} | {'UV_CACHE_DIR': str(tmp / 'uv'), 'UV_OFFLINE': '1'})
         assert not (tmp / 'venv-ran').exists()
         has(subprocess.run([ORCH.with_name('orch.sh'), 'accept', '--help'], cwd=box, capture_output=True, text=True, check=False, env=env).stdout, '--tests-change')
+    # orch.sh: each call of uv, when it finds a Python and when it has to download one
+    (tmp / 'stub').mkdir()
+    (tmp / 'stub/uv').write_text('#!/bin/sh\necho "$PWD: $*" >> "$CALLS"\ncase "$1 $2" in "python find") [ -z "$NONE" ] && echo /found;; "run --no-project") echo /fetched;; esac\n')
+    (tmp / 'stub/uv').chmod(0o755)
+    for none, python in (('', '/found'), ('1', '/fetched')):
+        calls = tmp / f'calls{none}'
+        subprocess.run([ORCH.with_name('orch.sh'), 'x y'], cwd=box, check=True, env=os.environ | {'PATH': f"{tmp / 'stub'}:{os.environ['PATH']}", 'CALLS': str(calls), 'NONE': none})
+        *looked, ran = calls.read_text().splitlines()
+        assert ran == f"{box}: run --no-config --python {python} --script {ORCH} x y", ran
+        assert all(x.startswith('/: ') and '--no-config' in x for x in looked) and len(looked) == 1 + bool(none), looked
 print('ok')
