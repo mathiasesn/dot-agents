@@ -155,6 +155,13 @@ class MineSessionsTests(unittest.TestCase):
 
     def test_keeps_prose_about_secrets(self):
         for text in (
+            "The token is expired, should I refresh it?",
+            "is the token revoked, or is the secret stale?",
+            "the secret is stale",
+            "the token is revoked",
+            "the secret key is in the vault",
+            "the token: should we rotate it?",
+            "API key: do we need a new one?",
             "the token is passed to curl",
             "the token is stored as a CI variable",
             "the token is set to expire in May",
@@ -203,8 +210,8 @@ class MineSessionsTests(unittest.TestCase):
             ("password: |\n  a\n\n  b\n\nuser: bob", "password [masked]\nuser: bob"),
             ("token: aB3= password: aB4", "token [masked] password [masked]"),
             ('curl "https://x/api?token=aB3=" -H "Accept: json"', 'curl "https://x/api?token [masked]" -H "Accept: json"'),
-            ('the token is expired and "npm test" fails', 'the token [masked] and "npm test" fails'),
-            ("the secret is stale && [merged #12] is open", "the secret [masked] && [merged #12] is open"),
+            ('the token is fakevalue1 and "npm test" fails', 'the token [masked] and "npm test" fails'),
+            ("the secret is fakevalue1 && [merged #12] is open", "the secret [masked] && [merged #12] is open"),
             ('-password = old_name\n+user = "bob smith"\n+timeout = 5', '-password [masked]\n+user = "bob smith"\n+timeout = 5'),
             ('password: hunter2 then run "make test"', 'password [masked] then run "make test"'),
             ('password: hunter2. Then "make test"', 'password [masked] Then "make test"'),
@@ -290,6 +297,9 @@ class MineSessionsTests(unittest.TestCase):
 
     def test_masks_secrets(self):
         for text, secret in [
+            ("the token is expired: fakevalue1", "fakevalue1"),
+            ("password: should", "should"),
+            ("password: should-fakevalue1", "fakevalue1"),
             ("the password is saved: fakevalue1", "fakevalue1"),
             ("the token is set to fakevalue1", "fakevalue1"),
             ("the token is now set to: fakevalue1", "fakevalue1"),

@@ -424,6 +424,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     # Only when it began in the repo: one that began in the home folder can be about anything.
     began = next((r["cwd"] for r in rows if isinstance(r.get("cwd"), str)), "")
     scratch = {c for c in cwds - ours if in_no_repo(c)} if began in ours else set()
+    if linked:
+        # To another repo too, or its gone folders were ours above. One that was on a branch can be a clone of that repo. Without a repo, the branch is "HEAD" or empty.
+        scratch -= {c for r in rows if r.get("gitBranch") not in (None, "", "HEAD") and isinstance(c := r.get("cwd"), str) and c in gone}
     maybe, unrelated = maybe - scratch, unrelated - scratch
     results, queued, sent, custom, shared = dialog_results(rows), [], [], "", Counter()
     calls = (b for r in rows if r.get("type") == "assistant" and isinstance(c := (r.get("message") or {}).get("content"), list) for b in c)

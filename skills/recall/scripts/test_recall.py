@@ -17,7 +17,7 @@ from unittest import mock
 import recall as r
 
 STAMP = "2026-06-02T10:00:00.000Z"
-GH = r.gh  # the real one: setUp replaces it
+GH, TEMP = r.gh, r.TEMP  # the real ones: setUp replaces them
 ASK = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
 OPEN = "ASKED, NOT ANSWERED: Drop the old table?"
 
@@ -664,6 +664,50 @@ class RecallTests(unittest.TestCase):
         self.assertIn("agent's last words: Push it?", out)
         self.assertNotIn(str(gone), out)
 
+    def test_a_removed_temp_clone_of_another_repo_is_left_out(self):
+        gone = self.tmp / "temp/gone"
+        link = lambda repo: {"type": "pr-link", "prNumber": 1, "prRepository": repo, "cwd": str(self.repo), "timestamp": STAMP}  # noqa: E731
+        for repos, branch, shown in [
+            (["x/y"], "their-feature", False),
+            (["me/app", "x/y"], "their-feature", False),
+            (["x/y"], "HEAD", True),  # how a folder without a repo is logged
+            (["x/y"], "", True),
+            (["me/app"], "my-feature", True),
+            ([], "my-feature", True),
+        ]:
+            with self.subTest(repos=repos, branch=branch):
+                self.log("a", self.row("add it"), self.row("Push it?", kind="assistant", cwd=gone, gitBranch=branch), *map(link, repos))
+                out = self.recall()[1]
+                self.assertEqual("Push it?" in out, shown)
+                self.assertEqual("gone folder" in out.lower(), not shown)
+                self.assertEqual(f"{gone} (1 session" in out, "me/app" in repos and not shown)
+                self.assertNotIn("their-feature", out)
+        # One that still exists can be checked: it holds no repo, whatever branch was logged.
+        gone.mkdir(parents=True)
+        r.in_no_repo.cache_clear()
+        self.addCleanup(r.in_no_repo.cache_clear)
+        self.log("a", self.row("add it"), self.row("Push it?", kind="assistant", cwd=gone, gitBranch="old"), link("x/y"))
+        self.assertIn("Push it?", self.recall()[1])
+
+    def test_a_scratch_folder_counts_only_in_a_codex_session_of_this_repo(self):
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        turn = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(scratch)}}
+        for start, remote, shown in [
+            (self.tmp / "my repo-old", "me/app", True),
+            (self.tmp / "my repo-old", "x/y", False),
+            (self.tmp, "me/app", False),
+        ]:
+            with self.subTest(start=start.name, remote=remote):
+                self.codex("cdx", start, turn, self.event("agent_message", message="Push it?"), git={"repository_url": f"github.com:{remote}"})
+                self.assertEqual("Push it?" in self.recall()[1], shown)
+
+    def test_the_real_temp_folders(self):
+        with mock.patch.object(r, "TEMP", TEMP):
+            for folder in (tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/tmp"):
+                with self.subTest(folder):
+                    self.assertTrue(r.in_no_repo(f"{folder}/recall-test-no-such-folder"))
+
     def test_codex_words_in_a_removed_folder_are_not_shown(self):
         moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.tmp / "gone")}}
         self.codex("cdx", self.repo, self.event("user_message", message="add it"), moved, self.event("agent_message", message="Push it?"))
@@ -994,7 +1038,8 @@ class RecallTests(unittest.TestCase):
             ("Apply this?\n```\ngrep 'a? b' f\n```", "Apply this? ``` grep"),
             ("```npm test``` passes. Should I push?", "```npm test``` passes. Should I push?"),
             ("Fences open with ``` in markdown. Want me to fix them?", "Fences open with ``` in markdown. Want me to fix them?"),
-            ("Want me to check whether the token is expired?", "Want me to check whether the token [masked]?"),
+            ("Want me to check whether the token is fakevalue1?", "Want me to check whether the token [masked]?"),
+            ("Want me to check whether the token is expired?", "Want me to check whether the token is expired?"),
             # With its answer, so the reader can tell.
             ("Did it break anything? No, all tests pass.", "Did it break anything? No, all tests pass."),
             ("I ran `grep -c 'a? b' f`. All good.", None),

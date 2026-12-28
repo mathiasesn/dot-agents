@@ -69,8 +69,10 @@ VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
 SECRET_NAME = r"(?:secret[ _-](?:access[ _-])?key|password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|(?-i:(?<=[A-Z0-9]_)PASS(?![A-Za-z]|\s*[:=]\s*(?:\d{1,4}|[Tt]rue|[Ff]alse)(?![^\s,;)])))|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+# "the token: should we rotate it?" asks something.
+ASKS = r"\s+(?:should|shall|can|could|would|will|do|does|did|is|are|if|when|why|how|what|where|who|which)[ \t]+[A-Za-z]"
 # What a password or token "is" when no value follows.
-STATE = r"(?:not|no|never|used|read|stored|saved|kept|set|sent|passed|loaded|checked|created|rotated|needed|required|optional|missing|empty|valid|invalid|wrong|masked|hidden)"
+STATE = r"(?:not|no|never|used|read|stored|saved|kept|set|sent|passed|loaded|checked|created|rotated|needed|required|optional|missing|empty|valid|invalid|wrong|masked|hidden|expired|revoked|stale|in)"
 # Unless one does: is saved: x, is set to x, is stored as x. After "is missing:" a short plain word is prose.
 STATED = (
     r"\s+(?:(?:set|saved|stored|kept|sent|passed|loaded|created|rotated|read|used)\s*[:=]|(?:set|reset|changed|updated|rotated)\s+to\b(?!\s+(?:be|expire)\b)\s*[:=]?"
@@ -98,7 +100,7 @@ SECRET = re.compile(
     # {"name": "DB_PASSWORD", "value": "x"}, also over two lines of YAML, <password>x</password> and sshpass -p x.
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
     r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|\bredis-cli\b[^\n|;&]{0,200}?\s(?:-a|--pass)" + GAP + r"+|\bgh\s+secret\s+set\b[^\n|;&]{0,200}?\s(?:--body(?![\w-])|-b)=?" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:[ \t]\[(?:None|\*+\w*)\](?=:))?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?:" + STATED + r"|(?!\s+" + STATE + r"[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?)|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:[ \t]\[(?:None|\*+\w*)\](?=:))?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=|" + ASKS + r")(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?:" + STATED + r"|(?!\s+" + STATE + r"[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?)|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
     r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|(?:api|access|account|secret)[-_]?key)(?:[-_](?:access[-_])?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):(?:\d{1,5}[?#,;)\]}]|\$\w+/))://[^/\s:@]*:(?!\d{1,5}[\"'`>](?!\w))(?:[^/\s]+|(?!(?:\d{1,5}|\$[A-Z_]+|\$?\{[^/\s]*\})/)[^\s\"'`<>()\[\]]{1,200})@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
