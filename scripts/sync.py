@@ -212,9 +212,34 @@ def hook_target(command: str) -> tuple[str, int, bool] | None:
     return None
 
 
+def under(path: Path, dirs: list[Path]) -> bool:
+    return any(path.is_relative_to(d) for d in dirs)
+
+
+def broken_link(path: Path) -> str | None:
+    """Why path is a link that leads nowhere. Permissions or a file on the way are not that."""
+    if not os.path.islink(path):
+        return None
+    try:
+        os.stat(path)
+    except OSError as e:
+        return {errno.ENOENT: "dangling", errno.ELOOP: "looping"}.get(e.errno)
+    return None
+
+
+def in_other_checkout(path: Path, source: str) -> bool:
+    """path resolves into a dot-agents checkout other than this one."""
+    real = Path(os.path.realpath(path))
+    for root in (real, *real.parents):
+        if os.path.isfile(root / "scripts" / "sync.py") and os.path.isdir(root / source):
+            return not os.path.samefile(root, REPO)
+    return False
+
+
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
+        self.foreign: list[Path] = []  # directories preview must not propose changes in
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -268,7 +293,7 @@ class Syncer:
         return target.is_relative_to(REPO) and not target.exists()
 
     def _prune_links(self, d: Path):
-        if not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
+        if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
             return
         try:
             entries = list(d.iterdir())
@@ -307,7 +332,7 @@ class Syncer:
             return False
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if not self._can_inspect(dst):
+        if under(dst, self.foreign) or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
@@ -328,6 +353,8 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
+        if under(dst, self.foreign):
+            return
         target = dst.resolve() if dst.is_symlink() else dst
         if target.exists() and target.is_file() and target.read_text() == content:
             return
@@ -416,6 +443,41 @@ class Syncer:
         if harness == "pi":
             links.append((root / "prompts", REPO / "commands"))
         return links
+
+    def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
+        """(directory, link to fix, reason) for the directories sync must not write through.
+
+        A dangling or looping link would crash it, and one into another checkout would have it
+        replace that checkout's files.
+        """
+        root = self.root(harness)
+        # (directory, the folder a checkout would fill it from), parents first
+        dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
+        if harness == "antigravity":
+            plugin = self.agy_plugin_dir()
+            skills = plugin / "skills"
+            dirs += [
+                (plugin, "instructions"),
+                (plugin / "rules", "instructions"),
+                (skills, "commands"),
+                *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
+                (plugin / "agents", "agents"),
+            ]
+        blocked: list[tuple[Path, Path, str]] = []
+        for d, source in dirs:
+            top = root if d.is_relative_to(root) else HOME / ".gemini"
+            for p in (*reversed(d.parents), d):
+                if p.is_relative_to(top) and (reason := broken_link(p)):
+                    found = (p, p, reason)
+                    break
+            else:
+                if not in_other_checkout(d, source):
+                    continue
+                link = next((p for p in (d, *d.parents) if os.path.islink(p)), d)
+                found = (d, link, "linked to another checkout")
+            if not under(found[0], [b for b, _, _ in blocked]):
+                blocked.append(found)
+        return blocked
 
     def _link(self, links: list[tuple[Path, Path]]):
         for dst, src in links:
@@ -635,7 +697,7 @@ class Syncer:
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
         # Clean up removed commands (or legacy symlinks) from plugin skills/
-        if cmd_skills_dir.is_dir():
+        if not under(cmd_skills_dir, self.foreign) and cmd_skills_dir.is_dir():
             for existing in cmd_skills_dir.iterdir():
                 if existing.name not in expected_cmds:
                     if existing.is_symlink():
@@ -686,7 +748,7 @@ class Syncer:
             )
             self.write_text(agents_dir / f"{ag_name}.md", ag_md)
 
-        if agents_dir.is_dir():
+        if not under(agents_dir, self.foreign) and agents_dir.is_dir():
             for existing in agents_dir.iterdir():
                 if existing.name not in expected_agents:
                     if self.dry_run:
@@ -908,6 +970,7 @@ class Doctor:
     def __init__(self):
         self.syncer = Syncer(dry_run=True)  # nothing here writes; see _is_broken_link
         self.findings: list[str] = []
+        self.blocked: list[Path] = []  # of the harness being checked
 
     def add(self, level: str, harness: str, text: str):
         self.findings.append(f"{level} {harness}: {text}")
@@ -941,8 +1004,17 @@ class Doctor:
         """Links and generated files. False when none of them is there."""
         s = self.syncer
         root = s.root(h)
-        dirs = s.dir_links(h)
-        files = s.file_links(h)
+        blocked = s.blocked_dirs(h)
+        self.blocked = [d for d, _, _ in blocked]
+        for d, link, reason in blocked:
+            noun = "link" if os.path.islink(link) else "override"
+            self.add(
+                "ERROR", h,
+                f"managed links — {reason}: {self.dir_label(h, d)}; "
+                f"fix or remove that {noun} first, then {self.preview(h)}",
+            )
+        dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
+        files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
         if h == "pi":
             old_roots = s.pi_old_roots()
             managed = []
@@ -963,7 +1035,7 @@ class Doctor:
             if reason := link_problem(dst, src):
                 problems.setdefault(reason, []).append(dst.relative_to(root).as_posix())
 
-        generated, broken = [], {}
+        generated, broken, unchecked = [], {}, False
         if h == "antigravity":
             plugin = s.agy_plugin_dir()
             agents = (s.agy_agent(path) for path in s.list_md("agents"))
@@ -974,13 +1046,17 @@ class Doctor:
                 *(f"skills/{cmd.stem}/SKILL.md" for cmd in s.list_md("commands")),
                 *(f"agents/{name}.md" for name, usable, *_ in agents if usable),
             ]
+            total = len(generated)
+            generated = [item for item in generated if not self.hidden(plugin / item)]
+            unchecked = len(generated) < total
             for item in generated:
                 if reason := file_problem(plugin / item):
                     reason = "unreadable" if reason == "inaccessible" else reason
                     broken.setdefault(reason, []).append(item)
 
         missing = len(problems.get("missing", [])) + len(broken.get("missing", []))
-        if missing and missing == len(links) + len(generated):
+        installed = missing < len(links) + len(generated)
+        if not installed and not blocked:
             self.add("ERROR", h, f"not installed — run ./sync.sh --only {h}")
             return False
 
@@ -1011,16 +1087,29 @@ class Doctor:
             if reason in ("inaccessible", "looping"):
                 step = f"fix the permissions or links on the way there, then {step}"
             self.add("ERROR", h, f"managed links — {reason}: {', '.join(items)}; {step}")
-        if not problems:
+        if not problems and not blocked:
             self.add("PASS", h, "managed links")
         for reason, items in broken.items():
             step = self.preview(h)
             if reason != "missing":
                 step = f"fix access or move these aside, then {step}"
             self.add("ERROR", h, f"generated plugin — {reason}: {', '.join(items)}; {step}")
-        if h == "antigravity" and not broken:
+        if h == "antigravity" and not broken and not unchecked:
             self.add("PASS", h, "generated plugin")
-        return True
+        return installed
+
+    def hidden(self, path: Path) -> bool:
+        """Behind a link already reported, so checking it would only add noise."""
+        return under(path, self.blocked)
+
+    def dir_label(self, h: str, d: Path) -> str:
+        root = self.syncer.root(h)
+        if d != root and d.is_relative_to(root):
+            return d.relative_to(root).as_posix()
+        var = OVERRIDES.get(h)
+        if d == root and var and os.environ.get(var):
+            return f"${var}"
+        return f"~/{d.relative_to(HOME).as_posix()}"
 
     def config_error(self, h: str, label: str, problem: str, step: str | None = None):
         if step is None:
@@ -1043,6 +1132,8 @@ class Doctor:
         return f"~/{path.relative_to(HOME).as_posix()}"
 
     def read_config(self, h: str, path: Path, label: str, *, required: bool) -> dict | None:
+        if self.hidden(path):
+            return None
         data, problem = read_json_object(path)
         if problem and (required or problem != "missing"):
             self.config_error(h, label, problem)
@@ -1081,8 +1172,8 @@ class Doctor:
         if stale:
             self.config_error(h, label, "managed MCP entries missing or out of date", self.preview(h))
 
-    def config_passed(self, h: str, before: int, installed: bool):
-        if installed and len(self.findings) == before:
+    def config_passed(self, h: str, before: int, installed: bool, *paths: Path):
+        if installed and len(self.findings) == before and not any(map(self.hidden, paths)):
             self.add("PASS", h, "config")
 
     def check_configs(self, h: str, installed: bool):
@@ -1095,7 +1186,7 @@ class Doctor:
             self.read_config(h, path, label, required=False)
             plugin = self.syncer.agy_plugin_dir()
             for name in ("plugin.json", "mcp_config.json"):
-                if file_problem(plugin / name):
+                if self.hidden(plugin / name) or file_problem(plugin / name):
                     continue  # reported as a generated file
                 label = self.config_label(h, plugin / name)
                 step = f"move it aside, then ./sync.sh --only {h}"
@@ -1108,11 +1199,13 @@ class Doctor:
                     isinstance(data.get(key), str) for key in AGY_PLUGIN
                 ):
                     self.config_error(h, label, "wrong type", step)
+            paths = [path, plugin / "plugin.json", plugin / "mcp_config.json"]
         else:
             data = self.read_config(h, path, label, required=installed)
             if data is not None:
                 self.check_mcp(h, data, label, expected if installed else None)
-        self.config_passed(h, before, installed)
+            paths = [path]
+        self.config_passed(h, before, installed, *paths)
 
     def check_claude(self, installed: bool):
         before = len(self.findings)
@@ -1146,7 +1239,7 @@ class Doctor:
                 self.config_error("claude", label, "wrong type")
             else:
                 self.add("WARN", "claude", f"config — {label} {name} hooks have the wrong type, not checked")
-        self.config_passed("claude", before, installed)
+        self.config_passed("claude", before, installed, json_path, settings_path)
 
         disabled = settings is not None and settings.get("disableAllHooks") is True
         self.check_managed_hooks(installed, shaped, bad_events, label, disabled)
@@ -1244,7 +1337,9 @@ class Doctor:
         base = HOME / ".claude"
         complete = True
         for name, features in PRIVATE_FILES:
-            if file_problem(base / name):
+            if self.hidden(base / name):
+                complete = False
+            elif file_problem(base / name):
                 complete = False
                 note = ""
                 if name == "hooks/pr_code_container.py":
@@ -1302,6 +1397,17 @@ def main():
     for h in targets:
         for path in syncer.json_configs(h):
             syncer.load_json(path)
+    blocked = [found for h in targets for found in syncer.blocked_dirs(h)]
+    level = "  WARNING" if args.dry_run else "error"
+    for line in dict.fromkeys(
+        f"{level}: {link} is {reason}; fix or remove that "
+        f"{'link' if os.path.islink(link) else 'override'}, then preview and sync"
+        for _, link, reason in blocked
+    ):
+        print(line, file=sys.stderr)
+    if blocked and not args.dry_run:
+        raise SystemExit(1)
+    syncer.foreign = [d for d, _, reason in blocked if reason.endswith("checkout")]
 
     if not args.dry_run and (REPO / ".git").exists():
         try:

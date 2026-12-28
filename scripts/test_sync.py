@@ -1365,6 +1365,182 @@ class SyncTest(unittest.TestCase):
             (line,) = verdict(f"{script} x")
             self.assertRegex(line, "^WARN .*not verified")
 
+    # (harness, linked path, label when broken, label when it leads into another checkout)
+    AGY = ".gemini/config/plugins/dot-agents"
+    BLOCKABLE = (
+        ("claude", ".claude", "~/.claude", "~/.claude"),
+        *(("claude", f".claude/{d}", d, d) for d in ("skills", "commands", "agents", "workflows")),
+        ("codex", ".codex", "~/.codex", "~/.codex"),
+        ("codex", ".codex/skills", "skills", "skills"),
+        ("pi", ".pi/agent", "~/.pi/agent", "~/.pi/agent"),
+        ("pi", ".pi/agent/skills", "skills", "skills"),
+        ("opencode", ".config/opencode", "~/.config/opencode", "~/.config/opencode"),
+        *(("opencode", f".config/opencode/{d}", d, d) for d in ("skills", "commands")),
+        ("antigravity", ".agents", "~/.agents", "~/.agents"),
+        ("antigravity", ".agents/skills", "skills", "skills"),
+        ("antigravity", ".gemini", "~/.gemini", f"~/{AGY}"),
+        ("antigravity", ".gemini/config", "~/.gemini/config", f"~/{AGY}"),
+        *(("antigravity", p, f"~/{p}", f"~/{p}") for p in (
+            AGY, f"{AGY}/rules", f"{AGY}/skills", f"{AGY}/skills/ship-spec", f"{AGY}/agents")),
+    )
+    # The source folder another checkout has for a linked path; a root gets the whole checkout.
+    OTHER_SOURCE = {"skills": "skills", "commands": "commands", "agents": "agents",
+                    "workflows": "workflows", "rules": "instructions", "ship-spec": "skills/handoff"}
+
+    @staticmethod
+    def tree(*roots):
+        found = {}
+        for root in roots:
+            for base, dirs, files in os.walk(root):
+                for name in dirs + files:
+                    p = Path(base) / name
+                    found[str(p)] = (os.readlink(p) if p.is_symlink()
+                                     else p.read_bytes() if p.is_file() else None)
+        return found
+
+    def other_checkout(self):
+        other = self.tempdir()
+        shutil.copytree(self.repo, other, dirs_exist_ok=True)
+        (other / "skills" / "handoff" / "SKILL.md").write_text("the other checkout's")
+        return other
+
+    def refused(self, *args, **kwargs):
+        r = self.sync(*args, ok=False, **kwargs)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.stdout, "")
+        return r.stderr.splitlines()
+
+    def previewed(self, *args, **kwargs):
+        r = self.sync("--dry-run", *args, **kwargs)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("Done.", r.stdout)
+        return r
+
+    def test_blocked_directories(self):
+        self.sync()
+        installed = self.home
+        other = self.other_checkout()
+        theirs = self.tree(other)
+        for harness, path, broken_label, other_label in self.BLOCKABLE:
+            for kind, reason in (("dangling", "dangling"), ("looping", "looping"),
+                                 ("other", "linked to another checkout")):
+                with self.subTest(path=path, kind=kind):
+                    self.fresh_home()
+                    shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
+                    link = self.home / path
+                    link.rename(self.tempdir() / "aside")
+                    source = self.OTHER_SOURCE.get(link.name, ".")
+                    link.symlink_to({"dangling": self.home / "nowhere", "looping": link.name,
+                                     "other": other / source}[kind])
+                    only = ("--only", harness)
+                    before = self.tree(self.home, self.repo)
+
+                    preview = self.previewed(*only)
+                    self.assertIn(f"WARNING: {link} is {reason}", preview.stderr)
+                    if kind == "other":
+                        self.assertNotIn(f"{link}/", preview.stdout)
+                    errors = self.refused(*only)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(f"{link} is {reason}", errors[0])
+                    lines = self.doctor(*only, rc=1)
+                    label = other_label if kind == "other" else broken_label
+                    self.assertEqual(len(self.errors(lines)), 1, lines)
+                    self.assert_line(lines, "ERROR", harness, f"managed links — {reason}: {label};",
+                                     "remove that link first", f"--dry-run --only {harness}")
+                    for feature, gone in (
+                        ("managed links", True),
+                        ("generated plugin", path.startswith(".gemini")),
+                        ("private prerequisites", path == ".claude"),
+                    ):
+                        if gone:
+                            self.assertEqual(self.found(lines, "PASS", harness, feature), [])
+                    if path == ".claude":
+                        self.assertEqual(self.found(lines, "WARN", harness, "supply"), [])
+                    self.assertEqual(self.tree(self.home, self.repo), before)
+
+                    link.unlink()  # the doctor's step
+                    self.previewed(*only)
+                    self.sync(*only)
+                    self.assertEqual(self.errors(self.doctor(*only)), [])
+                    self.assertEqual(self.tree(other), theirs)
+
+    def test_blocked_directory_stops_every_harness(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        blocklist = self.home / "blocklist"
+        blocklist.write_text("synthetic\n")
+        env = {"DOT_AGENTS_BLOCKLIST": str(blocklist)}
+        codex = self.home / ".codex"
+        codex.mkdir()
+        claude = self.home / ".claude"
+        claude.mkdir()
+        (codex / "skills").symlink_to("../nowhere")  # relative
+        (claude / "commands").symlink_to("commands")
+        before = self.tree(self.home, self.repo)
+        errors = self.refused(env=env)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertEqual(self.tree(self.home, self.repo), before)
+        self.sync("--only", "pi,opencode", env=env)  # unselected harnesses are not looked at
+
+        # Nothing installed yet: the blocked link is reported instead of "not installed".
+        lines = self.doctor("--only", "codex", rc=1)
+        self.assert_line(lines, "ERROR", "codex", "managed links — dangling: skills;")
+        self.assert_line(lines, "ERROR", "codex", "managed links — missing: AGENTS.md;")
+        self.assertEqual([x for x in lines if "not installed" in x], [])
+
+    def test_blocked_override_and_checkout_shapes(self):
+        other = self.other_checkout()
+        nested = self.repo / ".worktrees" / "feature"
+        shutil.copytree(other, nested)
+        theirs = self.tree(other, nested)
+        inside = other / "instructions"  # named directly, no link
+        dangling = self.home / "dangling"
+        dangling.symlink_to("nowhere")
+        foreign = self.home / "foreign"
+        foreign.symlink_to(os.path.relpath(other, self.home))
+        for var, value, reason, noun in (
+            ("CODEX_HOME", dangling, "dangling", "link"),
+            ("CODEX_HOME", foreign, "linked to another checkout", "link"),
+            ("CODEX_HOME", inside, "linked to another checkout", "override"),
+            ("CODEX_HOME", nested, "linked to another checkout", "override"),
+        ):
+            with self.subTest(value=value.name):
+                env = {var: str(value)}
+                errors = self.refused("--only", "codex", env=env)
+                self.assertIn(f"{value} is {reason}", errors[0])
+                lines = self.doctor("--only", "codex", env=env, rc=1)
+                self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: $CODEX_HOME;",
+                                 f"remove that {noun} first")
+                self.assertNotIn(str(value), "".join(lines))
+                if noun == "link":  # the doctor's step
+                    value.unlink()
+                else:
+                    env = {}
+                self.sync("--only", "codex", env=env)
+                self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
+        self.assertEqual(self.tree(other, nested), theirs)
+
+    def test_linked_directories_that_stay_valid(self):
+        dotfiles = self.tempdir()  # same folder names as a checkout, but it is not one
+        for name in ("skills", "commands", "agents", "workflows", "instructions", "claude"):
+            (dotfiles / name).mkdir()
+        claude = self.home / ".claude"
+        claude.symlink_to(os.path.relpath(dotfiles / "claude", self.home))
+        (dotfiles / "claude" / "commands").symlink_to("../commands")
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "skills").symlink_to(self.repo / "skills")  # this checkout
+        plain = self.tempdir()  # a scripts/sync.py without the matching source folder
+        for name in ("skills", "scripts"):
+            (plain / name).mkdir()
+        (plain / "scripts" / "sync.py").write_text("# mine\n")
+        opencode = self.home / ".config" / "opencode"
+        opencode.mkdir(parents=True)
+        (opencode / "commands").symlink_to(plain / "skills")
+        for args in (("--dry-run",), ()):
+            self.assertNotIn(" is ", self.sync(*args).stderr)
+        self.assertEqual(self.errors(self.doctor()), [])
+
     def test_doctor_pi_unreadable_paths(self):
         self.sync("--only", "pi")
         pi = self.home / ".pi" / "agent"
