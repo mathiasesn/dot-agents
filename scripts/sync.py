@@ -251,8 +251,7 @@ def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path |
     top = checkout / in_checkout[0]
     sources = (checkout / name for name in SOURCE_DIRS)
     same = (os.path.exists(p) and os.path.samefile(p, top) for p in sources)
-    real_folder = os.path.exists(top) and not os.path.islink(top)
-    return checkout if real_folder and any(same) else None
+    return checkout if os.path.exists(top) and any(same) else None
 
 
 def is_checkout(root: Path) -> bool:
@@ -512,7 +511,7 @@ class Syncer:
                 elif blame is None:
                     around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
                     blame = links[-1] if around_home and links else d
-                found = (d, blame, "linked to another checkout")
+                found = (root if blame == root else d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked

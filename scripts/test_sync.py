@@ -1795,6 +1795,8 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
                               errors[0])
+                self.assertNotIn(f"{value}/", self.previewed("--only", "codex", env=env).stdout)
+                self.assertEqual(len(self.errors(self.doctor("--only", "codex", env=env, rc=1))), 1)
         with self.subTest("a link to the folder that holds the checkout around HOME's"):
             outer = self.tempdir() / "opencode"
             shutil.copytree(self.repo, outer, symlinks=True)
