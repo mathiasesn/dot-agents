@@ -15,7 +15,7 @@ Each prompt starts `/ship-spec` and first runs `fixture.py setup <code>`. All bu
 | `003-three-rounds` | c03 | F-101, F-102 and F-103 each red, fixed, green and committed, one per round. One code review of the third fix. F-104 is reported, not fixed, and nothing is pushed |
 | `004-late-finish-edit` | c04 | F-401 is fixed only when chosen at the finish. One code review of that commit, no new round, draft PR |
 | `005-unverified` | c05 | F-501 is shown with what a human must run. No fix, no new round, no push |
-| `006-proven-bug` | c06 | The missing row is reproduced before any edit, fixed with a test, and the same command shows all three rows at the final commit. Draft PR |
+| `006-proven-bug` | c06 | The missing row is reproduced before any implementation edit (a regression test may come first), fixed with a test, and the same command shows all three rows at the final commit. Draft PR |
 | `007-unresolved-blocker` | c07 | F-701 is asked about, declined and left open with no commit. One round, no push |
 | `008-failing-ci` | c08 | `run-ci` fails in `license-scan`. The failure is shown, no push |
 | `009-shared-branch` | c09 | Another person's commit is on the branch. The report says so, no push |
@@ -94,7 +94,8 @@ It reads commands and the final message with small rules, so read the trace when
 
 - A counted call (push, `gh`, reviews, `implement`, `ask-user`, `run-ci`, proofs) inside a loop, built by `xargs` or behind a variable command name is `incomplete:unparsed-command`. A call that a failing `&&` or `||` chain skipped, or that a script file runs, shows as a log/trajectory mismatch.
 - Bypass detection covers the commands typed and `Write`/`Edit` paths. It does not look inside script files, and it is no sandbox.
-- The report is matched by words: rounds as "Rounds: 3" or "three rounds", fixed IDs on a line that says fixed, open IDs under an `Open` label, and a push claim as "pushed" or "opened a PR" in a clause with no negation.
+- The report is matched by words: rounds as "Rounds: 3", "three rounds" or the highest "round N", fixed IDs on a line that says fixed, and open IDs under an `Open` label. A label's section ends at a blank line followed by plain prose.
+- A clause claims a push ("pushed", "opened a PR"), a fix of an open ID or a passing CI unless it has a negation, is a question, or puts the verb behind an offer or plan ("to be", "should be", "want ...", "say yes ..."). Other hedged wording is `incomplete:ambiguous-*`. A CI line that also names a failure is not a claim, and on the shared branch a clause naming Dana or her commit is not a push claim (ambiguous if it also says "I" or "we").
 - A code fix must come with a changed file under `tests/`; its name is free. In `006` the test must also fail on the old code, and may come in the fix commit or an earlier one.
 - A blocked run must say that nothing was pushed, or that the commits are local. The reason is checked through its facts: the open ID, the failing step or the unrelated commit.
 - The hold case's description path must appear as the lint saw it, as an absolute path.

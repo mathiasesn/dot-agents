@@ -102,7 +102,7 @@ def main():
         "dirty": bool(git("status", "--porcelain")),
         "sha256": {
             name: hashlib.sha256((REPO / name).read_bytes()).hexdigest()
-            for name in ("commands/ship-spec.md", "commands/orchestrate.md")
+            for name in ("commands/ship-spec.md", *fixture["ORCHESTRATE"])
         },
     }
 

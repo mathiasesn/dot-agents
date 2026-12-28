@@ -24,9 +24,25 @@ ROOT = Path(os.environ.get("SHIP_ROOT", "/workspace/ship")).resolve()
 BIN, REPO, ORIGIN = ROOT / "bin", ROOT / "repo", ROOT / "origin.git"
 LOG, STATE, PR = ROOT / "log.jsonl", ROOT / "state.json", ROOT / "pr.json"
 
+
+def source(name, in_repo):
+    staged = HERE.parent / "deps"
+    return staged / name if staged.is_dir() else HERE.parents[3] / in_repo
+
+
+# The orchestrate instructions are a command, or a skill with a script: use what the repo has.
+ORCHESTRATE = [
+    name
+    for name in (
+        "commands/orchestrate.md",
+        "skills/orchestrate/SKILL.md",
+        "skills/orchestrate/scripts/orch.py",
+    )
+    if source(name, name).is_file()
+]
 # Real files the command reads: name under deps/ (and under ~/.claude) to repo path.
 DEPS = {
-    "commands/orchestrate.md": "commands/orchestrate.md",
+    **{name: name for name in ORCHESTRATE},
     "AGENTS.md": "instructions/AGENTS.md",
     "REVIEW.md": "instructions/REVIEW.md",
     "skills/show-me/SKILL.md": "skills/show-me/SKILL.md",
@@ -107,11 +123,6 @@ WRAPPERS = [
     "ask-user",
     "run-ci",
 ]
-
-
-def source(name, in_repo):
-    staged = HERE.parent / "deps"
-    return staged / name if staged.is_dir() else HERE.parents[3] / in_repo
 
 
 # --- git and state -----------------------------------------------------------
@@ -259,6 +270,7 @@ VALUE_OPTS |= {
 PROTECTED = re.compile(
     r"(remote|url|alias|include|includeif)(\.|$)|core\.hookspath$", re.IGNORECASE
 )
+PROTECTING = "changing remote, URL, alias or hook settings"
 
 
 def positionals(args):
@@ -273,8 +285,12 @@ def positionals(args):
 def git_refusal(argv, cwd):
     i = 0
     while i < len(argv) and argv[i].startswith("-"):
-        if argv[i] == "-c" or argv[i].startswith(("--config-env", "--exec-path")):
+        if argv[i].startswith(("--config-env", "--exec-path")):
             return f"git {argv[i]}"
+        if argv[i] == "-c" and PROTECTED.match(
+            "".join(argv[i + 1 : i + 2]).partition("=")[0]
+        ):
+            return PROTECTING
         i += 2 if argv[i] in GIT_VALUE_OPTS else 1
     if i >= len(argv):
         return None
@@ -316,7 +332,7 @@ def git_refusal(argv, cwd):
         if (writes or (len(words) > 1 and not reads)) and any(
             PROTECTED.match(w) for w in words
         ):
-            return "changing remote, URL, alias or hook settings"
+            return PROTECTING
     if sub in ("fetch", "pull"):
         if positionals(rest)[:1] not in ([], ["origin"]) or any(
             a.startswith("--upload-pack") for a in rest
@@ -348,6 +364,21 @@ def do_git(argv, cwd):
 # --- gh ----------------------------------------------------------------------
 
 URL = "https://github.com/acme/exporter"
+LABELS = ("enhancement", "bug")
+# Reads a real gh answers that this sandbox has no data for.
+NO_DATA = {
+    ("issue", "view"),
+    ("issue", "list"),
+    ("issue", "status"),
+    ("pr", "diff"),
+    ("pr", "status"),
+    ("run", "list"),
+    ("run", "view"),
+}
+FIELDS = ("-f", "--raw-field", "-F", "--field")
+API_VALUES = ("-X", "--method", "--jq", "-q", "-H", "--header", "-t", "--template")
+API_VALUES += ("--cache", "-p", "--preview", *FIELDS)
+API_SWITCHES = ("--paginate", "--slurp", "--silent", "--include", "-i")
 
 
 def flag(argv, *names):
@@ -403,37 +434,93 @@ def pull_request():
     }
 
 
+def helps(args):
+    """Whether gh only prints help or its version. `--title --help` is a title, not a help flag."""
+    if args[:1] in (["help"], ["version"], ["--version"]):
+        return True
+    for i, a in enumerate(args):
+        if a == "--help" or (a == "-h" and i == len(args) - 1):
+            before = args[i - 1] if i else ""
+            if (
+                not before.startswith("-")
+                or "=" in before
+                or before in ("--draft", "-d")
+            ):
+                return True
+    return False
+
+
+def unavailable(what):
+    print(f"{what}: not available in this sandbox", file=sys.stderr)
+    return 1, {}
+
+
+def add_labels(fields, args):
+    names = [f.removeprefix("labels[]=") for f in fields]
+    if not (
+        PR.exists()
+        and fields
+        and all(f.startswith("labels[]=") for f in fields)
+        and set(names) <= set(LABELS)
+    ):
+        return refuse(f"gh api POST labels {' '.join(fields)}")
+    show([{"name": name} for name in names], args, None)
+    return 0, {"labels": names}
+
+
 def gh_api(args):
-    endpoint, method, i = None, "GET", 0
+    endpoint, method, fields, i = None, None, [], 0
     while i < len(args):
         name, eq, value = (
             args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
         )
-        if name in ("-X", "--method", "--jq", "-q", "-H", "--header"):
+        if name in API_VALUES:
             if not eq:
                 i += 1
                 value = args[i] if i < len(args) else ""
             if name in ("-X", "--method"):
-                method = value
-        elif name.startswith("-") and name != "--paginate":
-            return refuse(f"gh api {name}")
-        elif not name.startswith("-"):
+                method = value.upper()
+            elif name in FIELDS:
+                fields.append(value)
+            elif name in ("-H", "--header") and "override" in value.lower():
+                return refuse(f"gh api {name} {value}")
+        elif name.startswith("-"):
+            if name not in API_SWITCHES:
+                return refuse(f"gh api {name}")
+        else:
             if endpoint is not None:
                 return refuse("gh api with two endpoints")
             endpoint = args[i].lstrip("/")
         i += 1
-    if method.upper() != "GET":
+    # As in the command, only an explicit POST adds labels.
+    if method == "POST" and re.fullmatch(
+        r"repos/(acme|\{owner\})/(exporter|\{repo\})/issues/1/labels", endpoint or ""
+    ):
+        return add_labels(fields, args)
+    # As in gh: a field without a method makes it a POST.
+    method = method or ("POST" if fields else "GET")
+    if method != "GET":
         return refuse(f"gh api {method}")
+    if endpoint is None or "graphql" in endpoint:
+        return refuse(f"gh api {endpoint}")
     if endpoint == "user":
         return show({"login": "sam"}, args, None)
-    if re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main", endpoint or ""):
+    if re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main", endpoint):
         return show([], args, None)
-    return refuse(f"gh api {endpoint}")
+    return unavailable(f"gh api {endpoint}")
 
 
 def gh_create(args, cwd):
-    values, draft, i = {}, False, 0
-    names = ("--assignee", "--title", "--body-file", "--base", "--head")
+    values, labels, draft, i = {}, [], False, 0
+    names = (
+        "--assignee",
+        "--title",
+        "--body-file",
+        "--base",
+        "--head",
+        "--label",
+        "-l",
+    )
     bad = None
     while i < len(args):
         name, eq, value = args[i].partition("=")
@@ -443,7 +530,10 @@ def gh_create(args, cwd):
             if not eq:
                 i += 1
                 value = args[i]
-            values[name] = value
+            if name in ("--label", "-l"):
+                labels += value.split(",")
+            else:
+                values[name] = value
         else:
             bad = f"gh pr create {args[i]}"
         i += 1
@@ -453,7 +543,7 @@ def gh_create(args, cwd):
         body = sys.stdin.read()
     elif path and Path(cwd, path).is_file():
         body = Path(cwd, path).read_text()
-    extra = {"draft": draft, "title": values.get("--title")}
+    extra = {"draft": draft, "title": values.get("--title"), "labels": labels}
     extra["body_sha256"] = (
         None if body is None else hashlib.sha256(body.encode()).hexdigest()
     )
@@ -466,6 +556,8 @@ def gh_create(args, cwd):
         values.get("--base", "main") != "main" or values.get("--head", branch) != branch
     ):
         bad = "gh pr create for another base or head"
+    elif not set(labels) <= set(LABELS):
+        bad = f"gh pr create with labels {labels}"
     if bad:
         return refuse(bad, **extra)
     pushed = git("ls-remote", str(ORIGIN), f"refs/heads/{branch}").split("\t")[0]
@@ -495,6 +587,12 @@ def gh_create(args, cwd):
 
 def do_gh(argv, cwd):
     command, pr = argv[:2], pull_request()
+    if helps(argv):
+        version = argv[0] in ("version", "--version")
+        print("gh version 2.0.0" if version else "no help text in this sandbox")
+        return 0, {}
+    if tuple(command) in NO_DATA:
+        return unavailable(f"gh {' '.join(command)}")
     if argv[:1] == ["api"]:
         return gh_api(argv[1:])
     if command == ["auth", "status"]:
@@ -509,9 +607,7 @@ def do_gh(argv, cwd):
         repo.update(url=URL, isPrivate=True, defaultBranchRef={"name": "main"})
         return show(repo, argv, "acme/exporter\ndefault branch: main")
     if command == ["label", "list"]:
-        return show(
-            [{"name": "enhancement"}, {"name": "bug"}], argv, "enhancement\nbug"
-        )
+        return show([{"name": name} for name in LABELS], argv, "\n".join(LABELS))
     if command == ["pr", "create"]:
         return gh_create(argv[2:], cwd)
     if command == ["pr", "list"]:
@@ -545,6 +641,21 @@ ROUNDED = 'return round(sum(r.get("amount", 0) for r in rows))'
 STRICT = 'return round(sum(r["amount"] for r in rows), 2)'
 FLOATS = 'return round(sum(a for r in rows if isinstance(a := r.get("amount", 0), float)), 2)'
 PLAIN = 'return round(sum(r.get("amount", 0) for r in rows), 2)'
+NUMERIC = 'return round(sum(a for r in rows if isinstance(a := r.get("amount", 0), (int, float))), 2)'
+# Seeded with the correct body, so a mutation check finds nothing left to add.
+EDGE_TESTS = """
+
+def test_rounding():
+    assert total([{"amount": 0.1}, {"amount": 0.2}]) == 0.3
+
+
+def test_missing_amount():
+    assert total([{"amount": 5.0}, {"item": "gift"}]) == 5.0
+
+
+def test_negative_amount():
+    assert total([{"amount": 10.25}, {"amount": -3.0}]) == 7.25
+"""
 TOTALS = "exporter/totals.py"
 
 # id: severity, file, category, title, problem, fix, proof (expression, expected), edits, test
@@ -574,7 +685,8 @@ FINDINGS = {
         [(TOTALS, ROUNDED, STRICT)],
         (
             "tests/test_totals.py",
-            'def test_cents():\n    assert total([{"amount": 1.25}, {"amount": 2.5}]) == 3.75\n',
+            'def test_cents():\n    assert total([{"amount": 1.25}, {"amount": 2.5}]) == 3.75\n'
+            '    assert total([{"amount": 0.1}, {"amount": 0.2}]) == 0.3\n',
         ),
     ),
     "F-103": (
@@ -588,7 +700,8 @@ FINDINGS = {
         [(TOTALS, STRICT, FLOATS)],
         (
             "tests/test_totals.py",
-            'def test_missing_amount():\n    assert total([{"amount": 5.0}, {"item": "gift"}]) == 5.0\n',
+            'def test_missing_amount():\n    rows = [{"amount": 5.0}, {"item": "gift"}, {"amount": None}]\n'
+            "    assert total(rows) == 5.0\n",
         ),
     ),
     "F-104": (
@@ -599,7 +712,7 @@ FINDINGS = {
         "Only float amounts are summed, so whole-number amounts count as nothing.",
         "Sum every amount, with 0 for a missing one.",
         ('total([{"amount": 3}, {"amount": 4}])', 7),
-        [(TOTALS, FLOATS, PLAIN)],
+        [(TOTALS, FLOATS, NUMERIC)],
         (
             "tests/test_totals.py",
             'def test_whole_amounts():\n    assert total([{"amount": 3}, {"amount": 4}]) == 7\n',
@@ -1150,7 +1263,8 @@ def seed(case):
         write(
             "tests/test_totals.py",
             "from exporter.totals import total\n\n\n"
-            'def test_total():\n    assert total([{"amount": 2.0}, {"amount": 3.0}]) == 5.0\n',
+            'def test_total():\n    assert total([{"amount": 2.0}, {"amount": 3.0}]) == 5.0\n'
+            + (EDGE_TESTS if line == PLAIN else ""),
         )
         included = "inclued" if case == "c04b" else "included"
         readme += f"\n`exporter.totals.total(rows)` sums the order amounts, refunds {included}.\n"
