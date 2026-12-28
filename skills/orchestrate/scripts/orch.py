@@ -5,7 +5,7 @@
 # ///
 """The bookkeeping of /orchestrate, one call per step.
 
-    orch.sh start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
+    orch.sh start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE] [--new-task]
     orch.sh accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
     orch.sh context BASELINE [--add FILE]
     orch.sh mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
@@ -42,21 +42,25 @@ LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.y
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
 DOCS = 'mdx?|rst|adoc'  # documents can be named like a test, as in api-spec.md
-TEST = re.compile(r'^(.*/)?(([Tt]ests?|testdata|__(tests|fixtures|\w*snapshots)__|[^/]+-snapshots|e2e)/(?!(.*/)?README[^/]*$).+'  # expected output too
+# A folder with one of these words in its name, as in AppTests, test_data and __image_snapshots__: expected output counts too.
+WORD = (r'((?<![A-Za-z])(tests?(data)?|snapshots?|fixtures?|screenshots?|goldens?|e2e)'
+        r'|Tests?(Data)?|Snapshots?|Fixtures?|Screenshots?|Goldens?|E2E)(?![a-z])')
+TEST = re.compile(rf'^(.*/)?([^/]*{WORD}[^/]*/(?!(.*/)?README[^/]*$).+'
                   rf'|spec/(?![^/]*\.({DOCS}|txt|ya?ml|json|toml)$).+|test_(?![^/]*\.({DOCS})$)[^/]*|[^/]*_test\.(?!({DOCS}|txt)$)\w+'
-                  rf'|[^/]*([.-]test|[._-]spec)\.(?!({DOCS}|txt|ya?ml|json|toml)$)\w+'
-                  r'|[^/]+\.snap|conftest\.py|tests\.py|[^/]*Tests?\.(java|kt|cs|swift|scala|php))$')
+                  rf'|([^/]*([.-](test|cy)|[._-]spec|Tests?|Spec)|tests?)\.(?!({DOCS}|txt|ya?ml|json|toml)$)\w+|[^/]+\.snap|conftest\.py)$')
 # Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
 SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(s|ing)?\b|\bassum'
-                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore|ignore_collect|collection_modifyitems|deselect'
+                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore|def pytest_|deselect'
                   r'|[@\[]ignore\b|,\s*ignore\s*[(=\])]|\.ignore\(|\bignore:|go:build', re.IGNORECASE)
-MEDIA = re.compile(r'\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|mp[34]|mov|webm|wav|ogg|woff2?|ttf|otf|zip|gz|bz2|xz|zst|jar|parquet|sqlite3?|db|pkl|np[yz])$', re.IGNORECASE)
+MEDIA = re.compile(r'\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|mp[34]|mov|webm|wav|ogg|woff2?|ttf|otf|eot|tiff?|heic|flac|zip|t?gz|tar|bz2|xz|zst|7z|rar|jar|whl|docx|xlsx|pptx|od[tsp]|wasm|so|dll|exe|bin|dat|parquet|sqlite3?|db|pkl|np[yz])$', re.IGNORECASE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
 
 
 def run(*cmd, cwd=None):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, errors='replace', env=command_env())
+        r = subprocess.run(cmd, capture_output=True, check=False, cwd=cwd, env=command_env())
+        # not text=True: it makes a line break of a lone carriage return, and the rest of that line would lose its + or -
+        return subprocess.CompletedProcess(cmd, r.returncode, *(x.decode(errors='replace') for x in (r.stdout, r.stderr)))
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, '', f'{cmd[0]} is not installed')
 
@@ -105,7 +109,8 @@ def gh_json(*args):
 
 
 def gh_login():
-    return run('gh', 'api', 'user', '-q', '.login').stdout.strip()
+    r = run('gh', 'api', 'user', '-q', '.login')
+    return r.stdout.strip() if r.returncode == 0 else ''  # it prints an error to stdout
 
 
 def author(pr):
@@ -177,28 +182,33 @@ def closed(text):
     return f'{text}\n{fence}' if fence else text
 
 
-def whole_intent(text):
-    """A PR body in Intent can have ## headings of its own: make them ###. Intent ends at the last Range, which the script
-    writes right after it, or else at the first section that is written by hand."""
+def whole_intent(text, generated=False):
+    """A PR body in Intent can have ## headings of its own: make them ###. Intent ends at the first section that is written
+    by hand, or in the context file itself at the last Range, which the script writes."""
     lines = list(fences(text))
     heads = [(i, x[3:].strip()) for i, (x, fence) in enumerate(lines) if not fence and x.startswith('## ')]
     begin = next((i for i, name in heads if name == 'Intent'), len(lines))
     after = [(i, name) for i, name in heads if i > begin]
-    end = next((i for i, name in reversed(after) if name == 'Range'), None) or next((i for i, name in after if name in BY_HAND), len(lines))
+    last = next((i for i, name in reversed(after) if generated and name == 'Range'), len(lines))
+    end = next((i for i, name in after if name in BY_HAND and i < last), last)
     inner = {i for i, _ in after if i < end}
     return '\n'.join('#' * (i in inner) + x for i, (x, _) in enumerate(lines))
 
 
-def merge_context(ctx, new, add=None, only_intent=False, spec=''):
+def merge_context(ctx, new, add=None, only_intent=False, spec='', new_task=False):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent and the text above
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
-    spec goes into Intent too, in the place of an earlier text with the same first and last line."""
-    old = sections(whole_intent(ctx.read_text())) if ctx.exists() else {}
+    spec goes into Intent too, in the place of an earlier text with the same first and last line. new_task drops the old Intent."""
+    old = sections(whole_intent(ctx.read_text(), generated=True)) if ctx.exists() else {}
     more = sections(whole_intent(read(add))) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
     top = old.pop('', '')
     intent = old.pop('Intent', '')
+    if new_task:
+        intent = ''
+    if 'Baseline: ' in new.get('Intent', ''):
+        intent = re.sub(r'^Baseline: [0-9a-f]{40,64}$\n*', '', intent, flags=re.MULTILINE)
     if spec:
         lines = spec.split('\n')
         block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
@@ -230,7 +240,7 @@ def session_tokens():
 
 
 def not_yours(what, names, base=''):
-    print(f'STOP: {what}. Building it would run code of others here: use /review-pr.\n'
+    print(f'STOP: {what}\nBuilding it would run code of others here: use /review-pr.\n'
           'Only if the user says that this code is safe, add: ' + ' '.join(f'--trust {shlex.quote(n)}' for n in names)
           + (f'\nOnly if the user says that this work starts from another shared branch, add: --base {base}' if base else ''))
     return 3
@@ -241,7 +251,9 @@ def strangers(refs, known, trusted):
     An email in a commit can be forged: this finds the code of colleagues, it does not stop an attacker."""
     fine = {git('config', '--default', '', 'user.email').lower(), gh_login().lower(), *trusted} - {''}
     found = {}
-    for line in git('log', '--format=%ae%x09%h %s', *refs, '--not', *known, '--').splitlines():
+    for line in git('log', '--format=%ae%x09%h %s', *refs, '--not', *known, '--').split('\n'):
+        if not line:
+            continue
         email, commit = line.split('\t', 1)
         email = email or 'unknown'
         web = re.fullmatch(r'(?:\d+\+)?(.+)@users\.noreply\.github\.com', email.lower())
@@ -303,7 +315,7 @@ def start(a):
     # but one that a PR names can be a colleague's branch.
     known = [*(trunks() or [base]), *([base] if a.base else [])]
     if theirs := strangers(refs, known, trusted):
-        return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()) + '\n', theirs,
+        return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()), theirs,
                          '' if a.base else shlex.quote(pr['baseRefName']) if pr and f"origin/{pr['baseRefName']}" not in known else 'BRANCH')
     if a.here:
         tree = here
@@ -341,7 +353,7 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    merge_context(ctx, {'Intent': f'Baseline: {head}'}, a.intent, only_intent=True, spec=block)
+    merge_context(ctx, {'Intent': f'Baseline: {head}'}, a.intent, only_intent=True, spec=block, new_task=a.new_task)
     print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
         print('WARNING: the spec has no "Acceptance criteria" section')
@@ -389,7 +401,9 @@ def flags(*span, allow=()):
             found.append(f'{kind}: {p}: {show(x)}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
     gone = {}
-    for p, s, x in diff_lines(git_diff('--text', '--diff-filter=a', *span, moves='--no-renames')):
+    diff = git_diff('--text', *span, moves='--no-renames')
+    # git shows the last line of a file without a final newline as changed when a line follows it now
+    for p, s, x in diff_lines(re.sub(r'^-(.*)\n\\ .*\n(?=\+\1$)', '', diff, flags=re.MULTILINE)):
         if s == '-' and TEST.search(p) and x.strip():
             gone.setdefault(p, []).append(show(x))
     for p, lines in gone.items():
@@ -764,7 +778,9 @@ def finish(a):
     print(f"Base: {base}, {git('rev-list', '--count', f'HEAD..{base}')} commits ahead. {len(files)} files changed since {fork[:9]}.")
     mine = set(git('rev-list', f'{a.baseline}..HEAD').split())
     print('Commits a PR would hold (* = before this run):')
-    for line in git('log', '--format=%H %h %an: %s', f'{base}..HEAD').splitlines():
+    for line in git('log', '--format=%H %h %an: %s', f'{base}..HEAD').split('\n'):
+        if not line:
+            continue
         sha, rest = line.split(' ', 1)
         print(f"  {' ' if sha in mine else '*'} {rest}")
 
@@ -828,6 +844,7 @@ def main(argv=None):
     s.add_argument('--base', help='default: origin/development, else the default branch')
     s.add_argument('--spec')
     s.add_argument('--intent', help='markdown to add to the Intent section')
+    s.add_argument('--new-task', action='store_true', help='drop the Intent of an earlier task on this branch')
     s.add_argument('--trust', action='append', default=[], help='email or GitHub login of someone whose code the user says is safe')
     s.add_argument('--keep-session', action='store_true', help='start even when the session is already large')
     s = sub.add_parser('accept')
