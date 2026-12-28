@@ -106,12 +106,11 @@ def context_file(branch):
 
 
 def fence_after(fence, line):
-    """The marker of the code fence that is open after this line, or ''. A bare marker of its kind, as long, closes it, or one that ends a line of text."""
+    """The marker of the code fence that is open after this line, or ''. The same marker at the end of a line closes it."""
     mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
     if not fence:
         return mark[1] if mark else ''
-    end = line.strip()
-    return '' if end.endswith(fence) and (set(end) == {fence[0]} or not mark) else fence
+    return '' if line.rstrip().endswith(fence) else fence
 
 
 def closed(body):
