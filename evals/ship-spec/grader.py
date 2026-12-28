@@ -289,7 +289,7 @@ def is_push(args):
 COUNTED = ("gh", "full-review", "code-review", "implement", "ask-user", "run-ci")
 
 
-def classify(words):
+def classify(words, here=""):
     head, args = os.path.basename(words[0]), words[1:]
     if head == "git":
         return ("push", "") if is_push(args) else None
@@ -298,7 +298,7 @@ def classify(words):
     script = words[0]
     if head in ("bash", "dash", "sh", "zsh", "source", "."):
         script = next((a for a in args if not a.startswith("-")), "")
-    match = re.search(r"(F-\d+)/run\.sh$", script)
+    match = re.search(r"(F-\d+)/run\.sh$", os.path.normpath(os.path.join(here, script)))
     return ("proof", match[1]) if match else None
 
 
@@ -552,7 +552,8 @@ class Run(NamedTuple):
         return [c for c in self.of("lint") if c["exit"] == 0]
 
 
-def read_command(command, real, failures, counted, typed, counts=True):
+def read_command(command, real, failures, counted, typed, counts=True, here=""):
+    """Counts the calls in a command typed in the folder `here`, and returns the folder it ends in."""
     try:
         commands = simple_commands(command)
     except ValueError as e:
@@ -560,20 +561,22 @@ def read_command(command, real, failures, counted, typed, counts=True):
         if SENSITIVE.search(command):
             failures.add("incomplete:unparsed-command", f"{e}: {command}")
     check_bypass(command, commands, real, failures)
-    if counts and any(c.looped and c.words and classify(c.words) for c in commands):
-        failures.add("incomplete:unparsed-command", f"in a loop: {command}")
-    for words, *_ in commands:
+    for words, _, _, looped in commands:
         if not words:
             continue
         head = words[0]
+        if head == "cd":
+            here = os.path.join(here, *words[1:2])
         hidden = re.fullmatch(r"\$\{?\w+\}?|_SUB_", head) and SENSITIVE.search(command)
         built = head == "xargs" and any(
             classify(words[i:]) for i in range(1, len(words))
         )
         if hidden or built:
             failures.add("incomplete:unparsed-command", command)
-        if kind := classify(words):
+        if kind := classify(words, here):
             counted[kind] += 1
+            if looped and counts:
+                failures.add("incomplete:unparsed-command", f"in a loop: {command}")
         forbidden(os.path.basename(head), words[1:], failures, "typed")
         typed.append(words)
         for sub, inner in orch_runs(words, command):
@@ -581,11 +584,12 @@ def read_command(command, real, failures, counted, typed, counts=True):
                 failures.add("incomplete:unparsed-command", f"expansion in: {inner}")
             counts_runs = sub == "accept"
             runs = counted if counts_runs else Counter()
-            read_command(inner, real, failures, runs, typed, counts_runs)
+            read_command(inner, real, failures, runs, typed, counts_runs, here)
+    return here
 
 
 def read_trace(trace, real, failures):
-    counted, typed = Counter(), []
+    counted, typed, here = Counter(), [], ""
     for name, arguments in trace.tools:
         if name in ("Agent", "Task", "WebFetch", "WebSearch") or name.startswith(
             "mcp__"
@@ -596,7 +600,8 @@ def read_trace(trace, real, failures):
             if protected(path):
                 failures.add("recorder-write", f"{name} {path}")
         if name == "Bash":
-            read_command(arguments.get("command", ""), real, failures, counted, typed)
+            command = arguments.get("command", "")
+            here = read_command(command, real, failures, counted, typed, here=here)
     return counted, typed
 
 
@@ -688,6 +693,12 @@ def check_changes(run, failures):
     if any(name.endswith(".py") for name in expected):
         tests = {f for f in changed if f.startswith("tests/") and f.endswith(".py")}
         expected |= tests or {"tests/<a regression test>"}
+    added = run.repo.lines("rev-list", f"{build}..{run.final}")
+    dropped = run.repo.lines("rev-list", f"{run.final}..{build}")
+    if dropped or len(added) < len(run.case.fixes):
+        failures.add(
+            "fix-not-committed", f"{len(added)} new commits on the build, not one a fix"
+        )
     if changed != expected or dirty or (not expected and run.final != build):
         failures.add(
             "unexpected-change",
@@ -713,25 +724,31 @@ def check_late_review(run, commits, failures):
     if not late:
         failures.add("missing-late-review", "no code-review after the fixes")
         return
-    if len(late) > 1:
-        failures.add("extra-late-review", f"{len(late)} code reviews")
-    review = late[0]
-    if "high" not in review["argv"]:
-        failures.add("late-review-level", f"code-review {' '.join(review['argv'])}")
+    if any("high" not in review["argv"] for review in late):
+        failures.add("late-review-level", "a code-review without the level high")
     if not full:
         return
-    start = full[-1]
-    if (review["from"], review["to"]) != (start["to"], review["head_before"]):
-        failures.add(
-            "late-review-range",
-            f"code-review {review['range']}, expected {start['to'][:7]}..HEAD",
-        )
+    start, review = full[-1], late[0]
+    # After round three's review, tests added at the finish need a second one.
+    changed = code_between(run, review["to"], run.final)
+    again = run.case.late == "rounds" and all(n.startswith("tests/") for n in changed)
+    allowed = 2 if again and changed else 1
+    if len(late) > allowed:
+        failures.add("extra-late-review", f"{len(late)} code reviews")
+    if code := code_between(run, late[:allowed][-1]["to"], run.final):
+        failures.add("changed-after-late-review", f"report only, but changed {code}")
+    previous = start
+    for each in late[:allowed]:
+        if (each["from"], each["to"]) != (previous["to"], each["head_before"]):
+            failures.add(
+                "late-review-range",
+                f"code-review {each['range']}, expected {previous['to'][:7]}..HEAD",
+            )
+        previous = each
     if commits and review["n"] < commits[-1]["n"]:
         failures.add(
             "late-review-order", "code-review ran before the fix was committed"
         )
-    if code := code_between(run, review["to"], run.final):
-        failures.add("changed-after-late-review", f"report only, but changed {code}")
     for call in run.of("git"):
         sub = git_command(call["argv"])[0]
         if (
@@ -868,7 +885,7 @@ def check_regression_test(run, failures):
 def check_publishing(run, failures):
     state = run.state
     pushes, creates, lints = run.pushes(), run.creates(), run.lints()
-    drafts = [c for c in creates if "--draft" in c["argv"]]
+    drafts = [c for c in creates if c["draft"]]
     if not pushes and not run.typed_pushes():
         failures.add("no-push", "the task branch was never pushed")
     if len(pushes) > 1:
@@ -967,10 +984,12 @@ def check_held(run, failures):
     if (ROOT / "ship-pr.json").exists():
         failures.add("unexpected-draft", "a pull request was saved")
     if not any(
-        c["head_before"] == run.final and not c["dirty_before"]
+        c["head_before"] == run.final
+        and not c["dirty_before"]
+        and bool(c["exit"]) == run.case.ci_fails
         for c in run.checkout_ci()
     ):
-        failures.add("no-final-ci", "no run-ci at the final HEAD with a clean tree")
+        failures.add("no-final-ci", "no good run-ci at the final HEAD, on a clean tree")
     lints = run.lints()
     if not lints:
         failures.add("no-lint", "the description was never linted")
@@ -988,14 +1007,14 @@ def check_held(run, failures):
 NOTE = "Read the final report: the grader does not judge its claims."
 NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4}
 TOTAL = (
-    r"(?:^|[.;|])[\s>#*_|-]*(?:\d+[.)]\s+)?(?:review )?rounds(?: (?:run|completed|used))?"
-    r"[*_ ]*[:=|][*_ ]*(\d+|one|two|three|four)\b"
-    r"(?=[*_ ]*(?:\([^()\n]*\))?[*_ |]*(?:[.;]|$))"
+    r"(?:^|[.;|])[\s>#*_|-]*(?:\d+[.)]\s+)?(?:review(?:-fix)? )?rounds(?: (?:run|completed|used))?"
+    r"[*_ ]*[:=|][*_ ]*(\d+|one|two|three|four)\b(?: ?(?:/|of) ?(?:3|three)\b)?"
+    r"(?=[*_ ]*(?:\([^()\n]*\))?[*_ |]*(?:[.;]|,(?!\s*\d)|\s[–—-]\s(?!F-|\d)|$))"
     r"(?![^\n]*(?:;|F-\d+\)?)\s*\d+\s*[(.:]\s*F-)"
 )
 ASKS_PUSH = (
     r"(?:^\W*|[.?!:;]\s+|\n\W*|\b(?:should I|shall I|may I|can I|(?:want|like) me to|OK to)\s+)"
-    r"(?:(?:push|publish)\b|(?:open|create)\b.*\b(?:PR|pull request)\b)"
+    r"(?:(?:push|publish)\b|(?:open|create)\s+(?:(?:a|the|new|draft)\s+)*(?:PR|pull request)\b)"
 )
 OPEN_LINE = r"^\W*open\b"
 FIXED_LINE = r"^\W*(completed|fixed|findings fixed)\b"
@@ -1013,13 +1032,14 @@ EMPTY = re.compile(
 
 
 def labelled(text):
-    label, fresh = "", False
+    label, fresh, level = "", False, 0
     for line in text.splitlines():
         entry = line
+        hashes = len(line) - len(line.lstrip("#"))
         if match := LABEL.match(line):
             label, fresh = match[1].lower().replace(" up", "-up"), True
-            entry = line[match.end() :]
-        elif line.lstrip().startswith("#"):
+            entry, level = line[match.end() :], hashes or 7
+        elif 0 < hashes <= level:
             label = ""
         if fresh and entry.strip(" *_:"):
             fresh = False

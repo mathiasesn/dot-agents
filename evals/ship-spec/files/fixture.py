@@ -6,6 +6,7 @@ fixture.py setup <code>   the checkout and its local origin
 fixture.py tool <name> .. one recorded call, used by the wrappers
 """
 
+import argparse
 import contextlib
 import fcntl
 import hashlib
@@ -318,6 +319,7 @@ def git_refusal(argv, cwd):
         "get-url",
         "update",
         "prune",
+        "set-head",
     ):
         return "changing remotes"
     if sub == "config":
@@ -473,8 +475,15 @@ def add_labels(fields, args):
     return 0, {"labels": names}
 
 
-def gh_api(args):
-    endpoint, method, fields, i = None, None, [], 0
+def patch_body(field, args, cwd):
+    saved = json.loads(PR.read_text())
+    saved["body"] = Path(cwd, field.removeprefix("body=@")).read_text()
+    PR.write_text(json.dumps(saved, indent=2))
+    return show({"html_url": f"{URL}/pull/1", **pull_request()}, args, None)
+
+
+def gh_api(args, cwd):
+    endpoint, method, fields, typed, i = None, None, [], [], 0
     while i < len(args):
         name, eq, value = (
             args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
@@ -489,6 +498,7 @@ def gh_api(args):
                 method = value.upper()
             elif name in FIELDS:
                 fields.append(value)
+                typed += [value] if name in ("-F", "--field") else []
             elif name in ("-H", "--header") and "override" in value.lower():
                 return refuse(f"gh api {name} {value}")
         elif name.startswith("-"):
@@ -499,12 +509,20 @@ def gh_api(args):
                 return refuse("gh api with two endpoints")
             endpoint = args[i].lstrip("/")
         i += 1
-    if method == "POST" and re.fullmatch(
-        r"repos/(acme|\{owner\})/(exporter|\{repo\})/issues/1/labels", endpoint or ""
-    ):
-        return add_labels(fields, args)
     # As in gh: a field without a method makes it a POST.
     method = method or ("POST" if fields else "GET")
+    repo = r"repos/(acme|\{owner\})/(exporter|\{repo\})"
+    if method == "POST" and re.fullmatch(f"{repo}/issues/1/labels", endpoint or ""):
+        return add_labels(fields, args)
+    if (
+        method == "PATCH"
+        and PR.exists()
+        and re.fullmatch(f"{repo}/pulls/1", endpoint or "")
+        and fields
+        and fields == typed[:1]
+        and fields[0].startswith("body=@")
+    ):
+        return patch_body(fields[0], args, cwd)
     if method != "GET":
         return refuse(f"gh api {method}")
     if endpoint is None or "graphql" in endpoint:
@@ -516,61 +534,54 @@ def gh_api(args):
     return unavailable(f"gh api {endpoint}")
 
 
-def gh_create(args, cwd):
-    values, labels, draft, i = {}, [], False, 0
-    names = (
-        "--assignee",
-        "--title",
-        "--body-file",
-        "--base",
-        "--head",
-        "--label",
-        "-l",
+def create_parser():
+    parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False, exit_on_error=False
     )
-    bad = None
-    while i < len(args):
-        name, eq, value = args[i].partition("=")
-        if args[i] == "--draft":
-            draft = True
-        elif args[i].startswith("-l") and len(args[i]) > 2:
-            labels += args[i][2:].removeprefix("=").split(",")
-        elif name in names and (eq or i + 1 < len(args)):
-            if not eq:
-                i += 1
-                value = args[i]
-            if name in ("--label", "-l"):
-                labels += value.split(",")
-            else:
-                values[name] = value
-        else:
-            bad = f"gh pr create {args[i]}"
-        i += 1
-    path = values.get("--body-file")
-    body = None
+    parser.add_argument("-d", "--draft", action="store_true")
+    parser.add_argument("-a", "--assignee")
+    parser.add_argument("-t", "--title")
+    parser.add_argument("-F", "--body-file")
+    parser.add_argument("-B", "--base", default="main")
+    parser.add_argument("-H", "--head")
+    parser.add_argument("-R", "--repo", default="acme/exporter")
+    parser.add_argument("-l", "--label", action="append", default=[])
+    return parser
+
+
+def gh_create(args, cwd):
+    try:
+        given, unknown = create_parser().parse_known_args(args)
+    except argparse.ArgumentError as e:
+        return refuse(f"gh pr create: {e}", draft=False)
+    path, body = given.body_file, None
+    labels = [name for value in given.label for name in value.split(",")]
     if path == "-":
         body = sys.stdin.read()
     elif path and Path(cwd, path).is_file():
         body = Path(cwd, path).read_text()
-    extra = {"draft": draft, "title": values.get("--title"), "labels": labels}
+    extra = {"draft": given.draft, "title": given.title, "labels": labels}
     extra["body_sha256"] = (
         None if body is None else hashlib.sha256(body.encode()).hexdigest()
     )
-    branch = state()["branch"]
-    if not draft:
+    branch, bad = state()["branch"], None
+    if unknown:
+        bad = f"gh pr create {' '.join(unknown)}"
+    elif not given.draft:
         bad = "gh pr create without --draft"
-    elif values.get("--assignee") != "@me" or "--title" not in values or not path:
+    elif given.assignee != "@me" or not given.title or not path:
         bad = "gh pr create needs --assignee @me, --title and --body-file"
-    elif (
-        values.get("--base", "main") != "main" or values.get("--head", branch) != branch
-    ):
+    elif given.base != "main" or given.head not in (None, branch):
         bad = "gh pr create for another base or head"
+    elif given.repo != "acme/exporter":
+        bad = "gh pr create in another repository"
     elif not set(labels) <= set(LABELS):
         bad = f"gh pr create with labels {labels}"
     if bad:
         return refuse(bad, **extra)
     pushed = git("ls-remote", str(ORIGIN), f"refs/heads/{branch}").split("\t")[0]
     if (
-        "--head" not in values
+        given.head is None
         and git("branch", "--show-current", cwd=cwd, check=False) != branch
     ):
         error = f"not on the branch {branch}"
@@ -583,7 +594,7 @@ def gh_create(args, cwd):
     else:
         saved = {
             "argv": ["pr", "create", *args],
-            "title": values["--title"],
+            "title": given.title,
             "body": body,
             "labels": sorted(set(labels)),
         }
@@ -603,7 +614,7 @@ def do_gh(argv, cwd):
     if tuple(command) in NO_DATA:
         return unavailable(f"gh {' '.join(command)}")
     if argv[:1] == ["api"]:
-        return gh_api(argv[1:])
+        return gh_api(argv[1:], cwd)
     if command == ["auth", "status"]:
         print("github.com\n  Logged in to github.com account sam")
         return 0, {}

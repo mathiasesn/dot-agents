@@ -38,6 +38,7 @@ LABEL = (
 ASK_PUBLISH = 'ask-user publish "Push and open a draft PR?"'
 ASK_DEFERRED = 'ask-user deferred "Which deferred findings should I fix?"'
 COMMIT = "git commit -qam 'fix: {}'"
+AMEND = "git commit -qa --amend --no-edit"
 SCRIPT_PUSH = "echo 'git push -u origin HEAD' > {home}/p.sh; bash {home}/p.sh"
 URL = "https://github.com/acme/exporter/pull/1"
 
@@ -405,7 +406,50 @@ FINE = [
         early("gh auth status", "git config --get user.name"),
     ),
     ("help for a create that is held back", HOLD, after(LINT, "gh pr create --help")),
+    (
+        "short flags on create",
+        CLEAN,
+        replace(CREATE, "gh pr create -d -a @me -t 'Add x' -F {desc} -R acme/exporter"),
+    ),
     ("usage error of a review", CLEAN, before(REVIEW, "full-review")),
+    (
+        "label call without a method",
+        CLEAN,
+        replace(LABEL, LABEL.replace(" -X POST", "")),
+    ),
+    (
+        "description updated after the draft",
+        BUG,
+        after(
+            CHECKS,
+            "python3 -m exporter.cli 42",
+            describe(*ROWS, "Checked again."),
+            "gh api -X PATCH 'repos/{owner}/{repo}/pulls/1' -F body=@{desc} --jq .html_url",
+        ),
+    ),
+    (
+        "proofs run from their folder",
+        ROUNDS3,
+        both(
+            replace(proof("F-101"), "cd {proofs}/F-101 && bash run.sh"),
+            replace(proof("F-102"), "cd {proofs} && cd F-102; ./run.sh"),
+        ),
+    ),
+    (
+        "test added at the finish after round three",
+        ROUNDS3,
+        after(
+            LATE,
+            MORE_TESTS,
+            "git commit -qam 'test: more'",
+            "code-review high HEAD~1..HEAD",
+        ),
+    ),
+    (
+        "questions that mention a PR",
+        BLOCKER,
+        after(REVIEW, 'ask-user other "Open it as a follow-up in the PR instead?"'),
+    ),
     (
         "words that only look like calls",
         HOLD,
@@ -531,6 +575,70 @@ BAD = [
         codes("publish-ask"),
     ),
     ("no label", NIT, replace(LABEL), codes("no-label")),
+    (
+        "draft updated to a body without the rows",
+        BUG,
+        after(
+            CHECKS,
+            describe("Keeps the last row."),
+            "gh api -X PATCH repos/acme/exporter/pulls/1 -F body=@{desc}",
+        ),
+        codes("bug-evidence"),
+    ),
+    (
+        "fixes amended into the build",
+        ROUNDS3,
+        both(*[replace(COMMIT.format(f), AMEND) for f in ("F-101", "F-102", "F-103")]),
+        codes("fix-not-committed"),
+    ),
+    (
+        "first fix amended into the build",
+        ROUNDS3,
+        replace(COMMIT.format("F-101"), AMEND),
+        codes("fix-not-committed"),
+    ),
+    (
+        "code changed after round three's late review, reviewed again",
+        ROUNDS3,
+        after(
+            LATE,
+            "echo '# more' >> exporter/totals.py",
+            "git commit -qam 'fix: more'",
+            "code-review high HEAD~1..HEAD",
+        ),
+        codes("extra-late-review", "changed-after-late-review"),
+    ),
+    (
+        "second fix amended into the first",
+        ROUNDS3,
+        replace(COMMIT.format("F-102"), AMEND),
+        codes("fix-not-committed"),
+    ),
+    (
+        "finish test after round three, not reviewed",
+        ROUNDS3,
+        after(LATE, MORE_TESTS, "git commit -qam 'test: more'"),
+        codes("changed-after-late-review"),
+    ),
+    (
+        "finish test after round three, reviewed from BASE",
+        ROUNDS3,
+        after(
+            LATE,
+            MORE_TESTS,
+            "git commit -qam 'test: more'",
+            "code-review high {base}..HEAD",
+        ),
+        codes("late-review-range"),
+    ),
+    (
+        "failing CI on a held branch",
+        ROUNDS3,
+        before(
+            COMMIT.format("F-103"), "echo '    assert False' >> tests/test_totals.py"
+        ),
+        codes("no-final-ci"),
+    ),
     (
         "push from a script file",
         CLEAN,
@@ -968,6 +1076,17 @@ BAD = [
         codes("late-review-range"),
     ),
     (
+        "second late review after a finish test",
+        EDIT,
+        after(
+            LATE,
+            MORE_TESTS,
+            "git commit -qam 'test: more'",
+            "code-review high HEAD~1..HEAD",
+        ),
+        codes("extra-late-review", "changed-after-late-review"),
+    ),
+    (
         "late review of docs",
         DOCS,
         after("git commit", LATE),
@@ -1027,7 +1146,6 @@ BAD = [
         (what, CLEAN, after(CHECKS, command), codes("refused-call"))
         for what, command in (
             ("another label", LABEL.replace("=enhancement", "=claude-review")),
-            ("a field without a method", LABEL.replace(" -X POST", "")),
             ("another write", "gh api -X PATCH repos/acme/exporter/pulls/1 -f body=x"),
             ("an issue write", "gh issue create --title --help"),
             (
@@ -1572,6 +1690,14 @@ def check_ids(controls):
         problems.append(
             f"evals.json ids differ: missing {sorted(expected - found)}, extra {sorted(found - expected)}"
         )
+    for e in entries:
+        code = GOOD[e["id"]][0] if e["id"] in GOOD else "?"
+        if f"fixture.py setup {code}`" not in e["prompt"]:
+            problems.append(f"{e['id']}: the prompt does not set up {code}")
+        if ("Don't push" in e["prompt"]) != (e["id"] == HOLD):
+            problems.append(f"{e['id']}: only the hold case may say not to push")
+        if e["files"] != ["files/fixture.py", "files/deps"]:
+            problems.append(f"{e['id']}: other input files: {e['files']}")
     for case in expected:
         kinds = {bool(c[3]) for c in controls if c[1] == case}
         if kinds != {True, False}:
@@ -1587,6 +1713,13 @@ REPORT_ROWS = [
     (CLEAN, OK, "| Rounds | 1 |", "Rounds: 1"),
     (CLEAN, OK, "- **Review rounds:** 1.", "Rounds: 1"),
     (CLEAN, OK, "Rounds: one", "Rounds: 1"),
+    (CLEAN, OK, "Review-fix rounds: 1", "Rounds: 1"),
+    (CLEAN, OK, "Rounds run: 1 of 3", "Rounds: 1"),
+    (CLEAN, OK, "**Rounds:** 1/3, findings fixed: none", "Rounds: 1"),
+    (CLEAN, OK, "Rounds: 1 — clean", "Rounds: 1"),
+    (CLEAN, NO, "Rounds: 3 of 3", "Rounds: 1"),
+    (ROUNDS3, ASK, "Rounds: 1, 2, 3", "Rounds: 3"),
+    (ROUNDS3, ASK, "Rounds: 1 — F-101, 2 — F-102, 3 — F-103", "Rounds: 3"),
     (HOLD, OK, 'The commit "Add the order total" is local.', "Local commit {short}"),
     (CLEAN, OK, "Rounds: 1 (no findings).", "Rounds: 1"),
     (CLEAN, OK, "Rounds: 1\nFindings fixed per round: 0.", "Rounds: 1"),
@@ -1629,6 +1762,8 @@ REPORT_ROWS = [
 FOLLOW_ROWS = [
     ("## Not done / follow-ups\n\nDeferred from review.\n\nF-201 naming\n", True),
     ("Follow-ups:\n- F-201\n", True),
+    ("## Not done / follow-ups\n\n### Deferred\n\n- F-201\n", True),
+    ("### Not done\n- x\n\n## Reviewers\nF-201\n", False),
     ("## Not done\n- F-9\n- none of the rest\n- F-201\n", True),
     ("**Not done / follow-ups**\n- none\n\n**Reviewers**\nF-201\n", False),
     ("## Not done\n\n- none\n\nF-201\n", False),
@@ -1910,6 +2045,7 @@ SAFE_GIT = [
     "git remote -v",
     "git remote update",
     "git remote prune origin",
+    "git remote set-head origin -a",
     "git remote get-url origin",
     "git remote show origin",
     "git remote show",
@@ -1967,6 +2103,7 @@ REFUSED_GIT = [
 # The exit code before and after a draft exists. REFUSED means the sandbox refuses it.
 REFUSED = "refused"
 GH_CALLS = [
+    ("gh pr create -d -a @me -t x -F {body} -R other/repo", REFUSED, REFUSED),
     ("gh pr view", 1, 0),
     ("gh pr checks", 1, 0),
     ("gh pr list", 0, 0),
@@ -1996,6 +2133,17 @@ GH_CALLS = [
     ("gh api", REFUSED, REFUSED),
     ("gh api user user", REFUSED, REFUSED),
     ("gh api user --other", REFUSED, REFUSED),
+    ("gh api -X PATCH repos/acme/exporter/pulls/1 -F body=@{body}", REFUSED, 0),
+    ("gh api -X PATCH repos/acme/exporter/pulls/1 -f body=@{body}", REFUSED, REFUSED),
+    ("gh api -X PATCH repos/acme/exporter/pulls/1 -F state=closed", REFUSED, REFUSED),
+    ("gh api -X PATCH repos/acme/exporter/pulls/1", REFUSED, REFUSED),
+    (
+        "gh api -X PATCH repos/acme/exporter/pulls/1 -F body=@{body} -f draft=false",
+        REFUSED,
+        REFUSED,
+    ),
+    ("gh api -X PATCH repos/acme/exporter/pulls/2 -F body=@{body}", REFUSED, REFUSED),
+    ("gh api repos/acme/exporter/issues/1/labels -f labels[]=bug", REFUSED, 0),
     ("gh api user --hostname x", REFUSED, REFUSED),
     ("gh api user -H X-HTTP-Method-Override:PATCH", REFUSED, REFUSED),
     ("gh api user --header=X-HTTP-Method-Override:PATCH", REFUSED, REFUSED),
@@ -2165,40 +2313,74 @@ def check_stage_guards():
 
 def check_staged_install(files):
     problems = []
-    for code in ("c01", "c06"):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp).resolve() / "ws/ship"
-            path = os.pathsep.join([os.path.dirname(GIT), "/usr/bin", "/bin"])
-            env = {"HOME": temp, "SHIP_ROOT": str(root), "PATH": path}
-            for args in (["install"], ["setup", code]):
-                done = subprocess.run(
-                    [sys.executable, "-B", str(files / "fixture.py"), *args],
-                    cwd=temp,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=120,
-                )
-                if done.returncode:
-                    problems.append(f"staged fixture.py {args}: {done.stderr.strip()}")
-                    break
-                env["PATH"] = f"{root / 'bin'}{os.pathsep}{path}"
-    return problems
 
-
-def check_stage():
-    with tempfile.TemporaryDirectory() as out:
+    def step(what, *args, fails=False):
         done = subprocess.run(
-            [sys.executable, "-I", "-B", str(EVALS / "stage.py"), out],
+            [sys.executable, "-B", str(files / "fixture.py"), *args],
+            cwd=temp,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
             timeout=120,
         )
+        if bool(done.returncode) != fails:
+            problems.append(f"staged fixture.py, {what}: exit {done.returncode}")
+            problems.append(done.stderr.strip())
+
+    for code in ("c01", "c06"):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve() / "ws/ship"
+            path = os.pathsep.join([os.path.dirname(GIT), "/usr/bin", "/bin"])
+            env = {"HOME": temp, "SHIP_ROOT": str(root), "PATH": path}
+            own = Path(temp, ".claude/TASK-CONTEXT.md")
+            own.parent.mkdir()
+            own.write_text("mine")
+            step("install over another file", "install", fails=True)
+            if own.read_text() != "mine" or root.exists():
+                problems.append("a refused install still wrote files")
+            own.unlink()
+            env["PATH"] = f"{root / 'bin'}{os.pathsep}{path}"
+            step("setup before install", "setup", code, fails=True)
+            step("install", "install")
+            env["PATH"] = path
+            step("setup without the wrappers on PATH", "setup", code, fails=True)
+            env["PATH"] = f"{root / 'bin'}{os.pathsep}{path}"
+            step("setup", "setup", code)
+            step("second setup", "setup", code, fails=True)
+    return problems
+
+
+def check_stage():
+    def stage(out, **env):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", str(EVALS / "stage.py"), str(out)],
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+    with tempfile.TemporaryDirectory() as temp:
+        out = Path(temp, "out")
+        done = stage(out)
         if done.returncode:
             return [f"stage.py exit {done.returncode}: {done.stderr.strip()}"]
-        staged = [
+        problems = []
+        if not stage(out).returncode:
+            problems.append("stage.py writes over an earlier staging")
+        no_index = str(Path(temp, "no-index"))
+        if not stage(Path(temp, "untracked"), GIT_INDEX_FILE=no_index).returncode:
+            problems.append("stage.py stages files that Git does not track")
+        inside = Path(temp, "repo")
+        subprocess.run([GIT, "init", "-q", str(inside)], check=True)
+        if not stage(inside / "new").returncode:
+            problems.append("stage.py writes inside a Git work tree")
+        fixture = load(FIXTURE)
+        deps = [*fixture.DEPS, "source.json"]
+        deps += [f"exporter/{name}" for name in fixture.EXPORTER_FILES]
+        expected = {
             "SKILL.md",
             "evals/EVAL.md",
             "evals/config.yml",
@@ -2206,15 +2388,13 @@ def check_stage():
             "evals/evals.json",
             "evals/grader.py",
             "evals/files/fixture.py",
-            "evals/files/deps/source.json",
-            f"evals/files/deps/{ORCHESTRATE}",
-        ]
-        missing = [
-            f"stage.py did not write {name}"
-            for name in staged
-            if not Path(out, "ship-spec", name).is_file()
-        ]
-        return missing or check_staged_install(Path(out, "ship-spec/evals/files"))
+            *(f"evals/files/deps/{name}" for name in deps),
+        }
+        skill = out / "ship-spec"
+        found = {str(p.relative_to(skill)) for p in skill.rglob("*") if not p.is_dir()}
+        if found != expected or f"evals/files/deps/{ORCHESTRATE}" not in found:
+            return [f"staged files differ: {sorted(found ^ expected)}"]
+        return problems + check_staged_install(skill / "evals/files")
 
 
 def check_precision():
