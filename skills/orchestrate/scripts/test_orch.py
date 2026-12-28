@@ -417,7 +417,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git merge -q origin/main', trunk)
     has(orch(trunk, 'start', '--here'), f'began at {middle}. ', 'WARNING: origin/main was merged in after that')
     # start: a new branch with the name of an old one
-    (trunk / '.git/review-context/again.md').write_text(f'## Intent\n\nold\n\nBaseline: {at_first}\n')
+    (trunk / '.git/review-context/again.md').write_text(f'## Intent\n\nold\n\nBaseline: {middle}\n')
     out = orch(trunk, 'start', '--branch', 'again')
     assert 'The task in' not in out, out
     has((trunk / '.git/review-context/again.md').read_text(), f'Baseline: {colleague}\n')
