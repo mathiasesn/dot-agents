@@ -4,8 +4,13 @@
 # dependencies = ["pyyaml"]
 # ///
 """Runs orch.py against throwaway repos, with a stub gh."""
+import contextlib
+import itertools
 import json
 import os
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +90,425 @@ def orch(cwd, *args, rc=0, **env):
 def has(text, *parts):
     for p in parts:
         assert p in text, f'missing {p!r} in:\n{text}'
+
+
+@contextlib.contextmanager
+def case(name):
+    """Name the case in a failure."""
+    try:
+        yield
+    except AssertionError as e:
+        e.add_note(f'case {name}')
+        raise
+
+
+def drift(out, pin):
+    """{path: [where]} of a drift report against pin."""
+    assert f'PROTECTED TESTS CHANGED since {pin}' in out.splitlines(), out
+    rows = re.findall(r'^- (.+) \(([^()]*)\)$', out, re.MULTILINE)
+    assert len(rows) == len(dict(rows)), out
+    return {path: [w.strip() for w in where.split(',')] for path, where in rows}
+
+
+def unchanged(out, pin, paths):
+    head = f'Protected tests unchanged since {pin}: '
+    has(next((x for x in out.splitlines() if x.startswith(head)), head + '(no such line)\n' + out), *paths)
+
+
+def records(ctx):
+    """The lines of the one Protected tests section, whatever code fences are around it."""
+    lines = ctx.read_text().splitlines()
+    at = [i for i, x in enumerate(lines) if x.startswith('## ') and x[3:].strip() == 'Protected tests']
+    assert len(at) == 1, ctx.read_text()
+    return [x for x in itertools.takewhile(lambda x: not x.startswith('## '), lines[at[0] + 1:]) if x.strip()]
+
+
+def snapshot(tree, ctx):
+    return (sh('git rev-parse HEAD', tree), sh('git ls-files -s', tree),
+            {f.name: f.read_bytes() for f in (tree / 'app').iterdir() if f.is_file()}, ctx.read_bytes())
+
+
+def not_recorded(tree, ctx, *args, names=()):
+    before = ctx.read_bytes()
+    has(orch(tree, 'tests', *args, rc=1), 'NOT RECORDED:', *names)
+    assert ctx.read_bytes() == before, f'{args}: the context file changed'
+
+
+def protected_tests(tmp):
+    """orch tests, and its checks in accept, finish, start and context."""
+    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'  # an edit of the same size in the same second keeps a stale .pyc
+    # a git that logs its arguments, and fails the guard's diff with the exit code in SPY_FAIL
+    (tmp / 'spy').mkdir()
+    (tmp / 'spy/git').write_text(f"""#!/bin/sh
+echo "$*" >> "$SPY_LOG"
+case "$*" in *'--literal-pathspecs diff'*) [ -z "$SPY_FAIL" ] || exit "$SPY_FAIL";; esac
+exec {shutil.which('git')} "$@"
+""")
+    (tmp / 'spy/git').chmod(0o755)
+    log = tmp / 'git.log'
+    spy = {'PATH': f"{tmp / 'spy'}:{os.environ['PATH']}", 'SPY_LOG': str(log), 'SPY_FAIL': ''}
+
+    def logged(cwd, *args):
+        log.write_text('')
+        out = orch(cwd, *args, **spy)
+        assert log.read_text(), 'the git spy was not used'
+        return out, log.read_text()
+
+    repo = tmp / 'p'
+    (repo / 'app').mkdir(parents=True)
+    (repo / '.gitignore').write_text('__pycache__/\n')
+    (repo / 'app/calc.py').write_text('def total(a, b):\n    return a - b\n')
+    (repo / 'app/test_calc.py').write_text('from calc import total\n\nassert total(2, 0) == 2\n')
+    (repo / 'app/test_a.py').write_text('assert 2 + 2 == 4\n')  # the decoy that app/test_[a].py matches as a glob
+    (repo / 'app/link.py').symlink_to('calc.py')
+    sh(f'git init -q; mkdir sub; git update-index --add --cacheinfo 160000,{"1" * 40},sub; git add app .gitignore; git commit -qm init; '
+       f'git clone -q --bare . {tmp}/p.git; git remote add origin {tmp}/p.git; git fetch -q; git remote set-head origin main', repo)
+    orch(repo, 'start', '--branch', 'feat/p')
+    tree = repo / 'feat/p'
+    ctx = repo / '.git/review-context/feat-p.md'
+    base = sh('git rev-parse HEAD', tree)
+    test = tree / 'app/test_calc.py'
+    pinned = ['app/test_calc.py', 'app/test of add.py', 'app/test_[a].py']
+    run_test = 'cd app && python3 test_calc.py'
+    run_all = 'cd app && for f in test*.py; do python3 "$f" || exit 1; done'
+
+    with case('1: nothing protected'):
+        test.write_text(test.read_text() + 'assert total(2, 2) == 4\n')
+        (tree / 'app/test of add.py').write_text('assert 3 + 3 == 6\n')
+        (tree / 'app/test_[a].py').write_text('assert 1 + 1 == 2\n')
+        (tree / 'stray.txt').write_text('x')
+        out, calls = logged(tree, 'tests')
+        has(out, 'No protected tests.')
+        assert not re.search(r'\bdiff\b', calls), calls
+        has(orch(repo, 'tests'), 'No protected tests.')  # no context file at all
+        out, calls = logged(tree, 'accept', '--scope', *pinned, '--pending', 'stray.txt', '--red', run_test, '-m', 'test: total adds')
+        has(out, 'Committed')
+        assert '--literal-pathspecs diff' not in calls, calls
+        (tree / 'stray.txt').unlink()
+    pin = sh('git rev-parse HEAD', tree)
+
+    with case('3: rejected --pin'):
+        not_recorded(tree, ctx, '--pin', pin[:12], '--', *pinned)
+        not_recorded(tree, ctx, '--pin', base, '--', 'app/test_calc.py')
+        before = ctx.read_bytes()
+        r = subprocess.run([sys.executable, str(ORCH), 'tests', '--pin', pin, '--'], cwd=tree, capture_output=True, text=True, check=False)
+        # no paths may be argparse's syntax error (2) or a rejected argument (1)
+        assert r.returncode in (1, 2) and 'invalid choice' not in r.stderr and ctx.read_bytes() == before, r.stdout + r.stderr
+        for args in (['--', *pinned], ['--reason', 'x'], ['--pin', pin, '--correct', pin, '--reason', 'x', '--', *pinned],
+                     ['--pin', pin, '--reason', 'x', '--', *pinned]):
+            has(orch(tree, 'tests', *args, rc=2), 'usage:')
+        assert ctx.read_bytes() == before
+        (tree / 'app/untracked.py').write_text('X = 1\n')
+        for bad in ('app', 'app/', './app/test_calc.py', '../x', 'app/../app/test_calc.py', str(test), 'app/test_*.py', 'app/link.py', 'sub',
+                    'app/nope.py', 'app/untracked.py'):
+            not_recorded(tree, ctx, '--pin', pin, '--', bad, names=[bad])
+            not_recorded(tree, ctx, '--pin', pin, '--', 'app/test_calc.py', bad, names=[bad])
+        (tree / 'app/untracked.py').unlink()
+        good = test.read_text()
+        test.write_text(good + '# edit\n')
+        not_recorded(tree, ctx, '--pin', pin, '--', *pinned, names=['app/test_calc.py'])  # unstaged
+        sh('git add app/test_calc.py', tree)
+        not_recorded(tree, ctx, '--pin', pin, '--', *pinned, names=['app/test_calc.py'])  # staged
+        test.write_text(good)
+        not_recorded(tree, ctx, '--pin', pin, '--', *pinned, names=['app/test_calc.py'])  # staged, the worktree restored
+        sh('git reset -q', tree)
+
+    with case('2: pin, then unrelated changes'):
+        orch(tree, 'tests', '--pin', pin, '--', *pinned)
+        first = records(ctx)
+        assert len(first) == 1, first
+        rec = json.loads(first[0])
+        assert rec | {'paths': sorted(rec['paths'])} == {'branch': 'feat/p', 'commit': pin, 'paths': sorted(pinned)}, rec
+        not_recorded(tree, ctx, '--pin', pin, '--', *pinned)  # a second pin
+        out, calls = logged(tree, 'tests')
+        unchanged(out, pin, pinned)
+        has(calls, '--literal-pathspecs diff')  # the spy sees the guard
+        (tree / 'app/calc.py').write_text('def total(a, b):\n    return a + b\n')
+        (tree / 'app/test_a.py').write_text('assert 2 + 2 == 4\nassert 5 > 1\n')
+        (tree / 'app/test_new.py').write_text('assert True\n')
+        has(orch(tree, 'accept', '--scope', 'app', '--run', run_all, '-m', 'fix: add'), 'Committed')
+        unchanged(orch(tree, 'tests'), pin, pinned)
+        unchanged(orch(tree, 'tests', '--tests-at', pin), pin, pinned)
+        assert records(ctx) == first and f'Baseline: {base}' in ctx.read_text()
+    fix = sh('git rev-parse HEAD', tree)
+    good = test.read_text()
+
+    def reset(sha=fix):
+        sh(f'git reset -q --hard {sha}; git clean -qfd', tree)
+
+    marker = tmp / 'ran'
+    wide = ['accept', '--scope', 'app', '--pending', 'app', 'stray.txt', '--tests-change', '--run', f'touch {marker}', '-m', 'x']
+
+    with case('4: the issue, an early exit'):
+        test.write_text('raise SystemExit(0)\n' + good)
+        before = snapshot(tree, ctx)
+        for extra in ([], ['-m', 'x'], ['--pending', 'app'], ['--tests-change']):
+            out = orch(tree, 'accept', '--scope', 'app', '--run', run_test, *extra, rc=1)
+            assert drift(out, pin) == {'app/test_calc.py': ['worktree']}, out
+            assert snapshot(tree, ctx) == before
+        reset()
+
+    edit_test = "echo '# x' >> app/test_calc.py"
+    kinds = {
+        'changed assertion': ("sed -i 's/== 4/== 5/' app/test_calc.py", {'app/test_calc.py': ['worktree']}),
+        'skip': ("sed -i '1i import sys; sys.exit(0)' 'app/test of add.py'", {'app/test of add.py': ['worktree']}),
+        'deletion': ("rm 'app/test_[a].py'", {'app/test_[a].py': ['worktree']}),
+        'rename': ("git mv 'app/test of add.py' app/test_moved.py", {'app/test of add.py': ['index']}),
+        'staged only': (f'{edit_test}; git add app/test_calc.py', {'app/test_calc.py': ['index']}),
+        'unstaged, two files': (f"{edit_test}; echo '# x' >> 'app/test_[a].py'",
+                                {'app/test_calc.py': ['worktree'], 'app/test_[a].py': ['worktree']}),
+        'masked': (f'{edit_test}; git add app/test_calc.py; git show HEAD:app/test_calc.py > app/test_calc.py',
+                   {'app/test_calc.py': ['index', 'worktree']}),
+        'committed': (f'{edit_test}; git commit -qam late', {'app/test_calc.py': ['HEAD', 'index']}),
+        'committed, worktree restored': (f'{edit_test}; git commit -qam late; git show {pin}:app/test_calc.py > app/test_calc.py',
+                                         {'app/test_calc.py': ['HEAD', 'index', 'worktree']}),
+    }
+    for name, (cmd, want) in kinds.items():
+        with case(f'5: {name}'):
+            sh(cmd, tree)
+            (tree / 'app/extra.py').write_text('X = 1\n')  # in scope and untracked: the index shows if accept got to work
+            before = snapshot(tree, ctx)
+            assert drift(orch(tree, 'tests', rc=1), pin) == want
+            assert drift(orch(tree, *wide, rc=1), pin) == want
+            assert not marker.exists(), 'the --run command ran on drifted tests'
+            assert snapshot(tree, ctx) == before
+            reset()
+
+    calc = tree / 'app/calc.py'
+    with case('5: changed by the --run command'):
+        for message in ([], ['-m', 'x']):
+            calc.write_text(calc.read_text() + '# more\n')
+            head, index, files, record = snapshot(tree, ctx)
+            out = orch(tree, 'accept', '--scope', 'app', '--tests-change', '--run', edit_test, *message, rc=1)
+            assert drift(out, pin) == {'app/test_calc.py': ['worktree']}, out
+            assert snapshot(tree, ctx) == (head, index, files | {'test_calc.py': (good + '# x\n').encode()}, record)
+            reset()
+
+    with case('5: changed by a commit hook'):
+        hook = repo / '.git/hooks/pre-commit'
+        hook.write_text(f'#!/bin/sh\n{edit_test}\ngit add app/test_calc.py\n')
+        hook.chmod(0o755)
+        calc.write_text(calc.read_text() + '# more\n')
+        record = ctx.read_bytes()
+        out = orch(tree, 'accept', '--scope', 'app/calc.py', '--run', run_test, '-m', 'hooked', rc=1)
+        hook.unlink()
+        assert drift(out, pin) == {'app/test_calc.py': ['HEAD', 'worktree']}, out  # a partial commit leaves the real index
+        assert sh('git log -1 --format=%s', tree) == 'hooked' and sh('git rev-parse HEAD^', tree) == fix, 'the commit must stay'
+        assert test.read_text() == good + '# x\n' and ctx.read_bytes() == record
+        reset()
+
+    with case('5: committed after a green finish'):
+        orch(tree, 'finish', base)
+        sh("sed -i '1i raise SystemExit(0)' app/test_calc.py; git commit -qam skip", tree)
+        before = snapshot(tree, ctx)
+        for args in (['tests'], ['finish', base]):
+            out = orch(tree, *args, rc=1)
+            assert drift(out, pin) == {'app/test_calc.py': ['HEAD', 'index']}, out
+            assert 'FIX:' not in out and 'CI commands' not in out, out
+        assert snapshot(tree, ctx) == before
+        reset()
+
+    def not_verified(cwd, *extra, **env):
+        for args in (['tests'], ['accept', '--scope', 'app', '--run', f'touch {marker}', '-m', 'x'], ['finish', base]):
+            has(orch(cwd, *args, *extra, rc=1, **env), 'PROTECTED TESTS NOT VERIFIED:')
+        assert not marker.exists(), 'the --run command ran without a verified record'
+
+    with case('6: malformed record'):
+        text = ctx.read_text()
+        line = first[0]
+        bad = {
+            'bad JSON': text.replace(line, line[:-1]),
+            'empty section': text.replace(line, ''),
+            'two headings': text + f'\n## Protected tests\n\n{line}\n',
+            'another branch': text.replace(line, json.dumps(rec | {'branch': 'feat/other'})),
+            'correction without reason': text.replace(line, line + '\n' + json.dumps(rec | {'removed': []})),
+            'unavailable commit': text.replace(line, json.dumps(rec | {'commit': 'f' * 40})),
+            'short SHA': text.replace(line, json.dumps(rec | {'commit': pin[:12]})),
+            'paths not a list': text.replace(line, json.dumps(rec | {'paths': 'app/test_calc.py'})),
+            'empty paths': text.replace(line, json.dumps(rec | {'paths': []})),
+        }
+        calc.write_text(calc.read_text() + '# more\n')
+        for name, broken in bad.items():
+            with case(f'6: {name}'):
+                ctx.write_text(broken)
+                before = snapshot(tree, ctx)
+                not_verified(tree)
+                assert snapshot(tree, ctx) == before
+        ctx.write_text(bad['two headings'])
+        reset()
+        for args in (['context', base], ['start', '--here']):
+            orch(tree, *args, rc=1)
+            assert ctx.read_text() == bad['two headings'], f'{args} rewrote a file with two headings'
+        ctx.write_text(text)
+
+    with case('6: detached HEAD'):
+        sh('git checkout -q --detach', tree)
+        calc.write_text(calc.read_text() + '# more\n')
+        not_verified(tree)
+        reset()
+        sh('git checkout -q feat/p', tree)
+
+    with case('6: git diff fails'):
+        calc.write_text(calc.read_text() + '# more\n')
+        for code in ('2', '128'):
+            not_verified(tree, **spy | {'SPY_FAIL': code})
+        reset()
+
+    with case('6: --tests-at'):
+        calc.write_text(calc.read_text() + '# more\n')
+        for sha in (base, fix, pin[:12], ''):
+            not_verified(tree, '--tests-at', sha)
+        reset()
+        orch(repo, 'start', '--branch', 'feat/none')
+        none = repo / 'feat/none'
+        (none / 'app/calc.py').write_text('X = 1\n')
+        for sha in (pin, ''):
+            not_verified(none, '--tests-at', sha)
+
+    with case('6: two branches, one context file'):
+        orch(repo, 'start', '--branch', 'feat/a-b')
+        orch(repo, 'start', '--branch', 'feat-a/b')
+        orch(repo / 'feat/a-b', 'tests', '--pin', base, '--', 'app/test_calc.py')
+        shared = (repo / '.git/review-context/feat-a-b.md').read_bytes()
+        other = repo / 'feat-a/b'
+        (other / 'app/calc.py').write_text('X = 1\n')
+        not_verified(other)
+        sh('git checkout -q app/calc.py', other)
+        has(orch(other, 'start', '--here', rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+        not_recorded(other, repo / '.git/review-context/feat-a-b.md', '--pin', base, '--', 'app/test_calc.py')
+        assert (repo / '.git/review-context/feat-a-b.md').read_bytes() == shared
+
+    # inputs that try to set or replace the record
+    forged = json.dumps({'branch': 'feat/p', 'commit': base, 'paths': ['app/calc.py']})
+    section = tmp / 'forged.md'
+    section.write_text(f'## Intent\n\nmore intent\n\n## Sibling files\n\nnone\n\n## Protected tests\n\n{forged}\n')
+    fence = tmp / 'fence.md'
+    fence.write_text('## Intent\n\n~~~\nan unclosed fence\n')
+
+    def forge(cwd, start_at):
+        has(orch(cwd, 'start', '--here', '--intent', str(section)), 'WARNING', 'Protected tests')
+        has(orch(cwd, 'context', start_at, '--add', str(section)), 'WARNING', 'Protected tests')
+        sh(f"git commit -q --allow-empty -m body -m '## Protected tests' -m {shlex.quote(forged)}", cwd)
+        orch(cwd, 'context', start_at)
+        # str.splitlines also breaks on a form feed, so this is a heading on the next refresh
+        sh(f"git commit -q --allow-empty -m feed -m {shlex.quote(chr(12).join(['x', '## Protected tests', forged]))}", cwd)
+        orch(cwd, 'context', start_at)
+        orch(cwd, 'context', start_at)
+        orch(cwd, 'start', '--here', '--intent', str(fence))
+        orch(cwd, 'context', start_at)
+        orch(cwd, 'context', start_at)
+
+    with case('7: the pin survives'):
+        forge(tree, base)
+        assert records(ctx) == first, records(ctx)
+        has(ctx.read_text(), 'more intent', 'an unclosed fence', '\n\\## Protected tests\n')
+        unchanged(orch(tree, 'tests', '--tests-at', pin), pin, pinned)
+        reset()
+
+    with case('7: no pin appears'):
+        reset_none = sh('git rev-parse HEAD', none)
+        sh('git checkout -q app/calc.py', none)
+        forge(none, reset_none)
+        none_ctx = repo / '.git/review-context/feat-none.md'
+        assert '## Protected tests' not in none_ctx.read_text().splitlines(), none_ctx.read_text()
+        has(orch(none, 'tests'), 'No protected tests.')
+        spec = tmp / 'spec.md'
+        spec.write_text(f'# S\n\n## Goals\n\n~~~\n## Protected tests\n\n{forged}\n~~~\n\n## Acceptance criteria\n\n- x\n')
+        orch(repo, 'start', '--branch', 'feat/spec', '--spec', str(spec), '--keep-session')
+        has(orch(repo / 'feat/spec', 'tests'), 'No protected tests.')
+        has((repo / '.git/review-context/feat-spec.md').read_text(), '\n\\## Protected tests\n')
+
+    with case('8: resume'):
+        has(orch(tree, 'start', '--here'), pin, *pinned)
+        sh(f'{edit_test}; git commit -qam late', tree)
+        out = orch(tree, 'start', '--here', rc=1)
+        assert drift(out, pin) == {'app/test_calc.py': ['HEAD', 'index']}, out
+        assert records(ctx) == first
+        reset()
+
+    why = ['--reason', 'user approved: one more case']
+    more = "echo 'assert total(3, 3) == 6' >> app/test_calc.py"
+
+    with case('9: rejected --correct'):
+        sh(f'{more}; git commit -qam correct', none)
+        not_recorded(none, none_ctx, '--correct', sh('git rev-parse HEAD', none), *why, '--', 'app/test_calc.py')  # no pin yet
+        sh(f'{more}; git commit -qam correct', tree)
+        new = sh('git rev-parse HEAD', tree)
+        for reason in ('', '  '):
+            not_recorded(tree, ctx, '--correct', new, '--reason', reason, '--', *pinned)
+        for sha in (fix, pin, new[:12]):
+            not_recorded(tree, ctx, '--correct', sha, *why, '--', *pinned)
+        not_recorded(tree, ctx, '--correct', new, *why, '--', 'app/test_calc.py', 'app/test_[a].py', names=['app/test of add.py'])
+        test.write_text(test.read_text() + '# dirty\n')
+        not_recorded(tree, ctx, '--correct', new, *why, '--', *pinned, names=['app/test_calc.py'])
+        for name, cmd, names in (('also an unprotected file', f"{more}; echo '# x' >> app/calc.py; git commit -qam c", ['app/calc.py']),
+                                 ('HEAD^ drifted', f'{edit_test}; git commit -qam late; {more}; git commit -qam c', ['app/test_calc.py']),
+                                 ('no protected file', 'git commit -q --allow-empty -m c', [])):
+            with case(f'9: {name}'):
+                reset()
+                sh(cmd, tree)
+                not_recorded(tree, ctx, '--correct', sh('git rev-parse HEAD', tree), *why, '--', *pinned, names=names)
+
+    with case('9: a correction'):
+        reset()
+        sh(f'{more}; git commit -qam correct', tree)
+        new = sh('git rev-parse HEAD', tree)
+        orch(tree, 'tests', '--correct', new, *why, '--', *pinned)
+        second = records(ctx)
+        assert second[:1] == first and len(second) == 2, second
+        got = json.loads(second[1])
+        assert got | {'paths': sorted(got['paths'])} == {'branch': 'feat/p', 'commit': new, 'paths': sorted(pinned),
+                                                         'reason': why[1], 'removed': []}, got
+        unchanged(orch(tree, 'tests', '--tests-at', new), new, pinned)
+        for args in (['tests'], ['accept', '--scope', 'app'], ['finish', base]):
+            has(orch(tree, *args, '--tests-at', pin, rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+        orch(tree, 'finish', base, '--tests-at', new)
+        calc.write_text(calc.read_text() + '# more\n')
+        has(orch(tree, 'accept', '--scope', 'app', '--tests-at', new, '--run', run_test, '-m', 'x'), 'Committed')
+        sh(f'git show {pin}:app/test_calc.py > app/test_calc.py', tree)
+        assert drift(orch(tree, 'tests', rc=1), new) == {'app/test_calc.py': ['worktree']}
+        sh('git checkout -q app/test_calc.py', tree)
+
+    with case('9: a corrected rename'):
+        sh("git mv 'app/test of add.py' app/test_moved.py; git commit -qm rename", tree)
+        renamed = sh('git rev-parse HEAD', tree)
+        paths = ['app/test_calc.py', 'app/test_[a].py', 'app/test_moved.py']
+        orch(tree, 'tests', '--correct', renamed, '--reason', 'user approved: rename', '--', *paths)
+        third = records(ctx)
+        assert third[:2] == second and len(third) == 3, third
+        got = json.loads(third[2])
+        assert (got['commit'], sorted(got['paths']), got['removed']) == (renamed, sorted(paths), ['app/test of add.py']), got
+        unchanged(orch(tree, 'tests'), renamed, paths)
+        sh('rm app/test_moved.py', tree)
+        assert drift(orch(tree, 'tests', rc=1), renamed) == {'app/test_moved.py': ['worktree']}
+
+    with case('10: end to end'):
+        orch(repo, 'start', '--branch', 'feat/e2e')
+        tree = repo / 'feat/e2e'
+        ctx = repo / '.git/review-context/feat-e2e.md'
+        base = sh('git rev-parse HEAD', tree)
+        path = 'app/test_e2e.py'
+        test = tree / path
+        run_test = 'cd app && python3 test_e2e.py'
+        test.write_text('from calc import total\n\nassert total(2, 2) == 4\n')
+        has(orch(tree, 'accept', '--scope', path, '--red', run_test, '-m', 'test: total adds'), 'AssertionError', 'Committed')
+        pin = sh('git rev-parse HEAD', tree)
+        orch(tree, 'tests', '--pin', pin, '--', path)
+        (tree / 'app/calc.py').write_text('def total(a, b):\n    return a + b\n')
+        has(orch(tree, 'accept', '--scope', 'app', '--tests-at', pin, '--run', run_test, '-m', 'fix: add'), 'Committed')
+        orch(tree, 'context', base)
+        orch(tree, 'finish', base, '--tests-at', pin)
+        unchanged(orch(tree, 'tests', '--tests-at', pin), pin, [path])
+        sh(f"sed -i '1i raise SystemExit(0)' {path}; git commit -qam skip", tree)
+        for args in (['tests'], ['finish', base]):
+            assert drift(orch(tree, *args, '--tests-at', pin, rc=1), pin) == {path: ['HEAD', 'index']}
+        sh(f'git show {pin}:{path} > {path}; git commit -qam restore', tree)
+        unchanged(orch(tree, 'tests'), pin, [path])
+        sh(f"echo 'assert total(3, 3) == 6' >> {path}; git commit -qam correct", tree)
+        new = sh('git rev-parse HEAD', tree)
+        orch(tree, 'tests', '--correct', new, *why, '--', path)
+        unchanged(orch(tree, 'tests', '--tests-at', new), new, [path])
+        orch(tree, 'finish', base, '--tests-at', new)
 
 
 with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
@@ -183,4 +607,5 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     out = orch(tree, 'finish', base, rc=1, STUB_PRS=prs)
     has(out, 'conflicts with the base: app/calc.py', 'version 1.0.1 is already on the base', '#9 Other | app/calc.py | CONFLICTS in app/calc.py', 'uncommitted: ?? left.log')
     assert '#10' not in out
+    protected_tests(tmp)
 print('ok')
