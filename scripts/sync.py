@@ -421,7 +421,7 @@ class Syncer:
             cjson["mcpServers"] = servers
             self.write_json(cjson_path, cjson)
 
-        # Hooks: keep commits under the global git identity; block @-attaching secrets files.
+        # Hooks: keep commits under the global git identity; ask before round.py post --submit; block @-attaching secrets files.
         settings_path = cdir / "settings.json"
         settings = self.load_json(settings_path)
         hooks = settings.setdefault("hooks", {})
@@ -429,6 +429,7 @@ class Syncer:
         for script, event, matcher in (
             ("git_identity_hook.py", "SessionStart", None),
             ("git_identity_hook.py", "PreToolUse", "Bash"),
+            ("address_review_post_hook.py", "PreToolUse", "Bash"),
             ("secret_mention_hook.py", "UserPromptSubmit", None),
         ):
             path = shlex.quote(str(REPO / "scripts" / script))

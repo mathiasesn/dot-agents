@@ -97,18 +97,27 @@ def smoke():
 
     passed = []
 
-    _, files, digest = prepare('stage-only', STAGE_DRAFT)
+    _, files, digest = prepare('stage-only', FULL_DRAFT)
     body = run('post', *files, digest, expected=6).stdout.split('Rerun post after submission.\n\n')[1].strip()
     assert body.startswith('Thanks for the feedback.\n\n<!-- round-seen:')
     saved = json.loads(store.read_text())
     assert saved['review']['state'] == 'PENDING' and saved['reply']['body'] == 'Thanks for catching the partial batch.'
+    assert not pr_body.exists() and not review_log.exists()
+    # Stage-only cannot be upgraded to --submit with the same token.
+    up = run('post', '--submit', *files, digest, expected=1)
+    assert 'Stage-only' in up.stdout and mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply']
     # Simulate the author submitting in GitHub, not a second CLI write.
     saved['review'].update(state='COMMENTED', body=body, submitted_at='2026-12-22T11:00:00Z')
     store.write_text(json.dumps(saved))
+    # Unflagged post refuses to overwrite the drafted PR description and asks for manual merge.
+    manual = run('post', *files, digest, expected=1)
+    assert 'Submitted review:' in manual.stdout and 'description is NOT updated' in manual.stdout and 'manually' in manual.stdout
+    assert not pr_body.exists() and mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply']
+    pr_body.write_text(NEW_DESC)
     for _ in range(2):
         assert 'Submitted review:' in run('post', *files, digest).stdout
     assert mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply']
-    passed.append('stage-only (exit 6, manual submit, 2 recovery runs)')
+    passed.append('stage-only (exit 6, no upgrade, manual submit + description, 2 recovery runs)')
 
     out, files, digest = prepare('submit-full', FULL_DRAFT)
     first = run('post', '--submit', *files, digest).stdout
@@ -147,7 +156,13 @@ def smoke():
 
     for name, fault, needle, label in (
         ('stop-pr-closed', {'pr_closed': True}, 'PR closed or head changed during posting', 'pre-submit stop: PR closed'),
+        ('stop-pr-merged', {'pr_merged': True}, 'PR closed or head changed during posting', 'pre-submit stop: PR merged'),
+        ('stop-wrong-owner', {'wrong_owner': True}, 'pending review does not match the approved replies', 'pre-submit stop: pending review owner changed'),
+        ('stop-wrong-pending-id', {'wrong_pending_id': True}, 'pending review does not match the approved replies', 'pre-submit stop: pending review ID changed'),
+        ('stop-pending-body', {'pending_body': True}, 'pending review does not match the approved replies', 'pre-submit stop: non-empty pending body'),
         ('stop-reply-edited', {'reply_edited': True}, 'pending review does not match the approved replies', 'pre-submit stop: pending reply changed'),
+        ('stop-reply-added', {'reply_added': True}, 'pending review does not match the approved replies', 'pre-submit stop: extra pending reply added'),
+        ('stop-reply-removed', {'reply_removed': True}, 'pending review does not match the approved replies', 'pre-submit stop: pending reply removed'),
         ('stop-thread-changed', {'thread_changed': True}, 'an answered thread changed during posting', 'pre-submit stop: answered thread changed'),
     ):
         _, files, digest = prepare(name, FULL_DRAFT)
@@ -157,6 +172,20 @@ def smoke():
         assert json.loads(store.read_text())['review']['state'] == 'PENDING'
         assert mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply']
         assert not pr_body.exists() and not review_log.exists()
+        passed.append(label)
+
+    for name, fault, needle, label in (
+        ('stop-head-after-submit', {'head_after_submit': new_head}, 'PR head differs from the approved commit', 'pre-description stop: PR head moved after submit'),
+        ('stop-close-after-submit', {'close_after_submit': True}, 'the PR is closed now', 'pre-description stop: PR closed after submit'),
+    ):
+        out, files, digest = prepare(name, FULL_DRAFT)
+        set_fault(fault)
+        res = run('post', '--submit', *files, digest, expected=1)
+        assert 'Submitted review:' in res.stdout and needle in res.stdout, res.stdout
+        assert json.loads(store.read_text())['review']['state'] == 'COMMENTED'
+        assert len(review_log.read_text().splitlines()) == 1
+        assert mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply', 'submitPullRequestReview']
+        assert not pr_body.exists() and checkpoint(out)['done'] is False
         passed.append(label)
 
     out, files, digest = prepare('stop-desc-changed', FULL_DRAFT)
@@ -188,6 +217,22 @@ def smoke():
         'updatePullRequest',
     ]
     passed.append('description failure + rerun recovery')
+
+    out, files, digest = prepare('desc-timeout-applied', FULL_DRAFT)
+    set_fault({'desc_timeout_applied': True})
+    res1 = run('post', '--submit', *files, digest, expected=1)
+    assert 'Submitted review:' in res1.stdout and 'GitHub write outcome uncertain' in res1.stderr
+    assert pr_body.read_text().strip() == NEW_DESC.strip() and checkpoint(out)['done'] is False
+    res2 = run('post', '--submit', *files, digest, expected=0)
+    assert 'Submitted review:' in res2.stdout and 'Updated PR description.' not in res2.stdout
+    assert len(review_log.read_text().splitlines()) == 1 and checkpoint(out)['done'] is True
+    assert mutations(gh_log) == [
+        'addPullRequestReview',
+        'addPullRequestReviewThreadReply',
+        'submitPullRequestReview',
+        'updatePullRequest',
+    ]
+    passed.append('description lost response after write landed + verify rerun')
 
     out, files, digest = prepare('bad-review-readback', FULL_DRAFT)
     set_fault({'bad_review_readback': True})
