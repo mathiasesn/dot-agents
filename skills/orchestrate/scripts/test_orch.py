@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 # A git hook sets GIT_DIR and GIT_INDEX_FILE: with them, this test changes the real repo.
-for k in [k for k in os.environ if k.startswith('GIT_')]:
+for k in [k for k in os.environ if k.startswith('GIT_') or k == 'PYTHONDONTWRITEBYTECODE']:
     del os.environ[k]
 MARK = '[DEBUG-' + 'a1b2]'  # in two parts, so that orch finish does not report this file
 HOME = os.environ.get('HOME', '')
@@ -302,7 +302,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert not (box / 'app/__pycache__').exists()
     has(accept('--run', 'echo x > made.txt', '-m', 'x', rc=1), 'outside the scope: ?? made.txt')
     (box / 'made.txt').unlink()
-    accept('--run', 'echo x > app/uv.lock', '-m', 'lock')
+    assert '+lock-text' not in accept('--run', 'echo lock-text > app/uv.lock')
+    has(accept('--max-diff', '10'), 'diff cut at 10')
+    accept('-m', 'lock')
     assert committed() == ['app/a.py', 'app/uv.lock'], committed()
     hook = box / '.git/hooks/pre-commit'
     hook.write_text('#!/bin/sh\necho no-way; exit 1\n')
@@ -317,7 +319,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     hook.unlink()
 
     # accept: scopes
-    for good in ('.', './app/a.py', str(box / 'app/a.py'), 'app/', 'app/*.py', '**/a.py'):
+    for good in ('.', './app/a.py', str(box / 'app/a.py'), 'app/', 'app/*.py', '**/a.py', '**/app/a.py'):
         has(accept(scope=good), 'All checks pass')
     (box / 'app/sub/deep.py').write_text('D = 1\n')
     has(accept(scope='app/*.py', rc=1), 'outside the scope: ?? app/sub/deep.py')
@@ -326,6 +328,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         (box / 'app' / d).mkdir()
         (box / 'app' / d / 'p.ts').write_text('x\n')
     accept('--pending', 'app/d', '-m', 'one', scope='app/[id]/p.ts')
+    assert sh('git status --porcelain -uall', box) == '?? app/d/p.ts'
     assert committed() == ['app/[id]/p.ts'], committed()
     accept('-m', 'two')
     for d in ('[id]', 'd'):
@@ -405,6 +408,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         (box / 'venv/pyvenv.cfg').write_text('')
         has(mutate([m], *check, '--link', bad_link, rc=1), f'--link {bad_link}')
     has(mutate([m], *check, '--link', 'app', rc=1), 'git tracks it')
+    has(mutate([m | {'file': 'app/nope.py'}], *check, rc=1), 'no such file in HEAD')
     sh('rm venv/pyvenv.cfg; rmdir venv', box)
     (box / 'linked/pkg').symlink_to(box / 'app')
     has(mutate([m], *check, '--link', 'linked', rc=1), "this repo's own code")
@@ -419,10 +423,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
     assert state in ('', 'Z') and time.monotonic() - began < 30, state
     pid.unlink()
-    p = subprocess.Popen([sys.executable, str(ORCH), 'accept', '--scope', 'app', '--run', f'sleep 60 & echo $! > {pid}; wait'], cwd=box, stdout=subprocess.DEVNULL)
+    muts.write_text(json.dumps([m]))
+    p = subprocess.Popen([sys.executable, str(ORCH), 'mutate', str(muts), '--run', f'sleep 60 & echo $! > {pid}; wait'], cwd=box, stdout=subprocess.DEVNULL)
     while not (pid.exists() and pid.read_text().strip()):
         time.sleep(0.05)
-    p.terminate()
+    p.terminate()  # the command runs in a thread, so only the signal handler can stop it
     assert p.wait(20) == 128 + 15
     state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
     assert state in ('', 'Z'), state
@@ -464,7 +469,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     flows = box / '.github/workflows'
     flows.mkdir(parents=True)
     for name, on in {'yes-str': 'branches: main', 'no-other': 'branches: [dev]', 'no-ign': 'branches-ignore: [main]', 'no-pign': "paths-ignore: ['**']",
-                     'yes-pign': "paths-ignore: ['app/**']", 'no-neg': "paths: ['app/**', '!app/**']", 'yes-path': 'paths: app/**', 'yes-deep': "paths: ['**/new.py']",
+                     'yes-pign': "paths-ignore: ['app/**']", 'no-neg': "paths: ['app/**', '!app/**']", 'yes-path': 'paths: app/**', 'yes-odd': "paths: ['+x']", 'yes-deep': "paths: ['**/new.py']",
                      'yes-class': "paths: ['app/[m-o]ew.py']", 'yes-plus': "paths: ['app/new+.py']", 'yes-opt': "paths: ['app/news?.py']",
                      'no-one': "paths: ['app/ne?.py']", 'no-star': "paths: ['*.py']"}.items():
         (flows / f'{name}.yml').write_text(f'on: {{pull_request: {{{on}}}}}\njobs: {{}}\n')
@@ -485,7 +490,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'yarn.lock').write_text('x\n')
     sh('git add -A; git commit -qm deps', box)
     orch(box, 'context', first)
-    has(yctx.read_text(), 'package.json: +{"version": "1"}', 'yarn.lock changed', '.github/workflows/main.yml')
+    has(yctx.read_text(), 'package.json: +{"version": "1"}', 'yarn.lock changed', '## Deploy and config changes\n\n.github/workflows/broken.yml\n')
 
     # uv puts the script's own Python first on PATH: the commands must not get it
     if shutil.which('uv'):
