@@ -377,6 +377,12 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         has(orch(box, 'start', '--here'), f'The task in the context file began at {began}. ', 'existed: read it')
         text = yctx.read_text()
         assert text.count('Baseline: ') == 1 and f'Baseline: {began}\n' in text and 'TASK: top line' in text, text
+    yctx.write_text(kept + '\n')
+    note.write_text('Baseline: main\nBaseline: 120ms\n')  # text of the user, above the line of the script
+    orch(box, 'start', '--here', '--intent', str(note))
+    yctx.write_text(yctx.read_text().replace(f'Baseline: {began}\n', '').replace('Baseline: main\n', f'Baseline: main\nBaseline: {began}\n'))
+    has(orch(box, 'start', '--here'), f'began at {began}. ')
+    has(yctx.read_text(), 'Baseline: main\n', 'Baseline: 120ms\n', f'Baseline: {began}\n')
     sh(f'git reset -q --hard {began}; git commit -q --amend --allow-empty -m rebased', box)
     has(orch(box, 'start', '--here'), f'began at {began}, which is no longer in this branch')
     assert f"Baseline: {sh('git rev-parse HEAD', box)}\n" in yctx.read_text()
@@ -389,6 +395,32 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert 'OTHER task' in text and 'TASK: top line' not in text and '## Callers' not in text and '# My title' not in text, text
     yctx.write_text(kept)
     sh(f'git reset -q --hard {began}', box)
+
+    # start: what came from the base is not part of the task
+    trunk = tmp / 'trunk'
+    sh('git clone -q --bare b.git c.git; git clone -q c.git trunk; git -C trunk switch -q -c work origin/main', tmp)
+    orch(trunk, 'start', '--here')
+    at_first = sh('git rev-parse HEAD', trunk)
+    sh('git commit -q --allow-empty -m task; git switch -q --detach origin/main; git commit -q --allow-empty -m colleague; git push -q origin HEAD:main; git switch -q work', trunk)
+    colleague = sh('git rev-parse origin/main', trunk)
+    for how in ('rebase', 'merge'):
+        sh(f'git branch -f before; git {how} -q origin/main', trunk)
+        ctx_work = trunk / '.git/review-context/work.md'
+        text = ctx_work.read_text()
+        out = orch(trunk, 'start', '--here')
+        has(out, f'began at {colleague}. ')
+        assert 'WARNING' not in out, out
+        ctx_work.write_text(text)
+        sh('git reset -q --hard before', trunk)
+    middle = sh('git rev-parse HEAD', trunk)
+    ctx_work.write_text(text.replace(at_first, middle))
+    sh('git merge -q origin/main', trunk)
+    has(orch(trunk, 'start', '--here'), f'began at {middle}. ', 'WARNING: origin/main was merged in after that')
+    # start: a new branch with the name of an old one
+    (trunk / '.git/review-context/again.md').write_text(f'## Intent\n\nold\n\nBaseline: {at_first}\n')
+    out = orch(trunk, 'start', '--branch', 'again')
+    assert 'The task in' not in out, out
+    has((trunk / '.git/review-context/again.md').read_text(), f'Baseline: {colleague}\n')
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
@@ -425,6 +457,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     accept('--pending', 'other.txt', '--run', 'echo x > other.txt')  # another implementer's file, written meanwhile
     accept('--pending', 'app/a.py', scope='other.txt')
     has(accept('--pending', 'app/a.py', '-m', 'x', rc=1), 'in both --scope and --pending: app/a.py')
+    was = (box / 'app/old.py').read_text()
+    (box / 'app/old.py').write_text(was + '# more\n')
+    has(accept('--pending', 'app/old.py', '-m', 'x', rc=1), 'in both --scope and --pending: app/old.py')
+    (box / 'app/old.py').write_text(was)
     (box / 'other.txt').unlink()
     has(accept('--red', 'echo "no tests ran in 0.01s"; exit 5', 'total(2, 2)', rc=1), "does not have 'total(2, 2)'")
     has(accept('--red', 'false', '', rc=1), 'does not have')
@@ -679,6 +715,12 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(mutate([m], '--run', f'echo "[$VIRTUAL_ENV$CONDA_PREFIX$PYTHONPATH]$PATH" > {tmp}/seen; {check[1]}', **active), '1 of 1 killed')
     assert (tmp / 'seen').read_text().startswith(f'[]{tmp}/envs/plain/bin:{tmp}/envs/locked/bin:'), (tmp / 'seen').read_text()
     (tmp / 'envs/locked').chmod(0o755)
+    # mutate: uv, when it is installed in the active virtualenv only
+    (tmp / 'envs/v/bin/uv').write_text('#!/bin/sh\necho "uv $*"\n')
+    (tmp / 'envs/v/bin/uv').chmod(0o755)
+    no_uv = [x for x in os.environ['PATH'].split(':') if not (Path(x) / 'uv').exists()]
+    has(mutate([m], '--run', f'uv run x > {tmp}/seen && {check[1]}', PATH=':'.join([f'{tmp}/envs/v/bin', *no_uv])), '1 of 1 killed')
+    has((tmp / 'seen').read_text(), 'uv run x')
     (box / 'linked/pkg').symlink_to(box / 'app')
     has(mutate([m], *check, '--link', 'linked', rc=1), "this repo's own code")
     (box / 'linked/pkg').unlink()

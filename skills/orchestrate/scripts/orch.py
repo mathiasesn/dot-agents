@@ -346,11 +346,19 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    was = re.findall(r'^Baseline: (\w+)$', ctx.read_text(), re.MULTILINE)[:1] if existed and not a.new_task else []
-    began = was[0] if was and run('git', 'merge-base', '--is-ancestor', was[0], head, cwd=tree).returncode == 0 else head
+    def holds(new, old):
+        return run('git', 'merge-base', '--is-ancestor', old, new, cwd=tree).returncode == 0
+    # With --branch the branch was made just now: an old file is of another one with the same name.
+    was = re.findall(r'^Baseline: ([0-9a-f]{40,64})$', ctx.read_text(), re.MULTILINE)[:1] if existed and not a.new_task and not a.branch else []
+    fork = try_git('merge-base', base, head)
+    began = was[0] if was and holds(head, was[0]) else head
+    if fork and holds(fork, began):  # merged or rebased since: what came from the base is not part of the task
+        began = fork
     if began != head:
-        print(f'The task in the context file began at {began}. If you go on with it, that is the baseline, for context, code-review and finish. Else run this again with --new-task')
-    elif was and was[0] != head:
+        print(f'The task in the context file began at {began}. If you go on with it, that is the baseline, for context, code-review and finish. Else run this again with --here --new-task in the worktree')
+        if fork and not holds(began, fork):
+            print(f'WARNING: {base} was merged in after that, so the diff from there also has commits that are not part of the task')
+    elif was and not holds(head, was[0]):
         print(f'The task in the context file began at {was[0]}, which is no longer in this branch (a rebase?). It is now {head}: check that no commit of the task is before it')
     merge_context(ctx, {'Intent': f'Baseline: {began}'}, a.intent, only_intent=True, spec=block, new_task=a.new_task)
     print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if a.new_task else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
@@ -533,7 +541,7 @@ def accept(a):
         files = [(s, p) for s, p in files if p not in specs]
     mine = [p for _, p in files if inside(p, scope)]
     bad += [f'outside the scope: {s.strip()} {p}' for s, p in files if not inside(p, scope) and not inside(p, pending)]
-    bad += [f'in both --scope and --pending: {p}: name a narrower scope' for p in mine if inside(p, pending)]
+    bad += [f'in both --scope and --pending: {p}: name a narrower --scope or --pending' for p in mine if inside(p, pending)]
     # Named one by one: a file that a command wrote looks just like one that belongs in the commit.
     listed = {repo_path(p) for p in a.new}
     bad += [f'--new {p}: not a new file in the scope (is it ignored?)' for p in sorted(listed - {p for s, p in files if (s == '??' or 'A' in s) and p in mine})]
@@ -593,10 +601,15 @@ def context(a):
     return 0
 
 
-def plain_env():
+def plain_env(scratch):
     """The environment of the caller without an active virtualenv, conda environment or PYTHONPATH: they can hold the code of the checkout, and then no mutation is seen."""
     env = {k: v for k, v in command_env().items() if k not in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONPATH')}
     path = [x for x in env['PATH'].split(os.pathsep) if not any(os.path.exists(os.path.join(x, '..', y)) for y in ('pyvenv.cfg', 'conda-meta'))]
+    if (uv := shutil.which('uv', path=env['PATH'])) and not shutil.which('uv', path=os.pathsep.join(path)):  # it can be installed in one
+        only_uv = Path(scratch, 'bin')
+        only_uv.mkdir()
+        (only_uv / 'uv').symlink_to(os.path.abspath(uv))
+        path.append(str(only_uv))
     return env | {'PATH': os.pathsep.join(path)}
 
 
@@ -634,12 +647,12 @@ def mutate(a):
     if a.jobs < 1:
         sys.exit('--jobs must be at least 1')
 
-    env = plain_env()
     # All copies in one folder, so that a thread can't start another after stop() has removed it.
     with STARTING:
         park()
         scratch = tempfile.TemporaryDirectory(prefix='orch-mutate-', ignore_cleanup_errors=True)  # removed at exit
         COPIES.add(scratch.name)
+    env = plain_env(scratch.name)
 
     def trial(m):
         with tempfile.TemporaryDirectory(dir=scratch.name, ignore_cleanup_errors=True) as d:
