@@ -377,7 +377,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         sh(f"git commit -q {'--amend' if name == 'rebased' else ''} --allow-empty -m {name}", box)
         runs.append(sh('git rev-parse HEAD', box))
         out = orch(box, 'start', '--here', '--intent', str(note))
-        has(out, f'Baseline: {runs[-1]}', 'Earlier runs on this branch started at:\n  ' + '\n  '.join(runs[:-1]) + '\nCommits of', f' {name}\n', 'existed: read it')
+        has(out, f'Baseline: {runs[-1]}', 'Earlier runs on this branch started at:\n  ' + '\n  '.join(runs[:-1]) + '\nCommits of', f' {name}\n', 'existed: read it', 'run this again with --here --new-task')
         has(yctx.read_text(), '## Baselines\n\n' + '\n'.join(runs) + '\n\n## Intent\n', 'TASK: top line', 'Baseline: 120ms\n', f'### Baselines\n\n{first}')
     note.write_text('OTHER task\n')
     sh('git commit -q --allow-empty -m other', box)
@@ -458,6 +458,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     # start --here: not on the default branch, and the worktree of another task is not a change
     sh('git push -q origin work:trunk; git fetch -q; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git switch -q -c trunk', trunk)
     has(orch(trunk, 'start', '--here', rc=1), 'needs a feature branch, not trunk')
+    sh('git switch -q theirs', trunk)
+    has(orch(trunk, 'start', '--here', '--base', 'theirs', rc=1), 'needs a feature branch, not theirs')
     sh('git switch -q work', trunk)
     (trunk / '.git/info/exclude').write_text('')
     orch(trunk, 'start', '--here')

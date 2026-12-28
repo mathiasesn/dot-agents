@@ -357,7 +357,7 @@ def start(a):
                 what = ['-b', branch, str(tree), f'origin/{branch}']
             if (r := run('git', 'worktree', 'add', '-q', *what)).returncode:
                 why = (r.stderr or r.stdout).strip() or f'exit {r.returncode}'
-                if not tree.is_dir() or git('branch', '--show-current', cwd=tree) != branch:
+                if not tree.is_dir():
                     sys.exit(f'git worktree add failed: {why}')
                 print(f'WARNING: the worktree is made, but a git hook failed: {why}')
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
