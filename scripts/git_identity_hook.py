@@ -34,9 +34,8 @@ def git(cwd, *args, env=None):
 
 def global_email(cwd):
     """The global user.email, or b"" when unset."""
-    r = subprocess.run(["git", "-C", cwd, "config", "--global", "user.email"],
-                       capture_output=True, check=False)
-    return r.stdout.strip() if r.returncode == 0 else b""
+    return subprocess.run(["git", "-C", cwd, "config", "--global", "user.email"],
+                          capture_output=True, check=False).stdout.strip()
 
 
 def foreign(rows, me):

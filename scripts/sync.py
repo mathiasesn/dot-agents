@@ -638,13 +638,9 @@ def activate_git_hooks(env: dict[str, str]):
     configured = git(env, "config", "--get", "core.hooksPath", check=False)
     if configured.returncode not in (0, 1):
         configured.check_returncode()
-    conflict = configured.returncode == 0 or hooks.is_symlink()
-    if not conflict:
-        try:
-            conflict = any(not p.name.endswith(".sample") for p in hooks.iterdir())
-        except FileNotFoundError:
-            pass
-    if conflict:
+    if configured.returncode == 0 or hooks.is_symlink() or (
+        hooks.exists() and any(not p.name.endswith(".sample") for p in hooks.iterdir())
+    ):
         print(
             "WARNING: preserving existing Git hooks; dot-agents hooks not activated",
             file=sys.stderr,
