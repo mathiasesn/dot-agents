@@ -141,14 +141,28 @@ def context_file(branch):
 
 def fences(text):
     """(line, whether a code fence is open after it, the marker when it opens one that never closes).
-    A bare marker closes a fence, or one glued to the last line of git diff --stat: old context files have those."""
-    lines, end = text.splitlines(), -1
-    for i, line in enumerate(lines):
-        mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line) if i > end else None
-        if mark:
+    A bare marker closes a fence, or one glued to the last line of git diff --stat. Old context files also have markers glued to
+    other text: such a one closes the fence when the next bare one is below a heading and all fences after it still pair up."""
+    lines = text.splitlines()
+    heading, end, paired = len(lines), {}, [True] * (len(lines) + 1)  # paired[i]: every fence from line i on is closed
+    for i in range(len(lines) - 1, -1, -1):
+        paired[i] = paired[i + 1]
+        if mark := re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', lines[i]):
             closer = re.compile(rf'(\d+ files? changed, .*\))?{mark[1]}{mark[1][0]}*')
-            end = next((n for n in range(i + 1, len(lines)) if closer.fullmatch(lines[n].strip())), -1)
-        yield line, i < end, mark[1] if mark and end < i else ''
+            bare = next((n for n in range(i + 1, len(lines)) if closer.fullmatch(lines[n].strip())), None)
+            if bare is None or bare > heading:
+                glued = next((n for n in range(i + 1, heading) if lines[n].rstrip().endswith(mark[1])), None)
+                if glued is not None and (bare is None or paired[glued + 1]):
+                    bare = glued
+            end[i] = (bare, mark[1])
+            paired[i] = bare is not None and paired[bare + 1]
+        if lines[i].startswith('## '):
+            heading = i
+    until = -1
+    for i, line in enumerate(lines):
+        last, marker = end.get(i, (i, '')) if i > until else (until, '')
+        until = max(until, i if last is None else last)
+        yield line, i < until, marker if last is None else ''
 
 
 def sections(text):

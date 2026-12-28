@@ -659,6 +659,10 @@ def review_findings(tmp):
            for mark in ('*', '+', '1.', '1)', '10.', '- -', '1. -')},
         **{f'none, but a line of code ends in a marker: {code!r}': f'## Intent\n\ndecision\n\n## Range\n\n```diff\n{code}\n```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
            for code in ('+```sh\n+ls\n+```', '# wrap it in ```')},
+        'none, but the closing fence ends a commit trailer':
+            '## Intent\n\ndecision\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
+        'none, but two closing fences end a line of text':
+            '## Intent\n\ndecision\n\n```\nx.py:1: a```\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```sh\ncode\n```\n',
         'none, but the closing marker is longer': '## Intent\n\ndecision\n\n## Range\n\n```\ncode\n`````\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'in Range, and a later section has inline code': '## Intent\n\ndecision\n\n## Range\n\n```\nopen\n\n' + kept + '\n## Notes\n\nuse ```x```\n',
         'none, but a list item opens a block and a later section has one':
