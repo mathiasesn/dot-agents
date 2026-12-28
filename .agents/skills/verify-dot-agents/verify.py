@@ -116,7 +116,7 @@ def child_env(base):
         "PI_CODING_AGENT_DIR": str(base / "pi"),
         "DOT_AGENTS_BLOCKLIST": str(base / "blocklist"),
         "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_GLOBAL": str(base / "home/.gitconfig"),  # missing, so a write to it shows as a new file
         "GIT_OPTIONAL_LOCKS": "0",
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -303,6 +303,8 @@ def identify(env):
                 raise Blocked(f"link leaves the source: {rel}")
             if not path.exists():
                 raise Blocked(f"link to something that is missing from the source: {rel}")
+            if not rel.startswith(".claude/") and path.resolve().is_relative_to(ROOT / ".agents"):
+                raise Blocked(f"link into .agents, which holds only this repo's own skills: {rel}")
         elif not path.is_file():
             raise Blocked(f"not a regular file: {rel}")
     SOURCE.update(commit=commit, content_sha256=content_hash(ROOT, files))
@@ -321,6 +323,8 @@ def prepare(base, files, canaries):
     found = [p.relative_to(ROOT) for pattern in INSTALLED for p in ROOT.glob(pattern) if p.is_file()]
     if hidden := [rel.as_posix() for rel in found if not (repo / rel).is_file()]:
         raise Blocked(f"./sync.sh installs files that git ignores, remove or commit them first: {', '.join(hidden[:10])}")
+    if dangling := [rel for rel in files if not (repo / rel).exists()]:
+        raise Blocked(f"links to files that git ignores: {', '.join(dangling[:10])}")
     (repo / "mcp.json").write_text(json.dumps({"mcpServers": {"probe": PROBE}}) + "\n")
     (base / "blocklist").write_text(canaries["blocklist"] + "\n")
     git(child_env(base), repo, "init", "-q", "--template=")
@@ -628,7 +632,7 @@ def valid_server(server):
              **dict.fromkeys(("env", "headers", "variables"), dict)}
     return (all(isinstance(value, types.get(key, object)) for key, value in server.items())
             and all(isinstance(x, str) for x in server.get("args", []))
-            and all(isinstance(x, str) for key in ("env", "headers") for x in server.get(key, {}).values()))
+            and all(isinstance(x, str) for key in ("env", "headers", "variables") for x in server.get(key, {}).values()))
 
 
 def verify(state, canaries):
