@@ -730,7 +730,7 @@ class HookTest(unittest.TestCase):
     def test_check_skillevaluator(self):
         (self.repo / "scripts").mkdir()
         shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
-        for name in (".hidden", "visible"):
+        for name in (".hidden", "visible", ".fixtures/nested"):
             skill = self.repo / "skills" / name
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("# Demo\n")
@@ -744,7 +744,7 @@ class HookTest(unittest.TestCase):
         stub = bin_dir / "skillevaluator"
         stub.write_text(
             '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SE_LOG"\n'
-            '[ "$2" != "${FAKE_SE_FAIL:-}" ]\n'
+            'if [ "$2" = "$FAKE_SE_FAIL" ]; then echo "invalid frontmatter"; exit 1; fi\n'
         )
         stub.chmod(0o755)
         log = self.repo / ".fake-log"
@@ -761,8 +761,8 @@ class HookTest(unittest.TestCase):
                     res = subprocess.run(["bash", str(self.repo / "scripts" / "check.sh")],
                                          env=env, capture_output=True, text=True, check=False)
                     calls = log.read_text().splitlines()
-                    self.assertEqual({line.split()[1] for line in calls}, skills)
-                    self.assertEqual(len(calls), len(skills))
+                    self.assertCountEqual([line.split(" --", 1)[0] for line in calls],
+                                          [f"tier1 {skill}" for skill in skills])
                     for line in calls:
                         self.assertIn(" --no-llm -r cli -o ", line)
                         self.assertTrue(line.endswith(
@@ -773,6 +773,7 @@ class HookTest(unittest.TestCase):
                     self.assertCountEqual(passes, [f"PASS: skillevaluator tier1 {skill}" for skill in expected])
                     self.assertEqual(res.returncode, 1 if failing else 0, res.stderr)
                     if failing:
+                        self.assertIn("invalid frontmatter", res.stderr)
                         self.assertIn("ERROR: skillevaluator tier1 failed for skills/.hidden", res.stderr)
                         self.assertNotIn("All checks passed.", res.stdout)
                     else:
