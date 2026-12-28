@@ -2,14 +2,17 @@
 
 import contextlib
 import errno
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -25,7 +28,7 @@ class SyncTest(unittest.TestCase):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
         for pattern in (
-            "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
+            "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/address_review_post_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
             "commands/*.md", "agents/*.md", "workflows/*.js",
         ):
             for src in REPO.glob(pattern):
@@ -480,7 +483,8 @@ class SyncTest(unittest.TestCase):
         data = json.loads(settings.read_text())
         self.assertEqual(data["model"], "x")
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], "Bash")
+        self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
+        self.assertTrue(all(e["matcher"] == "Bash" for e in data["hooks"]["PreToolUse"]))
         self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
 
     def test_missing_hook_script_blocks_nothing(self):
@@ -492,7 +496,7 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "claude")
         hooks = json.loads(settings.read_text())["hooks"]
         self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
-        for name in ("git_identity_hook.py", "secret_mention_hook.py"):
+        for name in ("git_identity_hook.py", "address_review_post_hook.py", "secret_mention_hook.py"):
             (self.repo / "scripts" / name).unlink()
         for entries in hooks.values():
             for h in (h for e in entries for h in e["hooks"]):
@@ -589,7 +593,8 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "claude")
         claude = self.home / ".claude"
         lines = self.doctor("--only", "claude")
-        for feature in ("managed links", "config", "Git identity hook", "Secret mention hook"):
+        for feature in ("managed links", "config", "Git identity hook",
+                        "Address-review submit hook", "Secret mention hook"):
             self.assert_line(lines, "PASS", "claude", feature)
         self.assertEqual(self.errors(lines), [])
         self.assertEqual(self.found(lines, "PASS", "claude", "private prerequisites"), [])
@@ -644,6 +649,7 @@ class SyncTest(unittest.TestCase):
         for script, role, other in (
             ("git_identity_hook.py", "Git identity hook", "Secret mention hook"),
             ("secret_mention_hook.py", "Secret mention hook", "Git identity hook"),
+            ("address_review_post_hook.py", "Address-review submit hook", "Git identity hook"),
         ):
             path = self.repo / "scripts" / script
             with self.subTest(moved=script), self.damaged(path):
@@ -1945,6 +1951,151 @@ class GitIdentityHookTest(unittest.TestCase):
                     "echo git config user.email a@b", "grep -rn 'git config user.name t' .",
                     "echo \"it's"):
             self.assertEqual(self.run_hook("PreToolUse", cmd), "", cmd)
+
+
+class AddressReviewPostHookTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.state = self.dir / "pr-59.json"
+        self.state.write_text(json.dumps({"repo": "acme/shop", "n": 59, "me": "sam", "round_id": "r1"}))
+        self.draft = self.dir / "draft.md"
+        self.draft.write_text(
+            "=== reply PRRT_1\nFixed line 1.\n"
+            "=== summary\nFixed the race.\n```text\n=== description\nquoted\n```\n"
+            "=== description\nUpdated PR description.\n"
+            "=== log\n{\"title\": \"t1\"}\n"
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def token(self, draft=None):
+        """As round.approval_token makes it."""
+        digest = hashlib.sha256((draft or self.draft).read_bytes()).hexdigest()
+        return "c0ffee:" + hashlib.sha256(json.dumps(["acme/shop", 59, "sam", "r1", "c0ffee", digest]).encode()).hexdigest()
+
+    def run_hook(self, command="", cwd=None, raw=None):
+        command = command and re.sub(r"\btok\b", self.token(), command)
+        payload = {"hook_event_name": "PreToolUse", "cwd": str(cwd or self.dir),
+                   "tool_input": {"command": command}}
+        r = subprocess.run([sys.executable, str(REPO / "scripts" / "address_review_post_hook.py")],
+                           input=json.dumps(payload) if raw is None else raw,
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_asks_with_preview_on_submit_forms(self):
+        for cmd in (
+            f"python3 -I skills/address-review/scripts/round.py post --submit {self.state} {self.draft} tok",
+            f"python3 -I round.py post {self.state} {self.draft} tok --submit",
+            "python3 -I round.py post --submit -- pr-59.json draft.md tok",
+            "uv run --no-project python round.py post --submit pr-59.json draft.md tok",
+            "timeout 60 env FOO=1 python3.12 /path/to/round.py post --submit pr-59.json draft.md tok",
+            f"cd {self.dir} && ./round.py post --submit pr-59.json draft.md tok",
+            "bash -c 'python3 -I round.py post --submit pr-59.json draft.md tok'",
+            "R=skills/address-review/scripts/round.py; D=draft.md; J=pr-59.json; F=--submit; python3 -I $R post $F $J $D tok",
+            "export R=round.py; A='--submit pr-59.json draft.md tok'; python3 $R post $A",
+            "echo a\n\npython3 -I round.py post --submit pr-59.json draft.md tok",
+            "git push origin x &&\npython3 -I round.py post --submit pr-59.json draft.md tok",
+            "python3 -I round.py post \\\n  --submit pr-59.json draft.md tok",
+            "python3 -I round.py \\\n  post --submit \\\n  pr-59.json draft.md tok",
+            "bash -lc 'python3 round.py post --submit pr-59.json draft.md tok'",
+            "rtk proxy python3 round.py post --submit pr-59.json draft.md tok",
+            "2>/dev/null nice -n 5 env -i python3 -X dev round.py post --submit pr-59.json draft.md tok",
+            'out="$(python3 round.py post --submit pr-59.json draft.md tok)"',
+            "python3 round.py post --sub\"mit\" pr-59.json draft.md tok",
+        ):
+            out = self.run_hook(cmd, cwd=self.dir if "cd " not in cmd else Path("/tmp"))
+            self.assertTrue(out, cmd)
+            decision = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(decision["permissionDecision"], "ask", cmd)
+            reason = decision["permissionDecisionReason"]
+            self.assertIn("acme/shop#59", reason, cmd)
+            self.assertIn("1 reply", reason, cmd)
+            self.assertIn("Fixed the race.", reason, cmd)
+            self.assertIn("Updated PR description.", reason, cmd)
+
+    def test_asks_on_evasion_and_missing_draft(self):
+        for cmd in (
+            "python3 -I round.py post --submit missing.json missing.md tok",
+            "python3 -I round.py post $(echo --submit) pr-59.json draft.md tok",
+            "python3 -I round.py $(echo post --submit) pr-59.json draft.md tok",
+            "python3 -c 'import round; round.post(\"a\", \"b\", \"c\", submit=True)'",
+            "python3 -I round.py post --submit 'unterminated",
+            "python3 -c'import round; round.post(1, 2, 3, submit=True)'",
+            "python3 -c 'import round; round.submit_review(1, 2, 3)'",
+            "python3 -c 'from round import post; post(1, 2, 3, submit=True)'",
+            "python3 round.py post --sub\\mit pr-59.json draft.md tok",
+            "# it's\npython3 round.py post --submit pr-59.json draft.md tok\n# don't",
+            "echo `python3 round.py post --submit pr-59.json draft.md tok`",
+            "echo round.py post --submit",
+        ):
+            out = self.run_hook(cmd)
+            self.assertTrue(out, cmd)
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask", cmd)
+
+    def test_large_import_heavy_command_is_fast(self):
+        start = time.monotonic()
+        for lines in ("import os\n", "from a import b  # round (submit=1)\n"):
+            self.assertEqual(self.run_hook("cat > x.py <<'E'\n" + lines * 10_000 + "E"), "")
+        self.assertIn("could not be previewed", self.run_hook("gh pr comment 1 --body 'round --submit " + "a" * 1_000_000 + "'"))
+        self.assertLess(time.monotonic() - start, 10)  # took far longer when every import rescanned the rest
+
+    def test_doubled_variable_stays_small(self):
+        spec = importlib.util.spec_from_file_location("post_hook", REPO / "scripts" / "address_review_post_hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        calls = hook.submit_calls("x=aaaa; " + "x=$x$x; " * 12 + "round.py post --submit $x b c", ".")
+        self.assertLess(len(calls[0][0]), 5000)
+
+    def test_preview_is_what_post_publishes(self):
+        def reason(draft, cmd="python3 round.py post --submit pr-59.json draft.md tok"):
+            self.draft.write_text(draft)
+            return json.loads(self.run_hook(cmd))["hookSpecificOutput"]["permissionDecisionReason"]
+        shown = reason("=== summary\nS\n    ```\n=== description\nintro\n=== Results ===\nnumbers\n")
+        self.assertIn("updates PR description", shown)
+        self.assertIn("numbers", shown)
+        self.assertIn("updates PR description", reason("=== summary\r\nS\r\n=== description\r\nD\r\n"))
+        self.assertNotIn("updates PR description", reason("=== summary\nS\n```\n=== description\n```\n"))
+        self.assertIn("x" * 600 + "... [truncated]", reason("=== summary\n" + "x" * 601))
+        self.assertIn("could not be previewed", reason("no markers"))
+        spaced = self.dir / "with space.md"
+        spaced.write_text("=== summary\nSpaced\n")
+        self.assertIn("Spaced", reason("", f'D="{spaced}"; python3 round.py post --submit pr-59.json "$D" {self.token(spaced)}'))
+        # A draft that is not the one the token was made for: read from another directory, or replaced by the command.
+        self.draft.write_text("=== summary\nApproved\n")
+        approved = self.token()
+        other = self.dir / "other"
+        other.mkdir()
+        for name in ("pr-59.json", "draft.md"):
+            shutil.copy(self.dir / name, other)
+        (other / "draft.md").write_text("=== summary\nOther\n")
+        for cmd in ("false && cd other; python3 round.py post --submit pr-59.json draft.md " + approved,
+                    "cp draft.md other/draft.md && python3 round.py post --submit other/pr-59.json other/draft.md " + approved):
+            shown = json.loads(self.run_hook(cmd))["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertNotIn("Other", shown, cmd)
+            self.assertIn("could not be previewed", shown, cmd)
+        both = "python3 round.py post --submit pr-59.json draft.md tok; python3 -c 'round --submit'"
+        shown = reason("=== summary\nS\n", both)
+        self.assertIn("acme/shop#59", shown)
+        self.assertIn("could not be previewed", shown)
+
+    def test_allows_readonly_stage_only_and_unrelated_commands(self):
+        for cmd in (
+            "python3 -I skills/address-review/scripts/round.py gather 59 out",
+            "python3 -I skills/address-review/scripts/round.py check pr-59.json draft.md",
+            "python3 -I skills/address-review/scripts/round.py post pr-59.json draft.md tok",
+            "python3 -I skills/address-review/scripts/round.py post -- pr-59.json -draft.md tok",
+            "python3 -I skills/address-review/scripts/round.py accept pr-59.json",
+            "python3 -I skills/address-review/scripts/round.py discard pr-59.json",
+            "git status",
+            "python3 test_round.py --submit",
+            "python3 -c 'import x; print(round(1.5)); form(submit=True)'",
+        ):
+            self.assertEqual(self.run_hook(cmd), "", cmd)
+        for raw in ("", "{}", '{"tool_input": null}', '{"tool_input": {"command": null}}', "not json"):
+            self.assertEqual(self.run_hook(raw=raw), "", raw)
 
 
 class HookTest(unittest.TestCase):

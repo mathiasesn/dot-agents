@@ -54,6 +54,7 @@ CLAUDE_TOOL_MAP = {
 CLAUDE_HOOKS = (
     ("git_identity_hook.py", "SessionStart", None, "Git identity hook"),
     ("git_identity_hook.py", "PreToolUse", "Bash", "Git identity hook"),
+    ("address_review_post_hook.py", "PreToolUse", "Bash", "Address-review submit hook"),
     ("secret_mention_hook.py", "UserPromptSubmit", None, "Secret mention hook"),
 )
 SESSION_SOURCES = ("startup", "resume", "clear", "compact", "fork")
@@ -815,7 +816,7 @@ class Syncer:
             cjson["mcpServers"] = servers
             self.write_json(cjson_path, cjson)
 
-        # Hooks: keep commits under the global git identity; block @-attaching secrets files.
+        # Hooks: keep commits under the global git identity; ask before round.py post --submit; block @-attaching secrets files.
         settings_path = cdir / "settings.json"
         settings = self.load_json(settings_path)
         hooks = settings.setdefault("hooks", {})
