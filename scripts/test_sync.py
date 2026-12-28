@@ -1579,6 +1579,31 @@ class SyncTest(unittest.TestCase):
 
         self.assertEqual(self.tree(other, nested, real / "other"), theirs)
 
+        for harness, path in (("antigravity", ".agents"), ("claude", ".claude"),
+                              ("opencode", ".config/opencode")):
+            with self.subTest("a checkout at a managed path", path=path):
+                self.fresh_home()
+                clone = self.home / path
+                if harness == "opencode":
+                    dots = self.tempdir()
+                    (self.home / ".config").symlink_to(dots)
+                clone.parent.mkdir(exist_ok=True)
+                shutil.copytree(other, clone, symlinks=True)
+                before = self.tree(clone)
+                for home in (self.home, None):
+                    if home is None:  # HOME in one checkout does not excuse another one
+                        home = self.tempdir() / "home"
+                        shutil.copytree(other, home, symlinks=True)
+                        (home / path).parent.mkdir(exist_ok=True)
+                        shutil.copytree(clone, home / path, symlinks=True)
+                    env = {"HOME": str(home)}
+                    message = f"{home / path} is linked to another checkout; move that directory,"
+                    self.assertIn(message, self.previewed("--only", harness, env=env).stderr)
+                    self.assertIn(message, self.refused("--only", harness, env=env)[0])
+                    self.assert_line(self.doctor("--only", harness, env=env, rc=1), "ERROR", harness,
+                                     f"linked to another checkout: ~/{path}; move that directory first")
+                self.assertEqual(self.tree(clone), before)
+
         home_link = self.tempdir() / "home"
         home_link.symlink_to(other)
         for home in (alias / "other", home_link):
