@@ -104,6 +104,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
 | [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Generates a project-local skill that checks one property tests rarely reach, such as a race, with a model checker, verifier, proof or property tests (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
+| [`hillclimb`](skills/hillclimb/SKILL.md) | Improves one number over many attempts, keeping only changes that beat the noise (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Generates a project-local skill that launches the app, drives it like a user and captures proof (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Audits a repo's `verify-*` skill against the current app, drives every feature and drafts proven corrections (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`maintain-formal-verification-skill`](skills/maintain-formal-verification-skill/SKILL.md) | Brings a formal check back in line with changed code, and tells drift from a real bug (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
@@ -114,6 +115,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | Skill | What it does |
 |---|---|
 | [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| [`blast-radius`](skills/blast-radius/SKILL.md) | Finds what a change could break outside its diff, and proves the one fact that makes it safe (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vets a performance number with seven questions before you report or act on it (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`review-pr`](skills/review-pr/SKILL.md) | Reviews someone else's PR, reproducing every finding at the PR head |
@@ -129,6 +131,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`retro`](skills/retro/SKILL.md) | Runs a retrospective on one session, or finds what you keep typing across many |
 | [`skillevaluator`](skills/skillevaluator/SKILL.md) | Runs and interprets SkillEvaluator benchmarks for skills |
 | [`handoff`](skills/handoff/SKILL.md) | Compacts the conversation into a handoff doc for the next agent |
+| [`recall`](skills/recall/SKILL.md) | Briefs you on where your recent work stands, what waits on you and what is next, from session logs, live PR state and the shared record (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 </details>
 

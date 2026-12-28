@@ -1,5 +1,7 @@
 """Tests for sync.py and the git hooks. Run: python3 scripts/test_sync.py"""
 
+import errno
+import importlib.util
 import json
 import os
 import shutil
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 SYNC = REPO / "scripts" / "sync.py"
@@ -47,6 +50,219 @@ class SyncTest(unittest.TestCase):
         handoff = self.home / ".claude" / "skills" / "handoff"
         self.assertEqual(handoff.resolve(), self.repo / "skills" / "handoff")
         self.assertNotIn("link ", self.sync().stdout)
+
+    def test_symlinked_parents_preserve_sources(self):
+        claude = self.home / ".claude"
+        claude.mkdir()
+        sources = [self.repo / name for name in ("skills", "agents", "commands", "workflows")]
+        for src in sources:
+            (claude / src.name).symlink_to(src)
+        (self.repo / "skills/handoff/SKILL.md").write_text("local edit")
+        alias = self.repo / "skills/local-alias"
+        alias.symlink_to("handoff")
+        command = next((self.repo / "commands").glob("*.md"))
+        second_name = self.repo / "other-command"
+        os.link(command, second_name)
+
+        def snapshot():
+            return {p: p.read_bytes() if p.is_file() else None
+                    for src in sources for p in src.rglob("*") if not p.is_symlink()}
+
+        before = snapshot()
+        for args in (("--dry-run",), (), ()):
+            result = self.sync("--only", "claude", *args)
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(alias.readlink(), Path("handoff"))
+            self.assertTrue(command.samefile(second_name))
+            self.assertFalse((self.home / ".dot-agents-backup").exists())
+            for src in sources:
+                parent = claude / src.name
+                self.assertEqual(parent.readlink(), src)
+                self.assertNotIn(f"{parent}/", result.stdout)
+        self.assertEqual((claude / "AGENTS.md").readlink(), self.repo / "instructions/AGENTS.md")
+
+    def test_parent_alias_with_distinct_reported_identity(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.HOME = self.home
+        source = self.repo / "alias-source"
+        source.mkdir()
+        (source / "file.md").write_text("local edit")
+        (source / "link.md").symlink_to("file.md")
+        (source / "directory").mkdir()
+        (source / "directory" / "data").write_text("local edit")
+        alias = self.home / "alias"
+        alias.symlink_to(source, target_is_directory=True)
+        resolve = Path.resolve
+        samefile = Path.samefile
+
+        def resolve_parent(path, *args, **kwargs):
+            return path if path == alias else resolve(path, *args, **kwargs)
+
+        def same_parent(path, other):
+            return False if path == alias else samefile(path, other)
+
+        syncer = module.Syncer()
+        with (
+            patch.object(Path, "resolve", resolve_parent),
+            patch.object(Path, "samefile", same_parent),
+        ):
+            for name in ("file.md", "directory", "link.md"):
+                syncer.ensure_symlink(alias / name, source / name)
+        self.assertEqual(syncer.actions, [])
+        self.assertEqual((source / "link.md").readlink(), Path("file.md"))
+        self.assertFalse((source / "file.md").is_symlink())
+        self.assertEqual((source / "file.md").read_text(), "local edit")
+        self.assertFalse((source / "directory").is_symlink())
+        self.assertEqual((source / "directory" / "data").read_text(), "local edit")
+        self.assertFalse((self.home / ".dot-agents-backup").exists())
+
+    def test_parent_identity_errors_propagate_after_correct_link_fast_path(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.HOME = self.home
+        src = self.repo / "instructions" / "AGENTS.md"
+        dst = self.home / "AGENTS.md"
+        dst.symlink_to(src)
+        syncer = module.Syncer()
+        with patch.object(Path, "samefile", side_effect=PermissionError("denied")):
+            syncer.ensure_symlink(dst, src)
+            dst.unlink()
+            dst.write_text("separate")
+            with self.assertRaises(PermissionError):
+                syncer.ensure_symlink(dst, src)
+        self.assertEqual(dst.read_text(), "separate")
+        self.assertEqual(syncer.actions, [])
+
+    def test_unexpected_inspection_errors_propagate_in_preview(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        syncer = module.Syncer(dry_run=True)
+        with patch.object(Path, "lstat", side_effect=OSError(errno.EIO, "io")):
+            with self.assertRaises(OSError) as caught:
+                syncer._can_inspect(self.home)
+        self.assertEqual(caught.exception.errno, errno.EIO)
+
+    def test_preview_continues_past_file_as_parent(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        skills = codex / "skills"
+        skills.write_text("not a directory")
+        result = self.sync("--dry-run", "--only", "codex")
+        self.assertIn(f"cannot inspect {skills / 'handoff'}", result.stderr)
+        self.assertNotIn(f"{skills}/", result.stdout)
+        self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+        self.assertIn("Done.", result.stdout)
+        result = self.sync("--only", "codex", ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("NotADirectoryError", result.stderr)
+        self.assertNotIn("Done.", result.stdout)
+        self.assertEqual(skills.read_text(), "not a directory")
+
+    def test_preview_continues_past_inaccessible_parent(self):
+        locked = self.home / "locked"
+        (locked / "skills").mkdir(parents=True)
+        codex = self.home / ".codex"
+        codex.mkdir()
+        skills = codex / "skills"
+        skills.symlink_to(locked / "skills")
+        locked.chmod(0)
+        try:
+            try:
+                skills.stat()
+            except PermissionError:
+                pass
+            else:
+                self.skipTest("chmod does not restrict this process")
+            result = self.sync("--dry-run", "--only", "codex")
+            self.assertIn(f"cannot inspect {skills / 'handoff'}", result.stderr)
+            self.assertIn(f"cannot inspect {skills}:", result.stderr)
+            self.assertNotIn(f"{skills}/", result.stdout)
+            self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+            self.assertIn("Done.", result.stdout)
+            result = self.sync("--only", "codex", ok=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PermissionError", result.stderr)
+            self.assertNotIn("Done.", result.stdout)
+            self.assertFalse((codex / "AGENTS.md").exists())
+        finally:
+            locked.chmod(0o700)
+
+    def test_pruning_with_limited_directory_permissions(self):
+        (self.repo / "skills").rename(self.repo / "unused-skills")
+        codex = self.home / ".codex"
+        skills = codex / "skills"
+        skills.mkdir(parents=True)
+        stale = skills / "stale"
+        stale.symlink_to(self.repo / "skills/stale")
+        for mode, blocked in ((0o100, skills), (0o400, stale)):
+            with self.subTest(mode=oct(mode)):
+                skills.chmod(mode)
+                try:
+                    if os.access(skills, os.R_OK | os.X_OK):
+                        self.skipTest("chmod does not restrict this process")
+                    preview = self.sync("--dry-run", "--only", "codex")
+                    self.assertIn(f"cannot inspect {blocked}:", preview.stderr)
+                    self.assertNotIn("unlink stale", preview.stdout)
+                    self.assertIn(str(codex / "AGENTS.md"), preview.stdout)
+                    result = self.sync("--only", "codex", ok=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("PermissionError", result.stderr)
+                finally:
+                    skills.chmod(0o700)
+                self.assertTrue(stale.is_symlink())
+                self.assertFalse((codex / "AGENTS.md").exists())
+
+    def test_inaccessible_parent_is_not_source(self):
+        repo = self.home / "minimal-repo"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "instructions").mkdir()
+        shutil.copy2(SYNC, repo / "scripts" / "sync.py")
+        (repo / "instructions" / "AGENTS.md").write_text("source")
+        (repo / "instructions" / "REVIEW.md").write_text("not a directory")
+        env = {"CODEX_HOME": str(repo / "instructions" / "REVIEW.md" / "..")}
+        result = self.sync(
+            "--only", "codex", script=repo / "scripts" / "sync.py", env=env, ok=False
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("NotADirectoryError", result.stderr)
+        self.assertNotIn("Done.", result.stdout)
+        self.assertEqual((repo / "instructions" / "AGENTS.md").read_text(), "source")
+
+    def test_preview_continues_past_looped_parent(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "skills").symlink_to("skills")
+        result = self.sync("--dry-run", "--only", "codex")
+        self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+        self.assertIn("Done.", result.stdout)
+        self.assertEqual((codex / "skills").readlink(), Path("skills"))
+
+    def test_distinct_same_named_hard_links_are_replaced(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        src = self.repo / "instructions" / "AGENTS.md"
+        dst = codex / "AGENTS.md"
+        original = src.read_text()
+        os.link(src, dst)
+        self.sync("--only", "codex")
+        self.assertEqual(dst.readlink(), src)
+        self.assertEqual(src.read_text(), original)
+        backups = list((self.home / ".dot-agents-backup").glob("*/.codex/AGENTS.md"))
+        self.assertEqual([p.read_text() for p in backups], [original])
+        self.assertTrue(backups[0].samefile(src))
+
+    def test_distinct_leaf_symlink_to_source_is_relinked(self):
+        codex = self.home / ".codex"
+        codex.mkdir()
+        src = self.repo / "instructions" / "AGENTS.md"
+        dst = codex / "AGENTS.md"
+        dst.symlink_to(os.path.relpath(src, codex))
+        self.sync("--only", "codex")
+        self.assertEqual(dst.readlink(), src)
 
     def test_dry_run_writes_nothing(self):
         self.sync("--dry-run")
@@ -192,6 +408,10 @@ class SyncTest(unittest.TestCase):
         rule = (plugin / "rules" / "AGENTS.md").read_text()
         self.assertIn("instructions/REVIEW.md", rule)
         self.assertNotIn("## Live test is mandatory", rule)
+
+    def test_pi_links_distinct_names_in_same_parent(self):
+        self.sync("--only", "pi", env={"PI_CODING_AGENT_DIR": str(self.repo)})
+        self.assertEqual((self.repo / "prompts").readlink(), self.repo / "commands")
 
     def test_pi_repairs_links_after_repo_moves(self):
         old = self.home / "old"
