@@ -28,16 +28,16 @@ copy=$(mktemp -d) &&
   git ls-files -coz --exclude-standard |
     while IFS= read -r -d '' f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done |
     tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
-    missing=$(find -L commands agents workflows skills -maxdepth 2 |
+    missing=$(for d in commands agents workflows skills; do [ ! -d "$d" ] || find -L "$d" -maxdepth 2 || exit 1; done |
       grep -E '^((commands|agents)/[^/]+\.md|workflows/[^/]+\.js|skills/[^/]+/SKILL\.md)$' |
       while IFS= read -r f; do [ ! -e "$f" ] || [ -e "$copy/$f" ] || printf '%s\n' "$f"; done) &&
     if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
-) &&
+) || (exit 2) &&
 cd "$copy" &&
 uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.
+The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. Every stop there is exit 2: nothing was tested. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.
 
 If the source lacks `sync.sh`, `mcp.json` or one of the directories that `sync.py` installs from, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
 
@@ -77,7 +77,7 @@ In your report give the command, the exit code, the evidence path, the failed ch
 
 ## Cleanup
 
-The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTERM, and keeps the evidence. A `LEFTOVER <path>` line names anything it could not remove: report it. An otherwise green run then exits 1. There is nothing else to stop.
+The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTERM, and keeps the evidence. A `LEFTOVER <path>` line names anything it could not remove: report it. An otherwise green run then exits 1. The export block leaves its copy of your working tree in `$copy`, and the `env -i` commands leave their temporary HOME: remove them when you are done. Nothing keeps running.
 
 ## Another author's PR
 
@@ -99,7 +99,7 @@ git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh pr view <number> -
 git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" && echo "trusted=$(git rev-parse FETCH_HEAD)"
 ```
 
-Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. For a stacked PR the helper can be older than the branch below it: see [Drive](#drive) for intended `FAIL` lines. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. The container starts in `/`, not in the export, so `uv` can't pick up a `.venv` or `.python-version` from the PR. Git hooks are off, because `./sync.sh` points them at files in the checkout:
+Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. For a stacked PR the helper can be older than the branch below it: see [Drive](#drive) for intended `FAIL` lines. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes (a PR with a source link into them is exit 2, because its target is missing), and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. The container starts in `/`, not in the export, so `uv` can't pick up a `.venv` or `.python-version` from the PR. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA> trusted=<trusted SHA>

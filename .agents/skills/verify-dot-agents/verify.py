@@ -301,6 +301,8 @@ def identify(env):
             inside = os.path.normpath(os.path.join(os.path.dirname(rel), target))
             if os.path.isabs(target) or inside.split(os.sep)[0] == ".." or not path.resolve().is_relative_to(ROOT):
                 raise Blocked(f"link leaves the source: {rel}")
+            if not path.exists():
+                raise Blocked(f"link to something that is missing from the source: {rel}")
         elif not path.is_file():
             raise Blocked(f"not a regular file: {rel}")
     SOURCE.update(commit=commit, content_sha256=content_hash(ROOT, files))
@@ -396,9 +398,9 @@ def previewed_step(base, ident):
     check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
     rec, done, _ = step(base, ident, [])
     # every announced change counts, also of a kind that this install never makes
-    planned = {line.removeprefix("  [dry-run] ") for line in planned.splitlines() if line.startswith("  [dry-run] ")}
-    done = {line.removeprefix("  ") for line in done.splitlines() if line.startswith(("  link ", "  write ", "  unlink stale "))}
-    check(preview, "lines planned or done but not both", 0, len(planned ^ done))
+    planned = sorted(line.removeprefix("  [dry-run] ") for line in planned.splitlines() if line.startswith("  [dry-run] "))
+    done = sorted(line.removeprefix("  ") for line in done.splitlines() if line.startswith(("  link ", "  write ", "  unlink stale ")))
+    check(preview, "planned lines equal the done lines", True, planned == done)
     return rec, start, planned
 
 
