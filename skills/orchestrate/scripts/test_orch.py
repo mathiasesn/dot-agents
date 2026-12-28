@@ -8,6 +8,7 @@ import json
 import os
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -149,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     test.write_text(test.read_text().replace('assert total(2, 0) == 2\n', ''))
     (tree / 'stray.txt').write_text('x')
     out = orch(tree, 'accept', '--scope', 'app', '--run', run_test, '-m', 'x', rc=1)
-    has(out, 'outside the scope: ?? stray.txt', 'leftover: app/calc.py', 'check removed or changed: app/test_calc.py: assert total(2, 0) == 2')
+    has(out, 'outside the scope: ?? stray.txt', 'leftover: app/calc.py', 'test changed: app/test_calc.py: assert total(2, 0) == 2')
     sh('git show HEAD:app/test_calc.py > app/test_calc.py', tree)
     calc.write_text(calc.read_text().replace(f'  # {MARK}', '') + '\n\ndef small(a):\n    return a < LIMIT\n')
     (tree / 'app/new.py').write_text('X = 1\n')
@@ -205,6 +206,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert '#10' not in out
 
     # A second repo, for one guard at a time.
+    parts = runpy.run_path(str(ORCH))
     box = tmp / 'box'
     (box / 'app/sub').mkdir(parents=True)
     (box / 'specs').mkdir()
@@ -222,7 +224,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     def accept(*args, rc=0, scope='app', new=None, **env):
         there = [x[3:] for x in sh('git -c core.quotePath=false status --porcelain -z --no-renames -uall | tr "\\0" "\\n"', box).split('\n') if x[:2] in ('??', 'A ')]
-        return orch(box, 'accept', '--scope', *([scope] if isinstance(scope, str) else scope), '--new', *(there if new is None else new), '', *args, rc=rc, **env)
+        there = [x for x in there if parts['inside'](x, [os.path.relpath(box / s, box) for s in ([scope] if isinstance(scope, str) else scope)])]
+        return orch(box, 'accept', '--scope', *([scope] if isinstance(scope, str) else scope), *(['--new', *there] if there and new is None else ['--new', *new] if new else []), *args, rc=rc, **env)
 
     def reset():
         sh('git reset -q --hard; git clean -qfd', box)
@@ -266,12 +269,35 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     whose()
     has(whose(rc=3, STUB_ME=''), web)
     has(whose(rc=3, STUB_ME='m'), web)
+    orch(box, 'start', '--here', '--trust', 'ME', STUB_ME='else')
+    sh(f'git reset -q --hard {tip}; git config log.showSignature true; git config user.email T@T; git commit -q --allow-empty --author "t <>" -m none', box)
+    has(whose(rc=3), '--trust unknown')
+    orch(box, 'start', '--here', '--trust', 'unknown')
+    sh(by.format("'$(id)@x'", 'odd'), box)
+    has(whose(rc=3), "--trust '$(id)@x'")
+    sh('git config --unset user.email; git config --unset log.showSignature', box)
+    # start: merged into another shared branch, and a PR into a release branch
+    sh(f'git reset -q --hard {tip}; ' + by.format('Eve@x', 'hotfix') + '; git push -q origin HEAD:main main:development HEAD:release; git fetch -q', box)
+    whose()
+    sh(f'git push -q -f origin {first}:main :development; git fetch -q -p', box)
+    into = json.dumps(mine | {'baseRefName': 'release'})
+    has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=into), 'if origin/release is a shared branch: --base release')
+    orch(box, 'start', '--pr', '7', '--base', 'release', STUB_PR=into)
+    # start: nothing of theirs is checked out or merged before the check, since a hook can be in the repo
+    ran = tmp / 'hook-ran'
+    sh(f'''git reset -q --hard {tip}; mkdir hooks; printf '#!/bin/sh\ntouch {ran}\n' > hooks/post-merge; cp hooks/post-merge hooks/post-checkout; chmod +x hooks/*
+           git add hooks; ''' + by.replace('--allow-empty ', '').format('Eve@x', 'hooks') + f'; git push -q origin HEAD:feat/y; git reset -q --hard {tip}; git config core.hooksPath hooks', box)
+    has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(mine)), 'Eve@x: ')
+    assert not ran.exists() and sh('git rev-parse HEAD', box) == tip
+    sh('git config --unset core.hooksPath; git push -q origin :feat/y :release; git fetch -q -p', box)
     sh(f'git reset -q --hard {tip}', box)
     pr = mine | {'author': {'login': 'other'}}
     has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(pr)), 'PR #7 is by other')
     orch(box, 'start', '--pr', '7', '--trust', 'other', STUB_PR=json.dumps(pr))
     sh('git worktree add -q -b feat/gone ../gone; mv ../gone ../gone2', box)
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'feat/gone'})), 'git worktree prune')
+    has(orch(box, 'start', '--branch', 'feat/gone', rc=1), 'git worktree prune')
+    has(orch(box, 'start', '--pr', '7', '--trust', 'other', rc=1, STUB_PR=json.dumps(pr | {'isCrossRepository': True})), 'PR #7 by other is on a fork', '--here --trust other')
     sh('git worktree prune; git branch -D feat/gone', box)
     for name in ('master', 'development'):
         sh(f'git switch -qc {name}', box)
@@ -321,9 +347,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept('--run', 'false | cat', '-m', 'x', rc=1), 'fails: false | cat')
     has(accept('--red', 'true', 'x', '-m', 'x', rc=1), 'should fail but passes')
     for gone in ('no-such-command', 'touch not-x; ./not-x', 'echo "error: Failed to spawn: x"; exit 2'):
-        has(accept('--red', gone, 'not', '-m', 'x', rc=1), 'could not run')
+        has(accept('--red', gone, 'zzz', '-m', 'x', rc=1), 'could not run')
         (box / 'not-x').unlink(missing_ok=True)
-    for flag in (['--red', 'seq 1 1000000 | head -1', '1'], ['--run', 'seq 1 1000000 | head -1']):
+    for flag in (['--red', 'seq 1 1000000 | head -1', 'zzz'], ['--run', 'seq 1 1000000 | head -1']):
         has(accept(*flag, '-m', 'x', rc=1), 'closed its pipe early')
     began = time.monotonic()
     accept('--run', 'sleep 30 & true')
@@ -334,12 +360,19 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept(new=['app'], rc=1), 'new file: app/made.txt')
     has(accept(new=[str(box / 'app/made.txt')]), 'All checks pass')
     sh('git rm -q -f app/made.txt', box)
+    for name in ('m1', 'm2'):
+        (box / 'app' / name).write_text('x')
+    accept('--new', 'app/m1', '--new', 'app/m2', new=[])
+    has(accept('--new', 'app/linked.pyc', rc=1), '--new app/linked.pyc: not a new file')
+    (box / 'app/m1').unlink()
+    (box / 'app/m2').unlink()
     accept('--pending', 'other.txt', '--run', 'echo x > other.txt')  # another implementer's file, written meanwhile
     accept('--pending', 'app/a.py', scope='other.txt')
     (box / 'other.txt').unlink()
     has(accept('--red', 'echo "no tests ran in 0.01s"; exit 5', 'total(2, 2)', rc=1), "does not have 'total(2, 2)'")
-    has(accept('--red', 'echo a b; false', ' ', rc=1), 'does not have')
-    accept('--red', 'echo wanted; seq 50; exit 2', 'wanted')  # above the lines that are printed
+    has(accept('--red', 'false', '', rc=1), 'does not have')
+    has(accept('--red', 'echo test_b; false', 'test_b', rc=1), "'test_b' is in the command itself")
+    accept('--red', 'echo want""ed; seq 50; exit 2', 'wanted')  # above the lines that are printed
     accept('--run', 'echo "error: Failed to spawn: x"')
     accept('--run', 'cd app && python3 test_a.py || true')
     assert not (box / 'app/__pycache__').exists()
@@ -410,13 +443,16 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         sh(f'git config --unset {key}', box)
     has(accept('--allow', '  @pytest.mark.' + 'skip  '), 'All checks pass')
     has(accept('--allow', 'app/test_a', '--allow', 'skipped', rc=1), 'test skipped')
-    for x in '''@pytest.mark.~skipif(1)|@mark.~skip|@~skip("x")|@unittest.~skipIf(1, "")|@unittest.~expectedFailure|raise ~SkipTest("x")|    self.~skipTest("")
-                pytest.~xfail("")|pytest.~importorskip("x")|t.~SkipNow()|t.~Skipf("")|it.~skipIf(1)|xt~est("a")|test.~fixme("a")|it.concurrent.~skip("a")
-                test("a", {s~kip: true})|#[~ignore]|@~Disabled'''.replace('~', '').replace('\n', '|').split('|'):
+    for x in '''@mark.~skip|@~skip("x")|@unittest.~skipIf(1, "")|@unittest.~expectedFailure|raise ~SkipTest("x")|    self.~skipTest("")|pytest.~xfail("")
+                pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
+                test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
+                @tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
+    test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
+    has(accept(), 'All checks pass')
     test.write_text('from a import A\ndef test_b(): pass\n')
-    has(accept('--allow', 'assert A', rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+    has(accept('--allow', 'assert A', rc=1), 'test changed: app/test_a.py: assert A == 1')
     has(accept('--tests-change'), 'All checks pass')
     reset()
     (box / 'my tests').mkdir()
@@ -439,38 +475,27 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     # accept: a check that leaves the test files is gone, one that moves between them is not
     test.unlink()
-    has(accept(rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+    has(accept(rc=1), 'test changed: app/test_a.py: assert A == 1')
     reset()
-    sh('git mv app/test_a.py app/off_a.py', box)
-    has(accept(rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
-    sh('git mv app/off_a.py app/test_b.py', box)
-    has(accept(), 'All checks pass')
-    reset()
-    (box / 'tests').mkdir()
-    (box / 'tests/helper.py').write_text('assert 1 == 1\nx = 1\ny = 2\n')
-    sh('git add -A; git commit -qm helper', box)
-    (box / 'tests/helper.py').write_text('x = 1\ny = 2\nassert 1 == 1\n')
-    has(accept(scope='tests'), 'All checks pass')  # moved within a file that no runner finds by its name
-    sh('git reset -q --hard HEAD~1', box)
+    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\trequire.NoError(t, err)\n\ta()\n\tb()\n}\n')
+    (box / 'app/tests.py').write_text('class TestThing:\n    x = 1\n')
+    sh('git add -A; git commit -qm more-tests', box)
+    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\ta()\n\tb()\n\trequire.NoError(t, err)\n\tc()\n}\n')
+    has(accept(), 'All checks pass')  # more lines, another order, a blank line less
+    (box / 'app/a_test.go').write_text('')
+    (box / 'app/tests.py').write_text('class _TestThing:\n    x = 1\n')
+    out = accept(rc=1)
+    has(out, 'app/tests.py: class TestThing:', 'app/a_test.go: func TestA', 'app/a_test.go: require.NoError(t, err)', 'app/a_test.go: and 2 more lines')
+    sh('git reset -q --hard HEAD~1; git clean -qfd', box)
     (box / 'app/a+b').mkdir()
     (box / 'app/a+b/p.ts').write_text('x\n')
     has(accept(scope='app/a+b/*.ts'), 'All checks pass')
     reset()
-    for to in ('app/test_a.py.off', 'tests/disabled_a.py', 'tests/a.test.py', 'tests/helpersTest.py'):
+    for to in ('app/off_a.py', 'app/test_b.py', 'app/test_a.py.off', 'tests/disabled_a.py'):
         sh(f'mkdir -p tests; git mv app/test_a.py {to}', box)
-        has(accept(scope='.', rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+        has(accept(scope='.', rc=1), 'test changed: app/test_a.py: assert A == 1')
         has(accept('--tests-change', scope='.'), 'All checks pass')
         reset()
-    (box / 'tests').mkdir()
-    (box / 'tests/CalcTest.java').write_text('assertEquals(1, 1);\n')
-    (box / 'app/tests.py').write_text('assert 1 == 1\n')
-    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\tt.Errorf("x")\n}\n')
-    sh('git add -A; git commit -qm more-tests; git mv tests/CalcTest.java tests/MathTest.java', box)
-    has(accept(scope='tests'), 'All checks pass')
-    (box / 'app/tests.py').write_text('')
-    (box / 'app/a_test.go').write_text('')
-    has(accept(scope='.', rc=1), 'app/tests.py: assert 1 == 1', 'app/a_test.go: func TestA', 'app/a_test.go: t.Errorf')
-    sh('git reset -q --hard HEAD~1; git clean -qfd', box)
     (box / 'app/notes.md').write_text(MARK)
     (box / 'app/plain.py').write_text('# it.' + 'skip(\n')
     has(accept(), 'All checks pass')
@@ -532,17 +557,25 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert state in ('', 'Z') and time.monotonic() - began < 30, state
     pid.unlink()
     muts.write_text(json.dumps([m] * 9))
-    p = subprocess.Popen([sys.executable, str(ORCH), 'mutate', str(muts), '--jobs', '2', '--run', f'grep -q "A = 1" app/a.py || {{ sleep 60 & echo $! > {pid}; wait; }}'],
-                         cwd=box, stdout=subprocess.PIPE, text=True, env=os.environ | {'TMPDIR': str(tmp)})
-    while not (pid.exists() and pid.read_text().strip()):
-        time.sleep(0.05)
-    p.terminate()  # the command runs in a thread, so only the signal handler can stop it
-    p.terminate()
-    assert 'unmodified: passes' in p.communicate(timeout=20)[0]
-    assert p.returncode == 128 + 15
-    assert not list(tmp.glob('orch-mutate-*'))
-    state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
-    assert state in ('', 'Z'), state
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        pid.unlink(missing_ok=True)
+        p = subprocess.Popen([sys.executable, str(ORCH), 'mutate', str(muts), '--jobs', '2', '--run', f'grep -q "A = 1" app/a.py || {{ sleep 60 & echo $! > {pid}; wait; }}'],
+                             cwd=box, stdout=subprocess.PIPE, text=True, env=os.environ | {'TMPDIR': str(tmp)})
+        while not (pid.exists() and pid.read_text().strip()):
+            time.sleep(0.05)
+        p.send_signal(sig)  # the command runs in a thread, so only the signal handler can stop it
+        p.send_signal(sig)
+        assert 'unmodified: passes' in p.communicate(timeout=20)[0]
+        assert p.returncode == 128 + sig
+        assert not list(tmp.glob('orch-mutate-*'))
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
+        assert state in ('', 'Z'), state
+    hang = f'''import runpy, threading, time
+threading.Thread(target=time.sleep, args=(60,)).start()
+print("printed", end="")
+runpy.run_path({str(ORCH)!r})["stop"](15, None)'''
+    r = subprocess.run([sys.executable, '-c', hang], stdout=subprocess.PIPE, text=True, check=False, timeout=20)  # a thread that never ends
+    assert (r.returncode, r.stdout) == (128 + 15, 'printed'), r
     lock = tmp / 'lock'
     alone = ['--run', f'mkdir {lock} && sleep 1 && rmdir {lock}']
     has(mutate([m, m], *alone, rc=1), 'proves nothing', 'use --jobs 1')
@@ -589,6 +622,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
                      'no-one': "paths: ['app/ne?.py']", 'no-star': "paths: ['*.py']", 'no-type': 'types: [closed]', 'yes-type': 'types: [opened, labeled]', 'yes-sync': 'types: synchronize', 'yes-ready': 'types: [ready_for_review]'}.items():
         (flows / f'{name}.yml').write_text(f'on: {{pull_request: {{{on}}}}}\njobs: {{}}\n')
     (flows / 'push.yml').write_text('on: push\n')
+    (flows / 'target.yml').write_text('on: pull_request_target\n')
     (flows / 'broken.yml').write_text('on: [\n')
     (flows / 'called.yml').write_text('on: workflow_call\n# a comment\njobs: {go: {steps: [{run: called-run}]}}\n')
     (box / 'action.yml').write_text('runs: {steps: [{run: root-run}]}\n')
@@ -600,7 +634,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     started = {x[4:].split('/')[-1] for x in out.split('\n') if x.startswith('--- ')}
     assert started == {x.name for x in flows.glob('yes-*')} | {'main.yml', 'called.yml', 'action.yml', 'action.yaml', 'long.yaml'}, started
     assert out.index('FIX:') < out.index('--- ')
-    has(out, 'called-run', 'local-run', 'root-run', '# a comment', '.github/workflows/push.yml (push)', '[... cut at', 'NOT CHECKED: .github/workflows/broken.yml', '.github/workflows/no-other.yml (pull_request)')
+    has(out, 'called-run', 'local-run', 'root-run', '# a comment', '.github/workflows/push.yml (push)', '.github/workflows/target.yml (pull_request_target)', '[... cut at', 'NOT CHECKED: .github/workflows/broken.yml', '.github/workflows/no-other.yml (pull_request)')
 
     # context: dependencies, lockfiles and deploy files
     (box / 'package.json').write_text('{"version": "1"}\n')
@@ -638,13 +672,13 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(out, *[f'- {name}: version 1.0.1 is already on the base' for name in files])
 
     # context: a long dependency list says that it is cut, and keeps the lockfiles
-    (box / 'requirements.txt').write_text('\n'.join(f'pkg{i}' for i in range(70)) + '\n')
+    (box / 'requirements.txt').write_text('\n\n'.join(f'pkg{i}' for i in range(70)) + '\n')
     (box / 'uv.lock').write_text('x\n')
     sh('git add -A; git commit -qm many', box)
     orch(box, 'context', first)
     has(yctx.read_text(), 'uv.lock changed', 'more lines)')
+    assert 'requirements.txt: +\n' not in yctx.read_text()
 
-    parts = runpy.run_path(str(ORCH))
     assert parts['verdict'](None, '') == parts['verdict'](None, '', 'x') == 'timed out'
     assert parts['closed']('````\n```\nx') == '````\n```\nx\n````'  # a shorter fence closes nothing
 
@@ -655,8 +689,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         for v in (venv, other):
             (v / 'bin').mkdir(parents=True)
             (v / 'pyvenv.cfg').write_text('')
-        for path, env in ((f"{venv / 'bin'}:{os.environ['PATH']}", f'[{venv}]'), (f"{os.environ['PATH']}:{other / 'bin'}", '[]')):
+        for active in ({}, {'VIRTUAL_ENV': str(venv)}):  # an activated venv is not always first on PATH
+            env = {k: v for k, v in os.environ.items() if k != 'VIRTUAL_ENV'} | {'HOME': HOME, 'PATH': f"{other / 'bin'}:{venv / 'bin'}:{os.environ['PATH']}"} | active
             r = subprocess.run(['uv', 'run', '-q', '--script', str(ORCH), 'accept', '--scope', 'app', '--run', 'echo "[$VIRTUAL_ENV]"; command -v python3'],
-                               cwd=box, capture_output=True, text=True, check=False, env=os.environ | {'HOME': HOME, 'PATH': path})
-            assert r.returncode == 0 and env in r.stdout and '/orch-' not in r.stdout, r.stdout + r.stderr
+                               cwd=box, capture_output=True, text=True, check=False, env=env)
+            assert r.returncode == 0 and '/orch-' not in r.stdout, r.stdout + r.stderr
+            assert f"[{active.get('VIRTUAL_ENV', '')}]" in r.stdout or not Path('/proc/self/environ').exists(), r.stdout
 print('ok')

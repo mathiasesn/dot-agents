@@ -53,8 +53,8 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    ```bash
    orch accept --scope <paths from the brief> --run '<acceptance command>' -m '<subject>' -m '<body and trailers>'
    ```
-   - Use `--red '<cmd>' '<text>'` instead of `--run` for tests that must still fail: the text is what the output must hold when they fail for the right reason, such as the assertion message or the name of the failing test, not a word that a typo in the command prints too. `--new <files>` names each new file of the brief, `--pending <paths>` for the scope of implementers still running in this worktree, `--tests-change` only when the brief asked to change existing checks, and `--allow '<text from that line>'` for a skipped test or debug marker that is meant to be there. Scope entries are paths from the repo root; `*` stays in one folder, `**` does not.
-   - It runs the commands first, then rejects files outside the scope, new files that `--new` does not name (lockfiles are fine), skipped tests, removed checks, debug leftovers and failing commands, and then commits nothing. Otherwise it commits those files by name and prints the diff. Read the diff against the acceptance criteria, and look for hard-coded expected values and special-cased test inputs. If it is wrong after all, `git reset --soft HEAD^` and reject it.
+   - Use `--red '<cmd>' '<text>'` instead of `--run` for tests that must still fail: the text is what the output must hold when they fail for the right reason, such as the assertion message, not the name of the test: a runner prints that too when it can't find it. `--new <files>` names each new file of the brief, `--pending <paths>` for the scope of implementers still running in this worktree, `--tests-change` only when the brief asked to change, move or delete lines of existing tests, and `--allow '<text from that line>'` for a skipped test or debug marker that is meant to be there. Scope entries are paths from the repo root; `*` stays in one folder, `**` does not.
+   - It runs the commands first, then rejects files outside the scope, new files that `--new` does not name (lockfiles are fine), added lines in tests that look like a skip, changed or removed lines in existing tests, debug leftovers and failing commands, and then commits nothing. Otherwise it commits those files by name and prints the diff. Read the diff against the acceptance criteria, and look for hard-coded expected values and special-cased test inputs. If it is wrong after all, `git reset --soft HEAD^` and reject it.
    - A red command must fail for the reason the brief names: read its output.
    - Reject and re-delegate rather than fixing things yourself. A retry is always a new implementer with a revised brief that says what failed, why, and whether the earlier changes were kept or reverted. Never resume the old one with corrections. A `BLOCKED: spec conflict` report goes to the user when the conflict is real.
 5. **Review.** When all subtasks are implemented and committed:
@@ -133,7 +133,7 @@ In every brief:
 
 ## Limitations
 - Never pushes; reports unreproducible findings unfixed; stops fix cycles after 2 per finding.
-- `orch accept` sees test changes by file name and line pattern: it knows the common forms of a skip and a check, not all of them, so the diff still needs reading.
+- `orch accept` knows tests by their file name and skips by words such as `skip`, `only` and `disabled`. It can miss one, so the diff still needs reading.
 - `orch start` tells whose commits they are by the email in them, which can be forged. It is a reminder for colleagues' code, not a defence: never check out code of someone you don't trust and start on it.
 - `orch finish` picks the `pull_request` workflows by their branch, path and type filters and prints them as they are, with the local workflows and actions they use. Conditions, matrix values, inputs and remote workflows are yours to read.
 
