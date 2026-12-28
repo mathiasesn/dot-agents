@@ -247,8 +247,9 @@ ERROR claude: Git identity hook — restore scripts/git_identity_hook.py (a read
 WARN claude: learn-from-prs Tier 3 staging unavailable — supply ~/.claude/evals/stage.sh
 ```
 
-- `PASS`: what was checked is in order. `WARN`: a workflow lacks something, or an item is not
-  verified, such as a dynamic or custom shell command. `ERROR`: the installation is broken.
+- `PASS`: what was checked is in order. `WARN`: a workflow lacks something, hooks are switched
+  off, or an item is not verified, such as a dynamic or custom shell command. `ERROR`: the
+  installation is broken.
 - Exit code `0` means passes and warnings only, `1` at least one error, and `2` a usage error,
   such as an unknown harness or `--doctor` with `--dry-run`.
 - Everything is compared with the checkout you run it from, so an install from a second checkout

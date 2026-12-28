@@ -1208,6 +1208,208 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "ERROR", "opencode", "invalid JSON")
             self.assert_line(lines, "PASS", "pi", "managed links")
 
+    def doctor_with_settings(self, change, rc=0):
+        """The claude verdict with settings.json changed, then restored."""
+        settings = self.home / ".claude" / "settings.json"
+        original = settings.read_bytes()
+        data = json.loads(original)
+        change(data)
+        settings.write_text(json.dumps(data))
+        try:
+            return self.doctor("--only", "claude", rc=rc)
+        finally:
+            settings.write_bytes(original)
+
+    def test_annotations_stay_unevaluated_for_python_3_9(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # 3.9 cannot evaluate "str | None" while loading the file.
+        self.assertEqual(module.shell_words.__annotations__["return"], "list[str | None] | None")
+
+    def test_doctor_matchers(self):
+        self.sync("--only", "claude")
+
+        def lines_for(event, matcher, rc):
+            return self.doctor_with_settings(
+                lambda d: d["hooks"][event][0].update(matcher=matcher), rc=rc)
+
+        sources = "startup|resume|clear|compact|fork"
+        for event, matcher in (
+            *(("PreToolUse", m) for m in (
+                "", "*", "Bash", "Edit|Bash", "Edit,Bash", "Edit, Bash", "Edit | Bash",
+                ".*", "Bash.*", "^Bash$", "B.sh", "as.", "^(Write|Bash)$")),
+            *(("UserPromptSubmit", m) for m in ("Bash", ".*", "foo", "(", "^Write$")),
+            *(("SessionStart", m) for m in ("", "*", ".*", sources, sources.replace("|", ", "))),
+        ):
+            with self.subTest(covering=matcher, event=event):
+                lines = lines_for(event, matcher, 0)
+                self.assertEqual([x for x in lines if " hook" in x and not x.startswith("PASS ")], [])
+        for event, matcher in (
+            *(("PreToolUse", m) for m in (
+                "Write", "bash", "BashOutput", "Bas", "Edit|Write", "Bash-x", "^Write$", "^ash",
+                5, ["Bash"])),
+            *(("SessionStart", m) for m in ("startup", "startup|resume", "^(startup|resume)$")),
+            ("UserPromptSubmit", 5),
+        ):
+            with self.subTest(not_covering=matcher, event=event):
+                self.assert_line(lines_for(event, matcher, 1), "ERROR", "claude",
+                                 "wrong matcher", event)
+        # Not compilable by Python, or too slow for it to decide.
+        for matcher in ("(", "[", "(?<a>Bash)", "a{99999999999}", "(|)" * 40 + "x"):
+            for event in ("PreToolUse", "SessionStart"):
+                with self.subTest(unverifiable=matcher[:16], event=event):
+                    lines = lines_for(event, matcher, 0)
+                    self.assert_line(lines, "WARN", "claude", "Git identity hook",
+                                     "not verified", event)
+                    self.assertEqual(self.found(lines, "PASS", "claude", "Git identity hook"), [])
+        # Python warns about this one; the warning must not reach stderr.
+        lines_for("PreToolUse", "[[a]|Bash", 0)
+
+    def test_doctor_switched_off_hooks(self):
+        self.sync("--only", "claude")
+        roles = ("Git identity hook", "Secret mention hook")
+
+        def disabled(value=True, also=lambda d: None):
+            def change(data):
+                data["disableAllHooks"] = value
+                also(data)
+            return change
+
+        lines = self.doctor_with_settings(disabled())
+        for role in roles:
+            self.assertEqual(len(self.found(lines, "WARN", "claude", role, "disabled",
+                                            "~/.claude/settings.json")), 1, lines)
+            self.assertEqual(self.found(lines, "PASS", "claude", role), [])
+        for value in (False, "true", 1, None):
+            with self.subTest(disableAllHooks=value):
+                lines = self.doctor_with_settings(disabled(value))
+                for role in roles:
+                    self.assert_line(lines, "PASS", "claude", role)
+
+        lines = self.doctor_with_settings(
+            disabled(also=lambda d: d["hooks"].pop("PreToolUse")), rc=1)
+        self.assert_line(lines, "ERROR", "claude", "Git identity hook", "not registered")
+        lines = self.doctor_with_settings(disabled(also=lambda d: d["hooks"]["PreToolUse"].append(
+            {"hooks": [{"type": "command", "command": "python3 /nonexistent/x.py"}]})), rc=1)
+        self.assert_line(lines, "ERROR", "claude", "user hook", "missing or unreadable")
+        script = self.repo / "scripts" / "secret_mention_hook.py"
+        with self.damaged(script):
+            lines = self.doctor_with_settings(disabled(), rc=1)
+            self.assert_line(lines, "ERROR", "claude", "Secret mention hook", "restore")
+
+        for event, role, other in (
+            ("PreToolUse", *roles), ("SessionStart", *roles), ("UserPromptSubmit", *roles[::-1]),
+        ):
+            def conditional(data, event=event):
+                data["hooks"][event][0]["hooks"][0]["if"] = "Bash(foo *)"
+
+            with self.subTest(conditional=event):
+                lines = self.doctor_with_settings(conditional)
+                self.assert_line(lines, "WARN", "claude", role, "not verified", event)
+                self.assertEqual(self.found(lines, "PASS", "claude", role), [])
+                self.assert_line(lines, "PASS", "claude", other)
+                self.assertNotIn("foo", "".join(lines))
+
+            def covered(data, event=event, conditional=conditional):
+                group = json.loads(json.dumps(data["hooks"][event][0]))
+                conditional(data)
+                data["hooks"][event].append(group)
+
+            with self.subTest(covered=event):
+                self.assert_line(self.doctor_with_settings(covered), "PASS", "claude", role)
+
+        def conditional_wrong_matcher(data):
+            data["hooks"]["PreToolUse"][0]["matcher"] = "Write"
+            data["hooks"]["PreToolUse"][0]["hooks"][0]["if"] = "Bash(foo *)"
+
+        lines = self.doctor_with_settings(conditional_wrong_matcher, rc=1)
+        self.assert_line(lines, "ERROR", "claude", "Git identity hook", "wrong matcher")
+
+    def test_doctor_launchers(self):
+        self.sync("--only", "claude")
+        tools = self.home / "tools"
+        tools.mkdir()
+
+        def program(name, content, mode=0o755):
+            path = tools / name
+            path.write_bytes(content)
+            path.chmod(mode)
+            return path
+
+        binary = program("binary", b"\x7fELF\x02\x01\x01\x00")
+        script = program("script", b"#!/bin/sh\n")
+        empty = program("empty", b"")
+        plain = program("plain", b"\x7fELF", 0o644)
+
+        def verdict(command, rc=0):
+            lines = self.doctor_with_settings(lambda d: d["hooks"].setdefault("Stop", []).append(
+                {"hooks": [{"type": "command", "command": command}]}), rc=rc)
+            return [x for x in lines if "user hook" in x]
+
+        for command in (f"{binary} /nonexistent/hook.sh", f"{binary} 5", f"{empty} --flag"):
+            with self.subTest(launcher=command):
+                (line,) = verdict(command)
+                self.assertRegex(line, "^WARN .*not verified")
+        for command in (str(binary), f"{script} /nonexistent/hook.sh", str(script)):
+            with self.subTest(silent=command):
+                self.assertEqual(verdict(command), [])
+        for command in (f"{plain} x", f"{tools}/absent x", f"{tools} x"):
+            with self.subTest(broken=command):
+                (line,) = verdict(command, rc=1)
+                self.assertRegex(line, "^ERROR .*missing or unreadable")
+        script.chmod(0o111)
+        with self.subTest("unreadable"):
+            if os.access(script, os.R_OK):
+                self.skipTest("chmod does not restrict this process")
+            (line,) = verdict(f"{script} x")
+            self.assertRegex(line, "^WARN .*not verified")
+
+    def test_doctor_pi_unreadable_paths(self):
+        self.sync("--only", "pi")
+        pi = self.home / ".pi" / "agent"
+        with self.unreadable(pi / "skills"):
+            lines = self.doctor("--only", "pi", rc=1)
+            self.assert_line(lines, "ERROR", "pi", "managed links", "inaccessible", "skills/handoff")
+            self.assert_line(lines, "PASS", "pi", "config")
+            preview = self.sync("--dry-run", "--only", "pi")
+            self.assertIn("cannot inspect", preview.stderr)
+            result = self.sync("--only", "pi", ok=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("PermissionError", result.stderr)
+
+        # Links into a directory that cannot be searched.
+        locked = self.home / "locked"
+        locked.mkdir()
+        for name in ("skills/handoff", "AGENTS.md"):
+            (pi / name).unlink()
+            (pi / name).symlink_to(locked / name)
+        with self.unreadable(locked):
+            lines = self.doctor("--only", "pi", rc=1)
+            self.assert_line(lines, "ERROR", "pi", "managed links", "inaccessible", "skills/handoff")
+            self.assert_line(lines, "PASS", "pi", "config")
+            self.assert_line(lines, "WARN", "pi", "AGENTS.md", "user-owned")
+
+    def test_doctor_plugin_manifest_shape(self):
+        self.sync("--only", "antigravity")
+        manifest = self.home / ".gemini" / "config" / "plugins" / "dot-agents" / "plugin.json"
+        good = json.loads(manifest.read_text())
+        for label, data in (
+            ("empty", {}),
+            ("other name", {**good, "name": "other"}),
+            ("name is not a string", {**good, "name": 1}),
+            *((f"no {key}", {k: v for k, v in good.items() if k != key}) for key in good),
+            *((f"{key} is a number", {**good, key: 1}) for key in good),
+        ):
+            with self.subTest(label):
+                manifest.write_text(json.dumps(data))
+                lines = self.doctor("--only", "antigravity", rc=1)
+                self.assert_line(lines, "ERROR", "antigravity", "plugin.json", "wrong type",
+                                 "move it aside, then ./sync.sh --only antigravity")
+                self.assertEqual(self.found(lines, "PASS", "antigravity", "config"), [])
+        manifest.write_text(json.dumps({**good, "version": "9", "description": "old", "extra": 1}))
+        self.assert_line(self.doctor("--only", "antigravity"), "PASS", "antigravity", "config")
+
 
 class GitIdentityHookTest(unittest.TestCase):
     def run_hook(self, event, command="", cwd=None, raw=None):

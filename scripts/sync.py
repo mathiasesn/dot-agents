@@ -5,6 +5,9 @@ Wires Antigravity, Claude Code, Codex, Pi, and OpenCode to this git repo.
 Backs up any replaced non-symlink files/dirs to ~/.dot-agents-backup/<timestamp>/.
 """
 
+# Python 3.9 cannot evaluate "str | None" in a signature.
+from __future__ import annotations
+
 import argparse
 import datetime
 import errno
@@ -13,15 +16,23 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 HOME = Path.home()
 REPO = Path(__file__).resolve().parent.parent
 ALL_HARNESSES = ["antigravity", "claude", "codex", "pi", "opencode"]
+AGY_PLUGIN = {
+    "name": "dot-agents",
+    "displayName": "Dot Agents",
+    "version": "1.0.0",
+    "description": "Synced commands, subagents, instructions, and MCP servers from dot-agents.",
+}
 AGY_ALLOWED_MCP_KEYS = {
     "command", "args", "env", "cwd", "url", "headers", "disabled", "variables"
 }
@@ -46,6 +57,8 @@ CLAUDE_HOOKS = (
     ("git_identity_hook.py", "PreToolUse", "Bash", "Git identity hook"),
     ("secret_mention_hook.py", "UserPromptSubmit", None, "Secret mention hook"),
 )
+# What a SessionStart matcher is tested against: how the session started.
+SESSION_SOURCES = ("startup", "resume", "clear", "compact", "fork")
 # Only these event names are printed; anything else in settings.json could be private.
 HOOK_EVENTS = {
     "ConfigChange", "CwdChanged", "Elicitation", "ElicitationResult", "FileChanged",
@@ -121,8 +134,52 @@ def shell_words(command: str) -> list[str | None] | None:
         pos = m.end()
 
 
-def hook_target(command: str) -> tuple[str, int] | None:
-    """(path, access mode) of the file a simple hook command runs, if it can be told statically."""
+def matcher_covers(matcher: object, names: tuple[str, ...]) -> bool | None:
+    """Whether a hook matcher fires on every name; None when Python cannot tell.
+
+    https://code.claude.com/docs/en/hooks: empty or "*" matches all, a plain matcher lists
+    exact names, and anything else is an unanchored regular expression.
+    """
+    if matcher in (None, "", "*"):
+        return True
+    if not isinstance(matcher, str):
+        return False
+    if re.fullmatch(r"[\w\- ,|]+", matcher, re.ASCII):
+        listed = {item.strip() for item in re.split(r"[|,]", matcher)}
+        return all(name in listed for name in names)
+
+    def give_up(*_):
+        raise TimeoutError
+
+    # Short names do not bound backtracking: "((((.*)*)*)*)*x" runs for minutes on "startup".
+    previous = signal.signal(signal.SIGALRM, give_up)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # doctor keeps stderr empty
+            # ponytail: Python's re stands in for JavaScript's; the dialects differ at the edges.
+            return all(re.search(matcher, name) for name in names)
+    except (re.error, OverflowError, RecursionError, TimeoutError):
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def has_shebang(path: str) -> bool:
+    """For a regular file; False when it cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def hook_target(command: str) -> tuple[str, int, bool] | None:
+    """What a simple hook command runs, if it can be told statically.
+
+    (path, access mode, whether it is run directly with arguments).
+    """
     words = shell_words(command)
     if not words:
         return None
@@ -136,7 +193,7 @@ def hook_target(command: str) -> tuple[str, int] | None:
             and words[6]
             and words[6].startswith("/")
         ):
-            return words[6], os.R_OK
+            return words[6], os.R_OK, False
         return None
     env = words[0] == "/usr/bin/env"
     if env:
@@ -148,10 +205,10 @@ def hook_target(command: str) -> tuple[str, int] | None:
         program.startswith("/") or "/" not in program
     ):
         if len(words) > 1 and words[1].startswith("/"):
-            return words[1], os.R_OK
+            return words[1], os.R_OK, False
         return None
     if not env and program.startswith("/"):
-        return program, os.X_OK
+        return program, os.X_OK, len(words) > 1
     return None
 
 
@@ -364,12 +421,19 @@ class Syncer:
         for dst, src in links:
             self.ensure_symlink(dst, src)
 
+    def _is_broken_link(self, link: Path) -> bool:
+        # Before 3.14 these Path methods raise on an unreadable directory: a real sync stops
+        # on that, preview and doctor carry on and report it.
+        if self.dry_run:
+            return os.path.islink(link) and not os.path.exists(link)
+        return link.is_symlink() and not link.exists()
+
     def pi_old_roots(self) -> set[Path]:
         """Checkouts that broken Pi skill links still point into."""
         roots = set()
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
-            if link.is_symlink() and not link.exists():
+            if self._is_broken_link(link):
                 target = Path(os.readlink(link))
                 if (
                     target.is_absolute()
@@ -379,11 +443,9 @@ class Syncer:
                     roots.add(target.parent.parent)
         return roots
 
-    @staticmethod
-    def pi_relocated(dst: Path, src: Path, old_roots: set[Path]) -> bool:
+    def pi_relocated(self, dst: Path, src: Path, old_roots: set[Path]) -> bool:
         return (
-            dst.is_symlink()
-            and not dst.exists()
+            self._is_broken_link(dst)
             and any(Path(os.readlink(dst)) == root / src.relative_to(REPO) for root in old_roots)
         )
 
@@ -520,15 +582,7 @@ class Syncer:
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
         plugin_dir = self.agy_plugin_dir()
-        self.write_json(
-            plugin_dir / "plugin.json",
-            {
-                "name": "dot-agents",
-                "displayName": "Dot Agents",
-                "version": "1.0.0",
-                "description": "Synced commands, subagents, instructions, and MCP servers from dot-agents.",
-            },
-        )
+        self.write_json(plugin_dir / "plugin.json", AGY_PLUGIN)
 
         # 1c. mcp_config.json
         agy_servers = self.harness_mcp("antigravity", self.load_canonical_mcp())
@@ -852,7 +906,7 @@ class Doctor:
     """Read-only health report. Findings name repo items and fixed labels, never config values."""
 
     def __init__(self):
-        self.syncer = Syncer()
+        self.syncer = Syncer(dry_run=True)  # nothing here writes; see _is_broken_link
         self.findings: list[str] = []
 
     def add(self, level: str, harness: str, text: str):
@@ -1050,6 +1104,10 @@ class Doctor:
                     self.config_error(h, label, problem, step)
                 elif name == "mcp_config.json":
                     self.check_mcp(h, data, label, expected, step)
+                elif data.get("name") != AGY_PLUGIN["name"] or not all(
+                    isinstance(data.get(key), str) for key in AGY_PLUGIN
+                ):
+                    self.config_error(h, label, "wrong type", step)
         else:
             data = self.read_config(h, path, label, required=installed)
             if data is not None:
@@ -1090,22 +1148,25 @@ class Doctor:
                 self.add("WARN", "claude", f"config — {label} {name} hooks have the wrong type, not checked")
         self.config_passed("claude", before, installed)
 
-        self.check_managed_hooks(installed, shaped, bad_events, label)
+        disabled = settings is not None and settings.get("disableAllHooks") is True
+        self.check_managed_hooks(installed, shaped, bad_events, label, disabled)
         self.check_user_hooks(shaped, label)
 
-    def check_managed_hooks(self, installed: bool, shaped: dict, bad_events: set, label: str):
+    def check_managed_hooks(
+        self, installed: bool, shaped: dict, bad_events: set, label: str, disabled: bool
+    ):
         roles: dict[str, list[tuple[str, str, str | None]]] = {}
         for script, event, matcher, role in CLAUDE_HOOKS:
             roles.setdefault(role, []).append((script, event, matcher))
         for role, registrations in roles.items():
-            errors, unchecked, registered = [], False, False
+            errors, unverified, unchecked, registered = [], [], False, False
             for script, event, matcher in registrations:
                 if event in bad_events:
                     unchecked = True
                     continue
                 command = hook_commands(script)[0]
                 found = [
-                    (group.get("matcher"), hook.get("type"))
+                    (group.get("matcher"), hook.get("type"), "if" in hook)
                     for group in shaped.get(event, [])
                     for hook in group.get("hooks", [])
                     if hook.get("command") == command
@@ -1115,23 +1176,37 @@ class Doctor:
                     continue
                 # Sync looks registrations up by command only, so it leaves a wrong one as it is.
                 edit = f"remove that hook from {label}, then ./sync.sh --only claude"
-                matchers = [m for m, kind in found if kind == "command"]
+                names = (matcher,) if matcher else SESSION_SOURCES if event == "SessionStart" else ()
+                # (covers, has an if condition)
+                usable = [
+                    (matcher_covers(m, names), conditional)
+                    for m, kind, conditional in found
+                    if kind == "command"
+                ]
                 if not found:
                     errors.append(f"not registered ({event}); {self.preview('claude')}")
-                elif not matchers:
+                elif not usable:
                     errors.append(f"wrong hook type ({event}); {edit}")
-                elif not any(
-                    m in (None, "", "*")
-                    or (matcher and isinstance(m, str) and matcher in m.split("|"))
-                    for m in matchers
-                ):
+                elif (True, False) in usable:
+                    continue
+                elif any(covers is True for covers, _ in usable):
+                    unverified.append(
+                        f"not verified ({event}): an if condition limits when it runs; check it by hand"
+                    )
+                elif any(covers is None for covers, _ in usable):
+                    unverified.append(f"not verified ({event}): check its matcher by hand")
+                else:
                     errors.append(f"wrong matcher ({event}); {edit}")
             script = registrations[0][0]
             if (installed or registered) and file_problem(REPO / "scripts" / script):
                 errors.append(f"restore scripts/{script} (a readable file)")
+            if disabled and (installed or registered):
+                unverified.append(f"hooks are disabled in {label}; remove disableAllHooks")
             for error in errors:
                 self.add("ERROR", "claude", f"{role} — {error}")
-            if installed and not errors and not unchecked:
+            for warning in unverified:
+                self.add("WARN", "claude", f"{role} — {warning}")
+            if installed and not errors and not unverified and not unchecked:
                 self.add("PASS", "claude", role)
 
     def check_user_hooks(self, shaped: dict, label: str):
@@ -1149,7 +1224,7 @@ class Doctor:
                     if target is None:
                         self.add("WARN", "claude", f"{where} — not verified; check it by hand")
                         continue
-                    path, access = target
+                    path, access, has_args = target
                     try:
                         ok = stat.S_ISREG(os.stat(path).st_mode) and os.access(path, access)
                     except (OSError, ValueError):
@@ -1160,6 +1235,9 @@ class Doctor:
                             "ERROR", "claude",
                             f"{where} — target missing or unreadable; restore it{need} or edit that entry",
                         )
+                    elif has_args and not has_shebang(path):
+                        # A binary such as nice or perl may be launching one of its arguments.
+                        self.add("WARN", "claude", f"{where} — not verified; check what it launches by hand")
 
     def check_private(self):
         """Files the workflows read from literal ~/.claude, which sync does not provide."""
