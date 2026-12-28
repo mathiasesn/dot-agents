@@ -49,6 +49,9 @@ node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
 echo "==> diagnose eval cases"
 run_py skills/diagnose/evals/tests/check_cases.py
 
+echo "==> ship-spec fixture/grader checks"
+run_py evals/ship-spec/tests/check_cases.py
+
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
   export SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS=LICENSE # accepts file names too

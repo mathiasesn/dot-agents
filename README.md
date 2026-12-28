@@ -245,7 +245,10 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
 | **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
 
-Run the full suite locally with `./scripts/check.sh`.
+Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
+fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
+one. It does not show that a model follows `/ship-spec`; see
+[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 <details>
 <summary><b>How the blocklist works</b></summary>
