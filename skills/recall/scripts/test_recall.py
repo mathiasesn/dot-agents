@@ -348,7 +348,7 @@ class RecallTests(unittest.TestCase):
         self.age("orig", 1_800_000_000)
         out = self.recall("--session", "orig")[1]
         self.assertIn("ASKED, NOT ANSWERED: Drop the old table?", out)
-        self.assertIn("agent (the user replied elsewhere): Merged it.", out)
+        self.assertIn("agent (the session went on elsewhere): Merged it.", out)
 
     def test_topic_leaves_room_for_the_users_messages(self):
         rows = []
@@ -386,7 +386,7 @@ class RecallTests(unittest.TestCase):
         ended = self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"})
         # Nor does approving a blocked command.
         approved = self.row("go on", origin={"kind": "auto-continuation"}, promptSource="system", isMeta=True)
-        for between in (ended, approved, self.row("go on", turnOrigin="auto_continuation", promptSource="sdk")):
+        for between in (ended, approved, {**approved, "turnOrigin": "auto_continuation"}):
             with self.subTest(between):
                 self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), between, self.row("Brief two.", kind="assistant"))
                 self.assertIn("agent's last words: Should I push it?", self.recall()[1])
@@ -588,6 +588,56 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("go"), self.row(summary, isCompactSummary=True))
         self.assertRegex(self.recall("--session", "a")[1], r"SUMMARY: 7\. Pending Tasks: - ship it(\n|$)")
 
+    def test_work_after_recall_is_the_sessions_own_again(self):
+        edit = {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": str(self.repo / "a.py")}}
+        outside = {**edit, "input": {"file_path": "/elsewhere/a.py"}}
+        ci = self.row("<ci-monitor-event>failed</ci-monitor-event>", turnOrigin="auto_continuation", promptSource="sdk", entrypoint="claude-desktop")
+        for command, row, shown in [
+            ("/recall", ci, True),
+            ("/recall the export, then fix it", self.row("", kind="assistant", message={"content": [edit]}), True),
+            ("/recall", self.row("", kind="assistant", message={"content": [outside]}), False),
+        ]:
+            with self.subTest(command, shown=shown):
+                self.log("a", self.row("add it"), self.row("Which format?", kind="assistant"), self.row(skill(command)), row, self.row("Fixed. Push it?", kind="assistant"))
+                out = self.recall()[1]
+                self.assertEqual("agent's last words: Fixed. Push it?" in out, shown)
+                self.assertEqual("USER: /recall the export, then fix it" in out, "then" in command)
+        # An edit outside /recall ends no turn.
+        self.log("a", self.row("add it"), self.row("Looking. Ok?", kind="assistant"), self.row("", kind="assistant", message={"content": [edit]}), self.row("Done.", kind="assistant"))
+        out = self.recall("--session", "a")[1]
+        self.assertNotIn("Looking", out)
+        self.assertIn("agent: Done.", out)
+
+    def test_last_words_before_the_agent_went_on_in_another_folder(self):
+        asked, away = self.row("Shall I start?", kind="assistant"), self.row("Done.", kind="assistant", cwd=self.other)
+        tool = self.row("", kind="assistant", cwd=self.other)
+        for rows, shown in [
+            ([asked, away], "agent's last words (the session went on elsewhere): Shall I start?"),
+            ([asked, tool], "agent's last words: Shall I start?"),
+            ([asked, away, self.row("Back here.", kind="assistant")], "agent's last words: Back here."),
+            ([asked, self.row(skill("/recall")), away], "agent's last words: Shall I start?"),
+        ]:
+            with self.subTest(shown):
+                self.log("a", self.row("export it"), *rows)
+                self.assertIn(shown, self.recall()[1])
+        self.log("a", self.row("export it"), asked, away)
+        out = self.recall("--limit", "0")[1]
+        self.assertNotIn("may be asking", out)
+        self.assertNotIn("Done.", out)
+
+    def test_only_the_newest_buried_questions_are_listed(self):
+        woken = self.row("check", isMeta=True, turnOrigin="scheduled")
+        for count, left in ((3, None), (5, "(2 earlier messages that may ask something: --session a)")):
+            rows = [r for i in range(count) for r in (self.row(f"Restart {i}?", kind="assistant"), woken)]
+            self.log("a", self.row("watch it"), *rows, self.row("All fine.", kind="assistant"))
+            for args in ((), ("--limit", "0")):
+                with self.subTest(count, args=args):
+                    out = self.recall(*args)[1]
+                    self.assertEqual(out.count("may be asking"), 3)
+                    self.assertIn(f"Restart {count - 1}?", out)
+                    self.assertEqual("earlier messages that may ask" in out, left is not None)
+                    self.assertIn(left or "", out)
+
     def test_a_summary_that_quotes_the_end_text_is_kept(self):
         end = "If you need specific details from before compaction"
         self.log("a", self.row("go"), self.row(f"3. Files: END = '{end}'\n7. Pending Tasks:\n - ship it\n\n{end}, read the log", isCompactSummary=True))
@@ -611,7 +661,9 @@ class RecallTests(unittest.TestCase):
             self.assertIn(f"ANSWER: Which password store? → SQLite ({shown})\n", self.recall()[1])
 
     def test_the_header_says_when_the_window_starts(self):
-        self.assertRegex(self.recall("--since", "1d")[1], r", since \d{4}-\d\d-\d\d \d\d:\d\d \(times are UTC\)")
+        now = r.datetime(2026, 6, 3, 10, 30, tzinfo=r.timezone.utc)
+        with mock.patch.object(r, "datetime", mock.Mock(wraps=r.datetime, now=lambda _: now)):
+            self.assertIn(", since 2026-06-02 10:30 (times are UTC)", self.recall("--since", "1d")[1])
         self.assertIn(", since 2026-06-01 (times are UTC)", self.recall()[1])
 
     def test_a_bad_window_names_every_form(self):
@@ -834,7 +886,7 @@ class RecallTests(unittest.TestCase):
         self.assertLess(time.perf_counter() - start, 5)
 
     def test_last_words_answered_elsewhere_say_so(self):
-        label = "agent's last words (the user replied elsewhere): Merge it?"
+        label = "agent's last words (the session went on elsewhere): Merge it?"
         ask = self.row("Merge it?", kind="assistant")
         for name, rows, shown in [
             ("elsewhere", [ask, self.row("yes, merge it", cwd=self.other)], True),
@@ -848,7 +900,7 @@ class RecallTests(unittest.TestCase):
                 out = self.recall()[1]
                 self.assertEqual(label in out, shown)
                 self.assertIn("Merge it?", out)
-                self.assertEqual("agent (the user replied elsewhere): Merge it?" in self.recall("--session", "a")[1], shown)
+                self.assertEqual("agent (the session went on elsewhere): Merge it?" in self.recall("--session", "a")[1], shown)
         self.log("a", self.row("tidy up"), ask)
         self.age("a", 1_800_000_000)
         self.log("fork", ask, self.row("yes, merge it"))
@@ -896,7 +948,7 @@ class RecallTests(unittest.TestCase):
         # Answered from another folder.
         self.codex("cdx", self.repo, said[0], {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.other)}}, said[1])
         self.assertNotIn("may be asking", self.recall("--limit", "0")[1])
-        self.assertIn("last words (the user replied elsewhere): Drop it?", self.recall()[1])
+        self.assertIn("last words (the session went on elsewhere): Drop it?", self.recall()[1])
         self.assertNotIn("leave it", self.recall()[1])
         self.codex("cdx", self.repo)
 
@@ -970,7 +1022,9 @@ class RecallTests(unittest.TestCase):
                 self.assertEqual("NOT ANSWERED" not in out, settled)
                 self.assertEqual("a question left open here was answered in fork" in out, settled)
                 # Opened by id, the first session is read with its own copy of the question.
-                self.assertEqual("was answered in fork" in self.recall("--session", "orig")[1], settled)
+                out = self.recall("--session", "orig")[1]
+                self.assertEqual("was answered in fork" in out, settled)
+                self.assertIn(f"ASKED{' (answered elsewhere)' if settled else ', NOT ANSWERED'}: Drop the old table?", out)
         self.log("fork", *asked)
         self.age("fork", 1_800_000_100)
         self.assertIn(": 1 sessions\n", self.recall()[1])

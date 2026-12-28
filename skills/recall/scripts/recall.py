@@ -58,9 +58,10 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 # A question mark at the end of a word, quotes and emphasis included. A URL's is not.
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
-HIDDEN = ("aside", "copied", "elsewhere", "notice", "resumed", "unsure")
-WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "step": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
-ELSEWHERE = " (the user replied elsewhere)"
+HIDDEN = ("aside", "away", "copied", "elsewhere", "notice", "resumed", "unsure")
+WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "settled": "ASKED (answered elsewhere)", "asking": "agent may be asking", "agent": "agent", "step": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
+ELSEWHERE = " (the session went on elsewhere)"
+ASKING_LIMIT = 3
 # How Claude Code ends every summary. It only says where the log is.
 SUMMARY_END = "If you need specific details from before compaction"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
@@ -336,8 +337,9 @@ def last_reply(events) -> int:
 
 
 def last_words(events):
-    """The agent's last event, when the user said nothing after it. None otherwise."""
-    return next((e for e in reversed(events[last_reply(events) + 1 :]) if e[1] == "agent"), None)
+    """The agent's last event, when the user said nothing after it, nor the agent in another folder. None otherwise."""
+    last = next((e for e in reversed(events[last_reply(events) + 1 :]) if e[1] in ("agent", "away")), None)
+    return last if last and last[1] == "agent" else None
 
 
 def with_steps(events) -> list:
@@ -352,6 +354,13 @@ def without_asides(events) -> list:
     """Leave out the answers to /recall: they are about other work, and what the agent said before still stands."""
     aside, kept = False, []
     for event in events:
+        if event[1] == "edited":
+            # "/recall x, then fix it": from the first edit on, it is work the user asked for.
+            if aside:
+                asked = max(i for i, e in enumerate(kept) if e[1] == "aside")
+                kept[asked] = (kept[asked][0], "user", *kept[asked][2:])
+            aside = False
+            continue
         if event[1] == "rejected":
             # Turning down a command that /recall wants to run is no new request.
             if aside:
@@ -359,7 +368,7 @@ def without_asides(events) -> list:
             event = (event[0], "user", *event[2:])
         if event[1] in ("aside", "user", "answer", "elsewhere", "notice"):
             aside = event[1] == "aside"
-        if not (aside and event[1] == "agent"):
+        if not (aside and event[1] in ("agent", "away")):
             kept.append(event)
     return kept
 
@@ -410,8 +419,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         # is an attachment, and what follows can still be the brief. Older rows name only their origin.
         began = ((row.get("origin") or {}).get("kind") or row.get("turnOrigin") or "human").replace("_", "-")
         if kind == "user" and began != "human" and not row.get("isCompactSummary"):
-            # After a notice, the agent speaks of its own work again. Once a blocked command is approved, it goes on with what it was doing.
-            events.append((stamp, "resumed" if began == "auto-continuation" else "notice", "", None))
+            # After a notice, the agent speaks of its own work again. Once a blocked command is approved, it goes on with what it was
+            # doing. Only that has this origin: a CI event shares its turnOrigin.
+            events.append((stamp, "resumed" if (row.get("origin") or {}).get("kind") == "auto-continuation" else "notice", "", None))
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
@@ -424,6 +434,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if typed or is_human(row):
                 events += ((stamp, "elsewhere", said, None) for what, said in human_events(row, text, tools) if what != "aside")
+            if kind == "assistant" and text:
+                events.append((stamp, "away", "", None))
             for block in content if kind == "assistant" and isinstance(content, list) else []:
                 if block.get("name") == "AskUserQuestion" and any(what == "question" for what, _ in dialog_events(block, results)):
                     events.append((stamp, "unsure", cwd, None))
@@ -462,6 +474,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
                     target = where.get("file_path") or where.get("notebook_path") or ""
                     if name := repo_path(target, roots, ours):
                         part.files[name] += 1
+                        events.append((stamp, "edited", "", None))
         elif row.get("isCompactSummary"):
             events.append((stamp, "summary", text.rsplit(SUMMARY_END, 1)[0], uid))
         elif is_human(row):
@@ -593,6 +606,8 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         elsewhere = {settled[e[3]]: None for e in session.open if e[3] in settled}
         if elsewhere:
             session.note = "; ".join(filter(None, [session.note, f"a question left open here was answered in {', '.join(elsewhere)}"]))
+        done = [e[:3] for e in session.open if e[3] in settled]
+        session.events = [(e[0], "settled", e[2]) if e[1] == "question" and e in done else e for e in session.events]
         session.open = [e[:3] for e in session.open if e[3] not in settled]
         if session.last and session.last[3] in settled:
             session.last = None
@@ -611,7 +626,11 @@ def pr_names(session: Session, slug: str) -> str:
 
 def open_questions(session: Session) -> list[str]:
     """The question dialogs nothing came after, and questions buried by a finished background task: the user has the next move."""
-    return [f"- {at[5:16]} {WHO[kind]}: {fit(text, 500 if kind == 'asking' else 240)}" for at, kind, text in session.open]
+    asking = [e for e in session.open if e[1] == "asking"]
+    # A scheduled wakeup can bury the same question again and again.
+    left = asking[:-ASKING_LIMIT]
+    lines = [f"- {at[5:16]} {WHO[kind]}: {fit(text, 500 if kind == 'asking' else 240)}" for at, kind, text in session.open if (at, kind, text) not in left]
+    return lines + [f"  ({len(left)} earlier messages that may ask something: --session {session.id})"] * bool(left)
 
 
 def may_ask(session: Session, after: int = 0) -> str:
@@ -962,7 +981,7 @@ def main(argv=None) -> int:
         if len(maybe) > 10:
             print(f"- and {len(maybe) - 10} more")
     if unrelated:
-        print(f"\n{len(unrelated)} other gone folders were left out: nothing links their sessions to this repo")
+        print(f"\n{len(unrelated)} other gone folders were left out: no PR links the work in them to this repo")
         name = re.escape(slug.split("/")[-1] or Path(roots[0]).name)
         if alike := sorted(f for f in unrelated if re.search(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", f, re.IGNORECASE)):
             print(f"{len(alike)} of them have its name in their path: {', '.join(clean(f, 200) for f in alike[:5])}{', …' if len(alike) > 5 else ''}")
