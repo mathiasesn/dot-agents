@@ -51,6 +51,7 @@ USER_JSON = {
     "home/.gemini/config/skills.json": {"entries": [{"path": "/nonexistent/user-skills"}]},
 }
 MERGED = list(USER_JSON)[:4]
+MALFORMED = [("{", "invalid JSON: "), ("[]", "expected a JSON object")]
 CLAUDE_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "RTK.md"]
 HOOKS = [
     ("git_identity_hook.py", "SessionStart", ""),
@@ -71,7 +72,7 @@ KINDS = [
     ("unlink stale", r"  unlink stale "),
     ("backed up", r"Backed up \d+ "),
     ("warning", r"\s*WARNING: "),
-    ("invalid JSON", r"error: .*: invalid JSON: "),
+    ("invalid JSON", r"error: .*: (invalid JSON: |expected a JSON object)"),
 ]
 LIMITATIONS = [
     "No harness client was run: a link or config file does not prove that a client loads it.",
@@ -243,7 +244,8 @@ def verdict(ident):
     records = [r for r in STEPS if r["feature"] == ident]
     if any(failed(r) for r in records):
         return "broken"
-    return "works" if ident in FULLY_CHECKED else "not tested"
+    states = {"negative"} if ident == "preflight" else {"fresh", "positive"}
+    return "works" if {s for i, s in FULLY_CHECKED if i == ident} == states else "not tested"
 
 
 def source_files(env):
@@ -321,7 +323,7 @@ def seed(base, canaries):
         (base / d / "user-link").symlink_to(base / "outside/kept")
         (base / d / "user-dangling").symlink_to(base / "outside/missing")
     for rel in STALE:
-        (base / rel).symlink_to(base / "repo/skills/zz-stale")
+        (base / rel).symlink_to(base / "repo" / Path(rel).parent.name / "zz-stale")
     for rel, entries in USER_JSON.items():
         (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
         (base / rel).chmod(0o600)
@@ -507,15 +509,8 @@ def check_install(base, rec, start, seeded):
           text(base / mirror) == text(base / "blocklist") and stat.S_IMODE((base / mirror).stat().st_mode) == 0o600)
 
 
-def fresh(base, _canaries):
-    start = snapshot(base)
-    rec, _, _ = step(base, "install", [])
-    check_install(base, rec, start, {})
-
-
-def positive(base, canaries):
+def lifecycle(base, seeded):
     repo = base / "repo"
-
     start = snapshot(base)
     preview, out, _ = step(base, "preview", ["--dry-run"])
     check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
@@ -524,16 +519,16 @@ def positive(base, canaries):
 
     rec, out, _ = step(base, "install", [])
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
-    FULLY_CHECKED.add("preview")
-    check_install(base, rec, start, {rel: {"userKey": canaries["key"], **e} for rel, e in USER_JSON.items()})
-    FULLY_CHECKED.add("install")
+    FULLY_CHECKED.add(("preview", base.name))
+    check_install(base, rec, start, seeded)
+    FULLY_CHECKED.add(("install", base.name))
 
     before = inventory(base)
     rec, _, _ = step(base, "repeat", [])
     check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
     check(rec, "output lines other than headings, warnings and Done.", 0,
           sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
-    FULLY_CHECKED.add("repeat")
+    FULLY_CHECKED.add(("repeat", base.name))
 
     fixture = repo / "skills" / FIXTURE
     links = [f"{d}/{FIXTURE}" for d in SKILL_DIRS]
@@ -547,7 +542,7 @@ def positive(base, canaries):
     check(rec, "entries added, removed, changed", (names, [], []), diff(before, inventory(base)))
     check(rec, "links with the exact target and a readable SKILL.md", 5,
           sum(link(base / x) == str(fixture) and FIXTURE in text(base / x / "SKILL.md") for x in links))
-    FULLY_CHECKED.add("add")
+    FULLY_CHECKED.add(("add", base.name))
 
     (base / "aside").mkdir()
     fixture.rename(base / "aside" / FIXTURE)
@@ -558,30 +553,29 @@ def positive(base, canaries):
     check(rec, "links left, by lstat", [], [logical(x) for x in links if os.path.lexists(base / x)])
     check(rec, "entries added, removed, changed", ([], names, []), diff(before, inventory(base)))
     check(rec, "unlink stale lines", 5, rec["lines"].get("unlink stale", 0))
-    FULLY_CHECKED.add("prune")
+    FULLY_CHECKED.add(("prune", base.name))
 
 
-def negative(base, canaries):
-    seed(base, canaries)
-    for rel in USER_JSON:
+def negative(base):
+    for rel, bad, error in [(rel, *case) for rel in [*USER_JSON, "repo/mcp.json"] for case in MALFORMED]:
         config = base / rel
         good = config.read_text()
-        config.write_text("{")
+        config.write_text(bad)
         before = inventory(base)
-        rec, out, err = step(base, "preflight", [], want=1, malformed=logical(rel))
-        check(rec, "stderr names the file as invalid JSON", True,
-              any(x.startswith(f"error: {config}: invalid JSON: ") for x in err.splitlines()))
+        rec, out, err = step(base, "preflight", [], want=1, malformed=f"{logical(rel)} holds {bad}")
+        check(rec, "stderr names the file and what is wrong", True,
+              any(x.startswith(f"error: {config}: {error}") for x in err.splitlines()))
         check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
         check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
         if failed(rec):
             return
         config.write_text(good)
-    FULLY_CHECKED.add("preflight")
+    FULLY_CHECKED.add(("preflight", base.name))
 
 
-def scenario(drive, idents, base, canaries):
+def scenario(drive, idents, base, *args):
     try:
-        drive(base, canaries)
+        drive(base, *args)
     except StopScenario:
         pass
     except Exception as e:
@@ -590,12 +584,13 @@ def scenario(drive, idents, base, canaries):
 
 
 def valid_server(server):
-    if not isinstance(server, dict):
+    if not isinstance(server, dict) or not server.keys() & {"command", "url"}:
         return False
-    args, maps = server.get("args", []), [server.get("env", {}), server.get("headers", {})]
-    return (isinstance(server.get("command", server.get("url")), str)
-            and isinstance(args, list) and all(isinstance(a, str) for a in args)
-            and all(isinstance(m, dict) and all(isinstance(x, str) for x in m.values()) for m in maps))
+    types = {**dict.fromkeys(("command", "url", "cwd", "type"), str), "args": list, "disabled": bool,
+             **dict.fromkeys(("env", "headers", "variables"), dict)}
+    return (all(isinstance(value, types.get(key, object)) for key, value in server.items())
+            and all(isinstance(x, str) for x in server.get("args", []))
+            and all(isinstance(x, str) for key in ("env", "headers") for x in server.get(key, {}).values()))
 
 
 def verify(state, canaries):
@@ -610,11 +605,13 @@ def verify(state, canaries):
     for base in bases:
         prepare(base, files, canaries)
     seed(bases[0], canaries)
+    seed(bases[1], canaries)
     for base in bases:
         doctor(base, files)
-    scenario(fresh, ["install"], bases[2], canaries)
-    scenario(positive, IDS[:-1], bases[0], canaries)
-    scenario(negative, IDS[-1:], bases[1], canaries)
+    scenario(lifecycle, IDS[:-1], bases[2], {})
+    scenario(lifecycle, IDS[:-1], bases[0],
+             {rel: {"userKey": canaries["key"], **e} for rel, e in USER_JSON.items()})
+    scenario(negative, IDS[-1:], bases[1])
     rec = record("source")
     check(rec, "source inputs unchanged", True, content_hash(ROOT, source_files(env)) == SOURCE["content_sha256"])
     after = git_wiring(env)

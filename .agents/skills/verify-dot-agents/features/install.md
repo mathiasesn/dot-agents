@@ -23,6 +23,8 @@ Preconditions:
 
 - A clean checkout or export, run from its root. The helper seeds text, Markdown and JavaScript files, a skill directory, a working link and a broken link of your own in every directory of yours that the sync writes into (skills, commands, agents, workflows and each harness's config directory), and a `userKey` plus a user MCP server or hook in `$CLAUDE_CONFIG_DIR/.claude.json`, `$CLAUDE_CONFIG_DIR/settings.json`, `$PI_CODING_AGENT_DIR/mcp.json` and `$HOME/.config/opencode/opencode.json`, and a user skill path in `$HOME/.gemini/config/skills.json`. The JSON files have mode 0600. All of them must survive every sync. Stale links into the repo in every directory that the sync prunes must go.
 
+The helper runs preview, install, repeat, add and prune twice: once with no user files at all (`fresh`) and once with these (`positive`). An ID is `works` only when both passed.
+
 Every ID comes from the same command:
 
 ```bash
@@ -32,15 +34,15 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 The five skills directories are `$HOME/.agents/skills`, `$CLAUDE_CONFIG_DIR/skills`, `$CODEX_HOME/skills`, `$PI_CODING_AGENT_DIR/skills` and `$HOME/.config/opencode/skills`.
 
 - **Preview (`preview`).** The helper runs `./sync.sh --dry-run`. Exit 0, no entry changes, and its planned `link`, `write` and `unlink stale` lines equal the ones the install then prints.
-- **Install (`install`).** `./sync.sh`, once with no config files at all and once with the seeded ones. Exit 0. Every copied skill is linked as `<skills dir>/<name> -> $REPO/skills/<name>` in all five. The harness files in [README.md](README.md#installed-not-proved) read back. Each config holds exactly your entries plus the managed ones. In the seeded state each rewritten config file keeps its mode and has a backup equal to the original. The stale links are gone. Nothing else is new or changed, including the scratch source, and nothing new is writable by others. `$HOME/.claude`, `$HOME/.claude.json`, `$HOME/.codex` and `$HOME/.pi` do not exist, nothing is named `verify-dot-agents`, the scratch `core.hooksPath` is `.githooks`, whose `commit-msg` and `pre-commit` are executable, and `$REPO/.git/info/blocked-patterns` mirrors the blocklist with mode 0600.
+- **Install (`install`).** `./sync.sh`. Exit 0. Every copied skill is linked as `<skills dir>/<name> -> $REPO/skills/<name>` in all five. The harness files in [README.md](README.md#installed-not-proved) read back. Each config holds exactly your entries plus the managed ones. In the seeded state each rewritten config file keeps its mode and has a backup equal to the original. The stale links are gone. Nothing else is new or changed, including the scratch source, and nothing new is writable by others. `$HOME/.claude`, `$HOME/.claude.json`, `$HOME/.codex` and `$HOME/.pi` do not exist, nothing is named `verify-dot-agents`, the scratch `core.hooksPath` is `.githooks`, whose `commit-msg` and `pre-commit` are executable, and `$REPO/.git/info/blocked-patterns` mirrors the blocklist with mode 0600.
 - **Repeat (`repeat`).** `./sync.sh`. No entry differs in type, mode, inode, mtime, link text or content, and the output has only headings, warnings and `Done.`.
 - **Add (`add`).** The helper adds `$REPO/skills/zz-verify-probe/SKILL.md`, checks the five links are absent, then runs `./sync.sh`. Exactly five links appear; nothing else changes.
 - **Prune (`prune`).** The helper moves that whole skill directory out of the repo, checks the five links are broken, then runs `./sync.sh`. All five are gone by `lstat`, five `unlink stale` lines print and nothing else changes.
-- **Preflight (`preflight`).** In another state seeded the same way, stale links included, each of the five config files above in turn holds `{`. Every time `./sync.sh` exits 1, stderr says that file is `invalid JSON`, no harness heading prints and no entry changes, including `$REPO/.git`.
+- **Preflight (`preflight`).** In another state seeded the same way, stale links included, each of the five config files above and `$REPO/mcp.json` in turn holds `{`, then `[]`. Every time `./sync.sh` exits 1, stderr names that file as `invalid JSON` or not a JSON object, no harness heading prints and no entry changes, including `$REPO/.git`.
 
 ## Gotchas
 
 - `_prune_links` removes only links into the repo whose target is missing. Deleting just `SKILL.md` leaves the directory, and the links, in place.
 - The install backs up the seeded JSON files before rewriting them, so `$HOME/.dot-agents-backup` and one `Backed up` line are expected.
 - A new harness file, directory or hook turns `install` red until `check_install` expects it.
-- A new config file that the sync reads needs an entry in `USER_JSON`: `preflight` breaks only the files listed there.
+- A new config file that the sync reads needs an entry in `USER_JSON`: `preflight` breaks only the files listed there and `$REPO/mcp.json`.

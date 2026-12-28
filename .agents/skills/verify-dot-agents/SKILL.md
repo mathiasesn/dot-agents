@@ -107,7 +107,7 @@ else echo "exit=$code NOT TESTED: a merge conflict, no export, or no copy of thi
 
 Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed, ran out of time (124) or was killed, which the PR's code can also cause: report NOT TESTED with that code.
 
-The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
+The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `TAMPERED` also covers a directory that can't be read, which a merely broken PR can leave behind (then `LEFTOVER` lines name it). `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
 
 To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --no-config --no-project python /w/scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
 

@@ -73,12 +73,11 @@ No harness client is run: a link does not mean a client loaded the skill.
 ## Not mapped yet
 
 - The default config paths, used when `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` or `DOT_AGENTS_BLOCKLIST` is unset: the helper always sets all four (`SyncTest` covers the defaults).
-- A config file that is valid JSON but not an object: `preflight` only tries `{`.
 - `./sync.sh --only`, with or without `--dry-run`.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
 - Moving the repo to another path (tests only, Pi).
 - Stale generated Antigravity files, after a command or agent was removed or renamed.
 - Legacy migrations: Antigravity `skills.json`, Pi's bare-root `mcp.json`, OpenCode's direct `mcp` entries.
-- How the real `mcp.json` servers are converted: the run checks the types of their fields and installs a fake server.
+- How the real `mcp.json` servers are converted, and what a client accepts in them: the run checks the types of their fields and installs a fake server.
 - Running the installed hooks, skill scripts, workflow or commands.
