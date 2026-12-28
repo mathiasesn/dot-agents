@@ -546,9 +546,13 @@ class SyncTest(unittest.TestCase):
     def errors(lines):
         return [x for x in lines if x.startswith("ERROR ")]
 
+    def tempdir(self, prefix=None):
+        path = Path(tempfile.mkdtemp(prefix=prefix))
+        self.addCleanup(shutil.rmtree, path)
+        return path
+
     def fresh_home(self):
-        self.home = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.home)
+        self.home = self.tempdir()
 
     @contextlib.contextmanager
     def damaged(self, path):
@@ -715,7 +719,7 @@ class SyncTest(unittest.TestCase):
                 lines = with_hooks(add(hook), rc=0)
                 self.assertEqual([x for x in lines if not x.startswith("PASS ")], [])
 
-        for text in ('"$HOOK_RUNNER" --check', 'eval "$(cat somewhere)"'):
+        for text in ('"$HOOK_RUNNER" --check', 'eval "$(cat somewhere)"', "test ! -f || || python3 ||"):
             with self.subTest(opaque=text):
                 lines = with_hooks(add(command(text)), rc=0)
                 self.assert_line(lines, "WARN", "claude", "user hook", "group 2", "hook 1",
@@ -829,8 +833,7 @@ class SyncTest(unittest.TestCase):
 
         # A second checkout is a mismatch relative to the one invoked.
         with self.subTest("second checkout"):
-            other = Path(tempfile.mkdtemp())
-            self.addCleanup(shutil.rmtree, other)
+            other = self.tempdir()
             shutil.copytree(self.repo, other, dirs_exist_ok=True)
             lines = self.doctor(script=other / "scripts" / "sync.py", rc=1)
             for h in every:
@@ -991,8 +994,7 @@ class SyncTest(unittest.TestCase):
 
         # Overrides outside HOME, relative to the caller's directory or to ~.
         self.fresh_home()
-        out = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, out)
+        out = self.tempdir()
         (out / "work").mkdir()
         env = {"CLAUDE_CONFIG_DIR": "../cc", "CODEX_HOME": "../cx", "PI_CODING_AGENT_DIR": "../pi"}
         only = ("--only", "claude,codex,pi")
@@ -1057,13 +1059,8 @@ class SyncTest(unittest.TestCase):
                     self.assert_line(lines, "WARN", "pi", name, "user-owned")
 
     def test_doctor_read_only(self):
-        def tempdir(prefix=None):
-            path = Path(tempfile.mkdtemp(prefix=prefix))
-            self.addCleanup(shutil.rmtree, path)
-            return path
-
-        base, scratch = tempdir(), tempdir()
-        out = tempdir("CANARY-override-")
+        base, scratch = self.tempdir(), self.tempdir()
+        out = self.tempdir("CANARY-override-")
         repo = base / "it's a repo"
         shutil.copytree(self.repo, repo)
         self.repo = repo

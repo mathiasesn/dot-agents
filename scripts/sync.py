@@ -84,23 +84,22 @@ def hook_commands(script: str) -> tuple[str, str]:
 def shell_words(command: str) -> list[str | None] | None:
     """Literal words of a command, with || as None; None if the shell would do more than that."""
     words: list[str | None] = []
-    word = None  # pieces of the current word, a $HOME or ~ as NUL
+    word = None  # the current word, with $HOME or ~ as NUL
     command, pos = command.strip(), 0
     if "\0" in command:
         return None
-    while pos <= len(command):
+    while True:
         m = SHELL_TOKEN.match(command, pos)
         if pos < len(command) and not m:
             return None
         kind = m.lastgroup if m else None
         if kind in (None, "space", "or"):
             if word is not None:
-                value = "".join(word)
-                if "\0" in value:
-                    if not value.startswith("\0/") or value.count("\0") > 1:
+                if "\0" in word:
+                    if not word.startswith("\0/") or word.count("\0") > 1:
                         return None
-                    value = str(HOME) + value[1:]
-                words.append(value)
+                    word = str(HOME) + word[1:]
+                words.append(word)
                 word = None
             if kind == "or":
                 words.append(None)
@@ -118,9 +117,8 @@ def shell_words(command: str) -> list[str | None] | None:
                 if not text.startswith("~/"):
                     return None
                 text = "\0" + text[1:]
-            word = [*(word or []), text]
+            word = (word or "") + text
         pos = m.end()
-    return words
 
 
 def hook_target(command: str) -> tuple[str, int] | None:
@@ -135,6 +133,7 @@ def hook_target(command: str) -> tuple[str, int] | None:
             and words[:3] == ["test", "!", "-f"]
             and words[4:6] == [None, "python3"]
             and words[3] == words[6]
+            and words[6]
             and words[6].startswith("/")
         ):
             return words[6], os.R_OK
@@ -435,6 +434,10 @@ class Syncer:
         return self._config_dir("PI_CODING_AGENT_DIR", HOME / ".pi" / "agent")
 
     @staticmethod
+    def agy_plugin_dir() -> Path:
+        return HOME / ".gemini" / "config" / "plugins" / "dot-agents"
+
+    @staticmethod
     def _config_dir(env: str, default: Path) -> Path:
         value = os.environ.get(env)
         return Path(value).expanduser() if value else default
@@ -516,7 +519,7 @@ class Syncer:
                     self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
-        plugin_dir = cfg_dir / "plugins" / "dot-agents"
+        plugin_dir = self.agy_plugin_dir()
         self.write_json(
             plugin_dir / "plugin.json",
             {
@@ -850,10 +853,10 @@ class Doctor:
 
     def __init__(self):
         self.syncer = Syncer()
-        self.findings: list[tuple[str, str]] = []
+        self.findings: list[str] = []
 
     def add(self, level: str, harness: str, text: str):
-        self.findings.append((level, f"{level} {harness}: {text}"))
+        self.findings.append(f"{level} {harness}: {text}")
 
     def run(self, targets: list[str]) -> int:
         for h in targets:
@@ -864,9 +867,9 @@ class Doctor:
                 hint = f"; check that {var} is a usable path" if var and os.environ.get(var) else ""
                 self.add("ERROR", h, f"check — could not inspect this harness{hint}")
         sys.stdout.reconfigure(errors="replace")
-        for _, line in self.findings:
+        for line in self.findings:
             print(line)
-        return int(any(level == "ERROR" for level, _ in self.findings))
+        return int(any(line.startswith("ERROR ") for line in self.findings))
 
     def check(self, h: str):
         installed = self.check_install(h)
@@ -893,7 +896,6 @@ class Doctor:
                 if (
                     os.path.lexists(dst)
                     and os.path.realpath(dst) != os.path.realpath(src)
-                    and not (dst.is_symlink() and Path(os.readlink(dst)) == src)
                     and not s.pi_relocated(dst, src, old_roots)
                     and not s.same_entry(dst, src)
                 ):
@@ -909,7 +911,7 @@ class Doctor:
 
         generated, broken = [], {}
         if h == "antigravity":
-            plugin = HOME / ".gemini" / "config" / "plugins" / "dot-agents"
+            plugin = s.agy_plugin_dir()
             agents = (s.agy_agent(path) for path in s.list_md("agents"))
             generated = [
                 "plugin.json",
@@ -979,6 +981,13 @@ class Doctor:
                 step = f"fix {label} first, then {resync}"
         self.add("ERROR", h, f"config — {label} {problem}; {step}")
 
+    @staticmethod
+    def config_label(h: str, path: Path) -> str:
+        var = OVERRIDES.get(h)
+        if var and os.environ.get(var):
+            return f"${var}/{path.name}"
+        return f"~/{path.relative_to(HOME).as_posix()}"
+
     def read_config(self, h: str, path: Path, label: str, *, required: bool) -> dict | None:
         data, problem = read_json_object(path)
         if problem and (required or problem != "missing"):
@@ -1019,7 +1028,7 @@ class Doctor:
             self.config_error(h, label, "managed MCP entries missing or out of date", self.preview(h))
 
     def config_passed(self, h: str, before: int, installed: bool):
-        if installed and not any(" config — " in line for _, line in self.findings[before:]):
+        if installed and len(self.findings) == before:
             self.add("PASS", h, "config")
 
     def check_configs(self, h: str, installed: bool):
@@ -1027,13 +1036,14 @@ class Doctor:
         before = len(self.findings)
         expected = self.canonical_mcp(h)
         (path,) = self.syncer.json_configs(h)
+        label = self.config_label(h, path)
         if h == "antigravity":
-            self.read_config(h, path, "~/.gemini/config/skills.json", required=False)
-            plugin = path.parent / "plugins" / "dot-agents"
+            self.read_config(h, path, label, required=False)
+            plugin = self.syncer.agy_plugin_dir()
             for name in ("plugin.json", "mcp_config.json"):
                 if file_problem(plugin / name):
                     continue  # reported as a generated file
-                label = f"~/.gemini/config/plugins/dot-agents/{name}"
+                label = self.config_label(h, plugin / name)
                 step = f"move it aside, then ./sync.sh --only {h}"
                 data, problem = read_json_object(plugin / name)
                 if data is None:
@@ -1041,12 +1051,6 @@ class Doctor:
                 elif name == "mcp_config.json":
                     self.check_mcp(h, data, label, expected, step)
         else:
-            if h == "opencode":
-                label = "~/.config/opencode/opencode.json"
-            elif os.environ.get("PI_CODING_AGENT_DIR"):
-                label = "$PI_CODING_AGENT_DIR/mcp.json"
-            else:
-                label = "~/.pi/agent/mcp.json"
             data = self.read_config(h, path, label, required=installed)
             if data is not None:
                 self.check_mcp(h, data, label, expected if installed else None)
@@ -1054,26 +1058,23 @@ class Doctor:
 
     def check_claude(self, installed: bool):
         before = len(self.findings)
-        custom = os.environ.get("CLAUDE_CONFIG_DIR")
         json_path, settings_path = self.syncer.json_configs("claude")
-        json_label = "$CLAUDE_CONFIG_DIR/.claude.json" if custom else "~/.claude.json"
-        label = f"{'$CLAUDE_CONFIG_DIR' if custom else '~/.claude'}/settings.json"
+        json_label = self.config_label("claude", json_path)
+        label = self.config_label("claude", settings_path)
         expected = self.canonical_mcp("claude")
         data = self.read_config("claude", json_path, json_label, required=installed)
         if data is not None:
             self.check_mcp("claude", data, json_label, expected if installed else None)
 
         settings = self.read_config("claude", settings_path, label, required=installed)
-        hooks = None
-        if settings is not None:
-            hooks = settings.get("hooks", {})
-            if not isinstance(hooks, dict):
-                self.config_error("claude", label, "wrong type")
-                hooks = None
+        hooks = {} if settings is None else settings.get("hooks", {})
         managed_events = {event for _, event, _, _ in CLAUDE_HOOKS}
-        shaped: dict[str, tuple[str, list]] = {}
-        bad_events = set()
-        for n, (event, groups) in enumerate((hooks or {}).items(), 1):
+        shaped: dict[str, list] = {}  # by printable event name
+        bad_events = set() if settings is not None else set(managed_events)
+        if not isinstance(hooks, dict):
+            self.config_error("claude", label, "wrong type")
+            hooks, bad_events = {}, managed_events
+        for n, (event, groups) in enumerate(hooks.items(), 1):
             name = event if event in HOOK_EVENTS else f"event {n}"
             if isinstance(groups, list) and all(
                 isinstance(group, dict)
@@ -1081,7 +1082,7 @@ class Doctor:
                 and all(isinstance(hook, dict) for hook in group.get("hooks", []))
                 for group in groups
             ):
-                shaped[event] = name, groups
+                shaped[name] = groups
             elif event in managed_events:
                 bad_events.add(event)
                 self.config_error("claude", label, "wrong type")
@@ -1089,23 +1090,23 @@ class Doctor:
                 self.add("WARN", "claude", f"config — {label} {name} hooks have the wrong type, not checked")
         self.config_passed("claude", before, installed)
 
-        self.check_managed_hooks(installed, None if hooks is None else shaped, bad_events, label)
+        self.check_managed_hooks(installed, shaped, bad_events, label)
         self.check_user_hooks(shaped, label)
 
-    def check_managed_hooks(self, installed: bool, shaped: dict | None, bad_events: set, label: str):
+    def check_managed_hooks(self, installed: bool, shaped: dict, bad_events: set, label: str):
         roles: dict[str, list[tuple[str, str, str | None]]] = {}
         for script, event, matcher, role in CLAUDE_HOOKS:
             roles.setdefault(role, []).append((script, event, matcher))
         for role, registrations in roles.items():
-            errors, unchecked, registered = [], shaped is None, False
+            errors, unchecked, registered = [], False, False
             for script, event, matcher in registrations:
-                if shaped is None or event in bad_events:
+                if event in bad_events:
                     unchecked = True
                     continue
                 command = hook_commands(script)[0]
                 found = [
                     (group.get("matcher"), hook.get("type"))
-                    for group in shaped.get(event, ("", []))[1]
+                    for group in shaped.get(event, [])
                     for hook in group.get("hooks", [])
                     if hook.get("command") == command
                 ]
@@ -1135,7 +1136,7 @@ class Doctor:
 
     def check_user_hooks(self, shaped: dict, label: str):
         ours = {hook_commands(script)[0] for script, *_ in CLAUDE_HOOKS}
-        for name, groups in shaped.values():
+        for name, groups in shaped.items():
             for g, group in enumerate(groups, 1):
                 for n, hook in enumerate(group.get("hooks", []), 1):
                     command = hook.get("command")
