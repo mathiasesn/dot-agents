@@ -63,7 +63,7 @@ Look for what was tried and didn't hold, and what users still report:
 - `gh pr list --state all --search` and `gh issue list --state all --search`.
 - The connected tools for the issue tracker, chat, docs and error tracking.
 
-Run the searches in parallel. Read only: never post, and don't `git fetch`. A source with nothing in it is a finding. Name the ones you could not reach or did not check.
+Run the searches in parallel, and nothing in the background: a brief written after a background task ends is later taken for this session's own work. Read only: never post, and don't `git fetch`. A source with nothing in it is a finding. Name the ones you could not reach or did not check.
 
 ## 4. Write the brief
 

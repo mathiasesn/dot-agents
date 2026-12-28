@@ -602,11 +602,38 @@ class RecallTests(unittest.TestCase):
                 out = self.recall()[1]
                 self.assertEqual("agent's last words: Fixed. Push it?" in out, shown)
                 self.assertEqual("USER: /recall the export, then fix it" in out, "then" in command)
+        # Only the /recall before the edit asked for it.
+        fix = self.row(skill("/recall the export, then fix it"))
+        self.log("a", self.row("add it"), self.row(skill("/recall")), self.row("Brief.", kind="assistant"), fix, self.row("", kind="assistant", message={"content": [edit]}))
+        out = self.recall()[1]
+        self.assertIn("USER: /recall the export, then fix it", out)
+        self.assertNotRegex(out, r"USER: /recall(\n|$)")
         # An edit outside /recall ends no turn.
         self.log("a", self.row("add it"), self.row("Looking. Ok?", kind="assistant"), self.row("", kind="assistant", message={"content": [edit]}), self.row("Done.", kind="assistant"))
         out = self.recall("--session", "a")[1]
         self.assertNotIn("Looking", out)
         self.assertIn("agent: Done.", out)
+
+    def test_codex_work_after_recall_is_the_sessions_own_again(self):
+        asked = self.event("user_message", message="$recall the export, then fix it")
+        said = self.event("agent_message", message="Fixed. Push it?")
+        for name, success, shown in (("a.py", True, True), ("a.py", False, False), ("/elsewhere/a.py", True, False)):
+            with self.subTest(name, success=success):
+                self.codex("cdx", self.repo, self.event("user_message", message="add it"), self.event("agent_message", message="Which format?"), asked, self.event("patch_apply_end", success=success, changes={name: {}}), said)
+                out = self.recall()[1]
+                self.assertEqual("agent's last words: Fixed. Push it?" in out, shown)
+                self.assertEqual("USER: $recall the export, then fix it" in out, shown)
+
+    def test_codex_last_words_before_the_agent_went_on_in_another_folder(self):
+        asked, moved = self.event("agent_message", message="Shall I start?"), {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.other)}}
+        done, brief = self.event("agent_message", message="Done."), self.event("user_message", message="$recall")
+        for rows, marked in (([moved, done], True), ([moved], False), ([moved, brief, done], False)):
+            with self.subTest(marked=marked, rows=len(rows)):
+                self.codex("cdx", self.repo, self.event("user_message", message="export it"), asked, *rows)
+                out = self.recall()[1]
+                self.assertIn(f"agent's last words{' (the session went on elsewhere)' if marked else ''}: Shall I start?", out)
+                self.assertNotIn("Done.", out)
+                self.assertEqual("may be asking: Shall I start?" in self.recall("--limit", "0")[1], not marked)
 
     def test_last_words_before_the_agent_went_on_in_another_folder(self):
         asked, away = self.row("Shall I start?", kind="assistant"), self.row("Done.", kind="assistant", cwd=self.other)
@@ -616,6 +643,8 @@ class RecallTests(unittest.TestCase):
             ([asked, tool], "agent's last words: Shall I start?"),
             ([asked, away, self.row("Back here.", kind="assistant")], "agent's last words: Back here."),
             ([asked, self.row(skill("/recall")), away], "agent's last words: Shall I start?"),
+            ([asked, self.row(skill("/recall"), cwd=self.other), away], "agent's last words: Shall I start?"),
+            ([asked, self.row(skill("/recall"), cwd=self.other), self.row("Brief.", kind="assistant")], "agent's last words: Shall I start?"),
         ]:
             with self.subTest(shown):
                 self.log("a", self.row("export it"), *rows)
@@ -624,6 +653,11 @@ class RecallTests(unittest.TestCase):
         out = self.recall("--limit", "0")[1]
         self.assertNotIn("may be asking", out)
         self.assertNotIn("Done.", out)
+        # A wakeup after that work buries nothing.
+        woken = self.row("check", isMeta=True, turnOrigin="scheduled")
+        for rows in ([away, woken, away], [away, woken, self.row("All done.", kind="assistant")]):
+            self.log("a", self.row("export it"), asked, *rows)
+            self.assertNotIn("may be asking", self.recall()[1])
 
     def test_only_the_newest_buried_questions_are_listed(self):
         woken = self.row("check", isMeta=True, turnOrigin="scheduled")
@@ -637,6 +671,20 @@ class RecallTests(unittest.TestCase):
                     self.assertIn(f"Restart {count - 1}?", out)
                     self.assertEqual("earlier messages that may ask" in out, left is not None)
                     self.assertIn(left or "", out)
+
+    def test_a_buried_question_far_from_the_end_is_in_the_timeline(self):
+        woken = self.row("check", isMeta=True, turnOrigin="scheduled")
+        for size, shown in ((900, True), (100, False)):
+            with self.subTest(size):
+                asked = self.row("Delete the bucket? " + "x" * size, kind="assistant")
+                self.log("a", self.row("watch it"), asked, woken, self.row("All fine.", kind="assistant"))
+                out = self.recall("--session", "a")[1]
+                self.assertEqual(out.count("Delete the bucket?"), 1)
+                self.assertEqual("agent may be asking: Delete the bucket?" in out, shown)
+        # One that was answered, or that the agent moved on from, is not open.
+        for rows in ([woken, self.row("yes")], [self.row("yes")]):
+            self.log("a", self.row("watch it"), self.row("Delete the bucket? " + "x" * 900, kind="assistant"), *rows)
+            self.assertNotIn("may be asking", self.recall("--session", "a")[1])
 
     def test_a_summary_that_quotes_the_end_text_is_kept(self):
         end = "If you need specific details from before compaction"
