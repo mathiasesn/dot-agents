@@ -1,7 +1,7 @@
 ---
 name: learn-from-prs
 description: Mines the user's recent authored and reviewed PRs for review lessons and folds them into the PR-workflow skills, then evals them. Use for /learn-from-prs or "update my skills from my PRs".
-version: 1.0.0
+version: 1.1.0
 metadata:
   author: mathias
   tags: [skills, pull-requests, review, evals]
@@ -34,7 +34,7 @@ bash scripts/dump.sh "$D" <since> owner/repo-a owner/repo-b
 
 It writes `$D/index.tsv` (repo, number, authored|reviewed, author, state, title) and one `$D/<repo>-<n>.txt` per PR. Stop if it finds no PRs.
 
-With `mine-only: <out.md>`, use `D=$(dirname <out.md>)` instead, and skip the dump if `$D/index.tsv` already exists. Several runs (e.g. one per model) can then share one dump; run it once before you start them in parallel, because `dump.sh` truncates `index.tsv`.
+With `mine-only: <out.md>`, use `D=$(dirname <out.md>)` instead, and skip the dump if `$D/index.tsv` already exists. Several runs (e.g. one per model) can then share one dump; run it once before you start them in parallel, because `dump.sh` overwrites `index.tsv` and the PR dump files.
 
 ### 2. Target skills
 
@@ -45,11 +45,11 @@ Always these eight; `only:` narrows the list. Read each before mining, so the ag
 | /plan-task | `~/.claude/skills/plan-task/SKILL.md` |
 | /orchestrate | `~/.claude/skills/orchestrate/SKILL.md` |
 | /full-review | `~/.claude/skills/full-review/SKILL.md` + `references/*.md` |
-| /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` |
+| /triage-findings | `~/.claude/skills/triage-findings/SKILL.md` + `references/*.md` |
 | /show-me | `~/.claude/skills/show-me/SKILL.md` |
 | /ship-spec | `~/.claude/commands/ship-spec.md` |
-| /review-pr | `~/.claude/skills/review-pr/SKILL.md` |
-| /address-review | `~/.claude/skills/address-review/SKILL.md` |
+| /review-pr | `~/.claude/skills/review-pr/SKILL.md` + `references/*.md` |
+| /address-review | `~/.claude/skills/address-review/SKILL.md` + `references/*.md` |
 
 /show-me lessons come from diagrams in PR bodies and review comments: whether they rendered, were read, or were asked for.
 
@@ -78,6 +78,13 @@ With `mine-only: <out.md>`, don't ask. Write to `<out.md>` a first line `model: 
 - Respect `~/.claude/AGENTS.md` (ask the user before requesting reviewers, drafts first, replies shown before posting). Don't add a rule that contradicts it; tell the user instead.
 - Show `diff -ru <backup> <target>` per skill.
 
+**Then propose deletions.** Every run adds rules, so each one must also look for rules to remove. In the targets you changed, and the longest one, find up to five that are:
+- enforced by a check now, or repeated in another file that owns the step;
+- commands or flags that `--help` or the repo already shows, where the workflow step is enough;
+- something the model does without being told: in the evals, the arm without the rule passes too.
+
+Never propose one that protects approvals, secrets, other people's data or work that can't be undone, and check `applied.md` for why a rule was added. Show `# | rule | file | why it can go | how it was tested`, and delete only the ones the user picks. Commit on a feature branch, never the default one: first the rules you added above, then each deletion in its own commit so it can be reverted alone. If the target isn't in a git repo, don't commit: the backup and a diff per deletion do that job. With evals, test a deletion as in step 6 before you call it safe. Without evals, write `untested` in that column.
+
 ### 6. Check with /skill-doctor and /skillevaluator
 
 Run both on every changed skill. Run /skill-doctor before step 5 too, as the baseline.
@@ -103,7 +110,7 @@ Targets with no evals: say so, and offer to build a dataset from this run's PR e
 
 ### 7. Finish
 
-Report per skill: the rules added (with evidence, and the path of `applied.md`), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
+Report per skill: the word count before and after (`wc -w`), the rules deleted, the rules added (with evidence, and the path of `applied.md`), the /skill-doctor before and after, the eval results, and what wasn't evaled. Offer `/claude-sync` push.
 
 ## Examples
 

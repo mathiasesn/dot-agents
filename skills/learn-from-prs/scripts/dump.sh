@@ -6,7 +6,7 @@
 # listed in <out-dir>/failed.txt and counted in the summary.
 set -euo pipefail
 out=$1 since=$2; shift 2
-mkdir -p "$out"; rm -f "$out/index.tsv"; : > "$out/index.tsv.tmp"; : > "$out/failed.txt"
+mkdir -p "$out"; : > "$out/index.tsv.tmp"; : > "$out/failed.txt.tmp"
 me=$(gh api user -q .login)
 for repo in "$@"; do
   for role in authored reviewed; do
@@ -27,14 +27,17 @@ fetch() {  # fetch <repo> <n>: one PR's dump; a failure is recorded, never fatal
     gh api --paginate "repos/$repo/pulls/$n/comments" -q '.[]|"--- \(.user.login) \(.created_at) \(.path):\(.line // .original_line) reply_to=\(.in_reply_to_id // "")\n\(.body)"' || ok=0
     [ $ok = 1 ] || echo "## FETCH FAILED"
   } > "$out/${repo//\//_}-$n.txt" 2>&1
-  [ $ok = 1 ] || echo "$repo#$n" >> "$out/failed.txt"
+  [ $ok = 1 ] || echo "$repo#$n" >> "$out/failed.txt.tmp"
 }
+# From here the old PR files are overwritten, so the old index no longer describes them.
+rm -f "$out/index.tsv" "$out/failed.txt"
 while IFS=$'\t' read -r repo n _; do
   fetch "$repo" "$n" &
   while [ "$(jobs -r | wc -l)" -ge 8 ]; do wait -n || true; done
 done < <(sort -u -k1,2 "$out/index.tsv.tmp")
 wait || true
 mv "$out/index.tsv.tmp" "$out/index.tsv"
+mv "$out/failed.txt.tmp" "$out/failed.txt"
 count=$(cut -f1,2 "$out/index.tsv" | sort -u | wc -l)
 echo "me=$me prs=$count failed=$(wc -l < "$out/failed.txt")"
 if [ "$count" -gt 0 ]; then wc -c "$out"/*.txt | sort -n | tail -3; fi
