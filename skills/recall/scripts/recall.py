@@ -44,9 +44,9 @@ CWD = re.compile(rb'"cwd":\s*("(?:[^"\\\n]|\\.)*")')
 SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
 # The app logs its own commands (/model, /diff) with the name first, and a skill's with its message first. Of its own, these ask for work.
 APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
-# These skills only steer the tool, this one included: they ask for nothing and answer nothing.
+# These skills only steer the tool, this one included: they ask for nothing and answer nothing. "/recall x, then fix it" does.
 # Codex writes a skill as $recall or [$recall](its path).
-STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)")
+STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)(?!.*\bthen\b)", re.DOTALL)
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # How the app starts the result of a tool call the user rejected.
@@ -178,6 +178,16 @@ def repo_slugs() -> list[str]:
     remotes = sorted((run("git", "remote") or "").split(), key=lambda name: name != "origin")
     slugs = [slug_of(run("git", "remote", "get-url", name) or "") for name in remotes]
     return list(dict.fromkeys(filter(None, slugs)))
+
+
+def many(count: int, one: str, more: str = "") -> str:
+    return f"{count} {one if count == 1 else more or one + 's'}"
+
+
+@functools.lru_cache(maxsize=None)
+def in_no_repo(folder: str) -> bool:
+    """True for a folder such as a scratch one. What a session of this repo says there is still about this repo."""
+    return os.path.isdir(folder) and run("git", "rev-parse", "--git-dir", cwd=folder) is None
 
 
 def inside(cwd: str, roots) -> bool:
@@ -402,6 +412,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         session.note = "partly or fully in a removed folder, " + ("matched by its PRs" if linked <= slugs else "which may be another repo's")
         ours |= maybe
         maybe = set()
+    # Only when it began in the repo: one that began in the home folder can be about anything.
+    began = next((r["cwd"] for r in rows if isinstance(r.get("cwd"), str)), "")
+    scratch = {c for c in cwds - ours - gone if in_no_repo(c)} if began in ours else set()
     results, queued, sent, custom, shared = dialog_results(rows), [], [], "", Counter()
     calls = (b for r in rows if r.get("type") == "assistant" and isinstance(c := (r.get("message") or {}).get("content"), list) for b in c)
     tools = {b.get("id"): b.get("name") for b in calls if isinstance(b, dict) and b.get("type") == "tool_use"}
@@ -430,7 +443,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             continue  # The app's own notice, such as a usage limit. The virtual ones are tool calls made in code.
         content = message.get("content")
         text = typed or message_text(content)
-        if (cwd := row.get("cwd")) not in ours:
+        if (cwd := row.get("cwd")) not in ours | scratch:
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if typed or is_human(row):
                 events += ((stamp, what if what == "aside" else "elsewhere", said, None) for what, said in human_events(row, text, tools))
@@ -540,6 +553,8 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         if row.get("type") != "event_msg" or stamp < since:
             continue
         ours = inside(cwd, roots)
+        if not ours and inside(meta.get("cwd") or "", roots) and in_no_repo(cwd):
+            ours = True
         if not ours and cwd and not os.path.isdir(cwd):
             if linked:
                 ours, session.note = True, "partly or fully in a removed folder, matched by its remote"
@@ -634,7 +649,7 @@ def open_questions(session: Session) -> list[str]:
     # A scheduled wakeup can bury the same question again and again.
     left = asking[:-ASKING_LIMIT]
     lines = [f"- {at[5:16]} {WHO[kind]}: {fit(text, 500 if kind == 'asking' else 240)}" for at, kind, text in session.open if (at, kind, text) not in left]
-    return lines + [f"  ({len(left)} earlier messages that may ask something: --session {session.id})"] * bool(left)
+    return lines + [f"  ({many(len(left), 'earlier message')} that may ask something: --session {session.id})"] * bool(left)
 
 
 def may_ask(session: Session, after: int = 0) -> str:
@@ -687,13 +702,13 @@ def digest(session: Session, topic, slug: str) -> str:
         ("branches", ", ".join(b for b, _ in session.branches.most_common(4))),
         ("PRs", pr_names(session, slug)),
         ("edited", ", ".join(f for f, _ in session.files.most_common(6))),
-        ("topic", "{} titles/branches/files/PRs, {} messages".format(*session.hits(topic)) if topic else ""),
+        ("topic", "{} titles/branches/files/PRs, {}".format(session.hits(topic)[0], many(session.hits(topic)[1], "message")) if topic else ""),
         ("note", session.note),
     ]
     out = [head, *(f"{name}: {clean(value, 300)}" for name, value in facts if value)]
     out += [f"- {at[5:16]} {WHO[kind]}: {excerpt(text, topic, 240)}" for at, kind, text in (e for e in human if id(e) in keep)]
     if skipped := len(human) - len(keep):
-        out.append(f"  ({skipped} more user messages)")
+        out.append(f"  ({many(skipped, 'more user message')})")
     said = [e for e in session.events if e[1] in ("agent", "step", "summary")]
     closing = next((e for e in reversed(said) if e[1] == "agent"), None)
     # The last words are shown below, but only their end.
@@ -753,7 +768,7 @@ def timeline(session: Session, topic) -> str:
     if topic and not lines:
         head.append("no entries match --topic")
     if left := len(lines) - len(kept):
-        head.append(f"({left} entries left out, {len(theirs - kept)} of them the user's; {'use a narrower' if topic else 'narrow with'} --topic)")
+        head.append(f"({many(left, 'entry', 'entries')} left out, {len(theirs - kept)} of them the user's; {'use a narrower' if topic else 'narrow with'} --topic)")
     return "\n".join([*head, *(lines[i] for i in sorted(kept))])
 
 
@@ -820,7 +835,7 @@ def live_worktrees(trees, prs) -> list[str]:
 
     def facts(branch, ahead, looked):
         pr = by_branch.get(branch)
-        count = "unpushed commits NOT checked" if ahead is None else f"{ahead} commits on no remote"
+        count = "unpushed commits NOT checked" if ahead is None else f"{many(ahead, 'commit')} on no remote"
         count += "" if looked else " (they may be in a PR: NOT checked on GitHub)"
         return count, f"; PR #{pr['number']} {pr_state(pr)}" if pr else ""
 
@@ -867,7 +882,7 @@ def live_worktrees(trees, prs) -> list[str]:
         if stashed is None:
             out.append("- stashed work NOT checked, git stash list failed")
         elif stashed:
-            out.append(f"- {len(stashed.split())} stash entries, on no branch, the newest from {stashed.split()[0]}: git stash list")
+            out.append(f"- {many(len(stashed.split()), 'stash entry', 'stash entries')}, on no branch, the newest from {stashed.split()[0]}: git stash list")
     return out or ["- every worktree and branch is clean and pushed"]
 
 
@@ -953,7 +968,7 @@ def main(argv=None) -> int:
 
     sessions, maybe, unrelated, oldest, unread = collect(args.since, roots, set(slugs), args.session)
     if unread:
-        print(f"{len(unread)} logs could not be read, so NOT checked: {', '.join(clean(str(p), 200) for p in unread[:3])}")
+        print(f"{many(len(unread), 'log')} could not be read, so NOT checked: {', '.join(clean(str(p), 200) for p in unread[:3])}")
     if args.session:
         found = [s for s in sessions if s.id.startswith(args.session)]
         print("\n\n".join(timeline(s, topic) for s in found) or f"no session {args.session} from this repo in the window")
@@ -967,11 +982,11 @@ def main(argv=None) -> int:
     old, sessions = [s for s in sessions if s.old], [s for s in sessions if not s.old]
     shown, waiting = ([s for s in part if any(s.hits(topic))] if topic else part for part in (sessions, old))
     start = "all logs" if args.since == epoch else "since " + f"{args.since:%Y-%m-%d %H:%M}".removesuffix(" 00:00")
-    print(f"# {slug or roots[0]}, {start} (times are UTC): {len(shown)} sessions" + (f" on the topic, of {len(sessions)}" if topic else ""))
+    print(f"# {slug or roots[0]}, {start} (times are UTC): {many(len(shown), 'session')}" + (f" on the topic, of {len(sessions)}" if topic else ""))
     if oldest is None:
         print("NO CLAUDE LOGS FOUND besides this session: Claude Code's history was not checked")
     elif oldest > args.since.timestamp():
-        print(f"CLAUDE LOGS CUT OFF {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: sessions last used before that are only in git and PR history")
+        print(f"OLDEST CLAUDE LOG last used {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: any session last used before that is only in git and PR history")
     # With a topic, the sessions most about it get the space, however old they are.
     ranked = sorted(shown, key=lambda s: s.hits(topic), reverse=True) if topic else shown
     full = {id(s) for s in ranked[: args.limit]}
@@ -979,19 +994,19 @@ def main(argv=None) -> int:
         if id(session) in full:
             print("\n" + digest(session, topic, slug))
     if rest := [s for s in shown if id(s) not in full]:
-        print(f"\n## {len(rest)} {'less relevant' if topic else 'older'} sessions, titles and open questions only (--session ID opens one)")
+        print(f"\n## {many(len(rest), 'less relevant session' if topic else 'older session')}, titles and open questions only (--session ID opens one)")
         print(*(title_line(s, slug) for s in rest), sep="\n")
     if waiting:
-        print(f"\n## {len(waiting)} sessions from before the window, with a question still open (--session ID opens one)")
+        print(f"\n## {many(len(waiting), 'session')} from before the window, with a question still open (--session ID opens one)")
         print(*(title_line(s, slug) for s in waiting), sep="\n")
     if maybe:
         print("\n## Gone folders that may be this repo's (work done in them is NOT above)")
         for folder, ids in sorted(maybe.items())[:10]:
-            print(f"- {clean(folder, 300)} ({len(ids)} sessions, e.g. {ids[-1]})")
+            print(f"- {clean(folder, 300)} ({many(len(ids), 'session')}, e.g. {ids[-1]})")
         if len(maybe) > 10:
             print(f"- and {len(maybe) - 10} more")
     if unrelated:
-        print(f"\n{len(unrelated)} other gone folders were left out: no PR links the work in them to this repo")
+        print(f"\n{many(len(unrelated), 'other gone folder')} left out: no PR links the work there to this repo")
         name = re.escape(slug.split("/")[-1] or Path(roots[0]).name)
         if alike := sorted(f for f in unrelated if re.search(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", f, re.IGNORECASE)):
             print(f"{len(alike)} of them have its name in their path: {', '.join(clean(f, 200) for f in alike[:5])}{', …' if len(alike) > 5 else ''}")

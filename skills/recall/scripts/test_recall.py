@@ -52,6 +52,7 @@ class RecallTests(unittest.TestCase):
         os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
         os.environ.update(CLAUDE_CONFIG_DIR=str(self.tmp / "claude"), CODEX_HOME=str(self.tmp / "codex"))
         os.environ.update(CLAUDE_CODE_SESSION_ID="current", CODEX_THREAD_ID="codex-current")
+        self.git("init", "-q", str(self.other), cwd=self.tmp)
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.tmp)
         self.git("remote", "add", "origin", "github.com:Me/App.git")
         self.addCleanup(os.chdir, Path.cwd())
@@ -136,7 +137,7 @@ class RecallTests(unittest.TestCase):
         self.log("b", self.row("a headless run", entrypoint="sdk-cli"), self.row("headless reply", kind="assistant", entrypoint="sdk-cli"))
         self.log("current", self.row("this very session"))
         _, out = self.recall()
-        self.assertIn("1 sessions", out)
+        self.assertIn("1 session", out)
         self.assertIn("asked here", out)
         self.assertIn("asked in a subfolder", out)
         for hidden in ("elsewhere", "too early", "subagent", "headless", "this very"):
@@ -154,12 +155,12 @@ class RecallTests(unittest.TestCase):
         self.assertIn("PRs: #7", out)
         self.assertNotIn("work in theirs", out)
         self.assertNotIn("work in both", out)
-        self.assertIn(f"{gone} (1 sessions, e.g. both)", out)
-        self.assertIn("1 other gone folders", out)
+        self.assertIn(f"{gone} (1 session, e.g. both)", out)
+        self.assertIn("1 other gone folder", out)
         self.assertNotIn("more\n", out)
         # A folder that may be ours is not counted among the others as well.
         self.log("unlinked", self.row("no links", cwd=gone))
-        self.assertIn("1 other gone folders", self.recall()[1])
+        self.assertIn("1 other gone folder", self.recall()[1])
         self.log("many", *({**row, "cwd": f"{gone}{n}"} for n in range(10) for row in (self.row("hi"), *({**link, "prRepository": repo} for repo in ("me/app", "x/y")))))
         self.assertIn("\n- and 1 more\n", self.recall()[1])
         # Asking for the session by id opens it, and says why it was left out.
@@ -241,7 +242,7 @@ class RecallTests(unittest.TestCase):
                 self.assertIn("agent: The tests passed.", self.recall("--session", "a")[1])
         # In order, and both when the last message asks too.
         self.log("a", self.row("add the export"), asked, done, after)
-        self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "into main")[1])
+        self.assertIn("topic: 0 titles/branches/files/PRs, 1 message", self.recall("--topic", "into main")[1])
         self.assertRegex(self.recall("--session", "a")[1], r"USER: add the export\n.* agent: Merge it.*\n.* agent: The tests passed\.\n")
         self.log("a", self.row("add the export"), asked, done, {**after, "message": {"content": "Passed. Push?"}})
         self.assertEqual(self.recall("--limit", "0")[1].count("may be asking"), 2)
@@ -448,7 +449,7 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("the login token is expired after an hour, send it as --api-key abc"))
         for topic in ("token", "api.key"):
             with self.subTest(topic):
-                self.assertIn("1 sessions on the topic, of 1", self.recall("--topic", topic)[1])
+                self.assertIn("1 session on the topic, of 1", self.recall("--topic", topic)[1])
 
     def test_a_topic_shows_what_was_said_in_the_middle(self):
         talk = [self.row(f"message {i}") for i in range(4)]
@@ -456,7 +457,7 @@ class RecallTests(unittest.TestCase):
         out = self.recall("--topic", "cache")[1]
         self.assertIn("USER: use sqlite for the cache\n", out)
         self.assertIn("agent on the topic: the cache is keyed by path\n", out)
-        self.assertIn("(1 more user messages)", out)
+        self.assertIn("(1 more user message)", out)
         self.log("a", *(self.row(f"cache {i}") for i in range(12)), self.row("bye now"))
         out = self.recall("--topic", "cache")[1]
         self.assertEqual(re.findall(r"USER: cache (\d+)", out), ["0", "7", "8", "9", "10", "11"])
@@ -470,7 +471,7 @@ class RecallTests(unittest.TestCase):
         _, out = self.recall()
         self.assertIn("### ours (codex)", out)
         self.assertIn("said in ours", out)
-        self.assertIn("1 sessions", out)
+        self.assertIn("1 session", out)
 
     def test_codex_window_folder_changes_and_edited_files(self):
         patch = {"success": True, "changes": {str(self.repo / "src/cache.py"): {}, str(self.tmp / "scratch.py"): {}}}
@@ -485,7 +486,7 @@ class RecallTests(unittest.TestCase):
             self.event("user_message", message="asked elsewhere"),
         )
         _, out = self.recall("--topic", r"src/cache\.py")
-        self.assertIn("1 sessions on the topic, of 1", out)
+        self.assertIn("1 session on the topic, of 1", out)
         self.assertIn("edited: src/cache.py\n", out)
         self.assertIn("asked here\n", out)
         self.assertNotIn("too early", out)
@@ -501,7 +502,7 @@ class RecallTests(unittest.TestCase):
         self.assertIn("matched by its remote", out)
         self.assertNotIn("said in unlinked", out)
         self.assertNotIn("work elsewhere", out)
-        self.assertIn("1 other gone folders", out)
+        self.assertIn("1 other gone folder", out)
 
     def test_a_resumed_copy_adds_only_its_new_rows(self):
         first = self.row("original question")
@@ -594,19 +595,19 @@ class RecallTests(unittest.TestCase):
         ci = self.row("<ci-monitor-event>failed</ci-monitor-event>", turnOrigin="auto_continuation", promptSource="sdk", entrypoint="claude-desktop")
         for command, row, shown in [
             ("/recall", ci, True),
-            ("/recall the export, then fix it", self.row("", kind="assistant", message={"content": [edit]}), True),
+            ("/recall the export and fix it", self.row("", kind="assistant", message={"content": [edit]}), True),
             ("/recall", self.row("", kind="assistant", message={"content": [outside]}), False),
         ]:
             with self.subTest(command, shown=shown):
                 self.log("a", self.row("add it"), self.row("Which format?", kind="assistant"), self.row(skill(command)), row, self.row("Fixed. Push it?", kind="assistant"))
                 out = self.recall()[1]
                 self.assertEqual("agent's last words: Fixed. Push it?" in out, shown)
-                self.assertEqual("USER: /recall the export, then fix it" in out, "then" in command)
+                self.assertEqual("USER: /recall the export and fix it" in out, "fix" in command)
         # Only the /recall before the edit asked for it.
-        fix = self.row(skill("/recall the export, then fix it"))
+        fix = self.row(skill("/recall the export and fix it"))
         self.log("a", self.row("add it"), self.row(skill("/recall")), self.row("Brief.", kind="assistant"), fix, self.row("", kind="assistant", message={"content": [edit]}))
         out = self.recall()[1]
-        self.assertIn("USER: /recall the export, then fix it", out)
+        self.assertIn("USER: /recall the export and fix it", out)
         self.assertNotRegex(out, r"USER: /recall(\n|$)")
         # An edit outside /recall ends no turn.
         self.log("a", self.row("add it"), self.row("Looking. Ok?", kind="assistant"), self.row("", kind="assistant", message={"content": [edit]}), self.row("Done.", kind="assistant"))
@@ -614,15 +615,47 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn("Looking", out)
         self.assertIn("agent: Done.", out)
 
+    def test_what_is_said_in_a_scratch_folder_counts(self):
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        (scratch / ".git").mkdir()  # an empty one is no checkout
+        moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(scratch)}}
+        for start, shown in ((self.repo, True), (self.tmp, False)):
+            with self.subTest(start):
+                self.log("cdx", folder="codex/sessions/2026/06/02")
+                self.log("a", self.row("fix my shell", cwd=start), self.row("add it"), self.row("Push it?", kind="assistant", cwd=scratch))
+                out = self.recall()[1]
+                self.assertEqual("agent's last words: Push it?" in out, shown)
+                self.assertEqual("fix my shell" in out, shown)
+                self.log("a")
+                here = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.repo)}}
+                self.codex("cdx", start, self.event("user_message", message="fix my shell"), here, self.event("user_message", message="add it"), moved, self.event("agent_message", message="Push it?"))
+                out = self.recall()[1]
+                self.assertEqual("agent's last words: Push it?" in out, shown)
+                self.assertEqual("fix my shell" in out, shown)
+
+    def test_codex_words_in_a_removed_folder_are_not_shown(self):
+        moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.tmp / "gone")}}
+        self.codex("cdx", self.repo, self.event("user_message", message="add it"), moved, self.event("agent_message", message="Push it?"))
+        out = self.recall()[1]
+        self.assertNotIn("Push it?", out)
+        self.assertIn("1 other gone folder left out", out)
+
+    def test_recall_then_something_else_is_a_request(self):
+        for command, shown in (("/recall x, then rebase it", True), ("/recall x,\nthen rebase it", True), ("/recall authentication", False)):
+            with self.subTest(command):
+                self.log("a", self.row("add it"), self.row("Which format?", kind="assistant"), self.row(skill(command)), self.row("Rebased. Force-push?", kind="assistant"))
+                self.assertEqual("agent's last words: Rebased. Force-push?" in self.recall()[1], shown)
+
     def test_codex_work_after_recall_is_the_sessions_own_again(self):
-        asked = self.event("user_message", message="$recall the export, then fix it")
+        asked = self.event("user_message", message="$recall the export and fix it")
         said = self.event("agent_message", message="Fixed. Push it?")
         for name, success, shown in (("a.py", True, True), ("a.py", False, False), ("/elsewhere/a.py", True, False)):
             with self.subTest(name, success=success):
                 self.codex("cdx", self.repo, self.event("user_message", message="add it"), self.event("agent_message", message="Which format?"), asked, self.event("patch_apply_end", success=success, changes={name: {}}), said)
                 out = self.recall()[1]
                 self.assertEqual("agent's last words: Fixed. Push it?" in out, shown)
-                self.assertEqual("USER: $recall the export, then fix it" in out, shown)
+                self.assertEqual("USER: $recall the export and fix it" in out, shown)
 
     def test_codex_last_words_before_the_agent_went_on_in_another_folder(self):
         asked, moved = self.event("agent_message", message="Shall I start?"), {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.other)}}
@@ -741,12 +774,12 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("hello there"))
         out = self.recall("--since", "all")[1]
         # Codex keeps its own logs, which can go back further.
-        self.assertRegex(out, r"CLAUDE LOGS CUT OFF [\d-]+: sessions last used before that are only in")
+        self.assertRegex(out, r"OLDEST CLAUDE LOG last used [\d-]+: any session last used before that is only in")
         self.assertNotIn("NO CLAUDE LOGS", out)
         self.log("old", self.row("written long ago"))
         os.utime(self.tmp / "claude/projects/p/old.jsonl", (1_700_000_000, 1_700_000_000))
         out = self.recall()[1]
-        self.assertNotIn("LOGS CUT OFF", out)
+        self.assertNotIn("OLDEST CLAUDE LOG", out)
         self.assertNotIn("written long ago", out)
 
     def test_a_damaged_log_never_stops_the_digest(self):
@@ -889,10 +922,10 @@ class RecallTests(unittest.TestCase):
         early = {"timestamp": "2026-05-01T10:00:00.000Z", "cwd": str(self.tmp / "gone")}
         links = [{"type": "pr-link", "prNumber": 1, "prRepository": repo, **early} for repo in ("me/app", "x/y")]
         asked = self.row("", kind="assistant", message={"content": [ASK]}, **early)
-        folder = f"{self.tmp}/gone (1 sessions, e.g. a)"
+        folder = f"{self.tmp}/gone (1 session, e.g. a)"
         for name, rows, shown in [
             ("open", [asked, *links], folder),
-            ("unlinked", [asked], "1 other gone folders"),
+            ("unlinked", [asked], "1 other gone folder"),
             ("answered", [asked, self.row("leave it", **early), *links], None),
             ("picked", [asked, self.row("", message={"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "No"}]}, **early), *links], None),
             ("only talk", [self.row("AskUserQuestion", **early), *links], None),
@@ -902,7 +935,7 @@ class RecallTests(unittest.TestCase):
                 self.age("a")
                 _, out = self.recall()
                 self.assertIn(shown or "", out)
-                self.assertEqual("gone folders" in out.lower(), shown is not None)
+                self.assertEqual("gone folder" in out.lower(), shown is not None)
 
     def test_open_questions_of_sessions_shown_by_title_only(self):
         self.dialog("asking")
@@ -1033,8 +1066,8 @@ class RecallTests(unittest.TestCase):
         self.log("both", *({**x, "uuid": f"b{i}"} for i, x in enumerate(asked)), self.row("done", kind="assistant"))
         self.fake_gh([self.pr(9)])
         _, out = self.recall(live=True)
-        self.assertIn(": 1 sessions\n", out)
-        both, old = out.split("## 1 sessions from before the window")
+        self.assertIn(": 1 session\n", out)
+        both, old = out.split("## 1 session from before the window")
         line = "- 05-01T10:00 ASKED, NOT ANSWERED: Drop the old table?\n"
         self.assertIn(line, both)
         self.assertNotIn("migrate it", both)
@@ -1053,7 +1086,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(self.recall("--session", "both")[1].count("NOT ANSWERED"), 1)
         # A question in the window is one message, not two.
         self.dialog("now")
-        self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "drop the old")[1].split("### now")[1])
+        self.assertIn("topic: 0 titles/branches/files/PRs, 1 message", self.recall("--topic", "drop the old")[1].split("### now")[1])
         self.assertEqual(self.recall("--session", "now")[1].count("NOT ANSWERED"), 1)
         # Rows shared with another log only matter in the window.
         self.log("fork", *asked, self.row("leave it"))
@@ -1092,25 +1125,25 @@ class RecallTests(unittest.TestCase):
                 self.assertIn(f"ASKED{' (answered elsewhere)' if settled else ', NOT ANSWERED'}: Drop the old table?", out)
         self.log("fork", *asked)
         self.age("fork", 1_800_000_100)
-        self.assertIn(": 1 sessions\n", self.recall()[1])
+        self.assertIn(": 1 session\n", self.recall()[1])
         # The session /recall runs in can be the fork. Asking for a brief answers nothing.
         for text, settled in (("leave it", True), (skill("/recall the table"), False)):
             with self.subTest(text):
                 self.log("current", *asked, self.row(text))
                 _, out = self.recall()
                 self.assertEqual(OPEN not in out, settled)
-                self.assertIn(": 1 sessions\n", out)
+                self.assertIn(": 1 session\n", out)
                 self.assertNotIn("leave it", out)
         (self.tmp / "claude/projects/p/current.jsonl").unlink()
         (self.tmp / "claude/projects/p/current.jsonl").mkdir()
-        self.assertIn("1 logs could not be read", self.recall()[1])
+        self.assertIn("1 log could not be read", self.recall()[1])
 
     def test_opening_an_unreadable_session_says_so(self):
         self.log("a", self.row("hello there"))
         (self.tmp / "claude/projects/p/abc.jsonl").symlink_to(self.tmp / "nowhere")
         code, out = self.recall("--session", "abc")
         self.assertEqual(code, 1)
-        self.assertIn("1 logs could not be read, so NOT checked", out)
+        self.assertIn("1 log could not be read, so NOT checked", out)
 
     def test_a_short_reply_to_the_last_words_is_shown(self):
         ask = self.row("Shall I push it?", kind="assistant")
@@ -1216,9 +1249,9 @@ class RecallTests(unittest.TestCase):
     def test_the_folder_decides_which_repo_is_read(self):
         # A git hook sets GIT_DIR.
         self.log("a", self.row("add it"))
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.other / ".git"), "GIT_WORK_TREE": str(self.other), "GH_REPO": "me/other"}):
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.other / ".git"), "GIT_WORK_TREE": str(self.other), "GIT_INDEX_FILE": "x", "GH_REPO": "me/other"}):
             self.assertIn("# me/app,", self.recall()[1])
-            self.assertEqual(r.run("sh", "-c", "echo $GIT_DIR$GH_REPO$GIT_CONFIG_GLOBAL"), os.devnull)
+            self.assertEqual(r.run("sh", "-c", "echo $GIT_DIR$GIT_WORK_TREE$GIT_INDEX_FILE$GH_REPO$GIT_CONFIG_GLOBAL"), os.devnull)
 
     def test_live_prs_are_yours_or_linked(self):
         mine = [
@@ -1269,7 +1302,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.live_worktrees([str(self.repo)], [self.pr(7, branch="main")]), [line])
 
     def test_a_failed_git_status_is_said(self):
-        self.assertIn("git status failed", r.live_worktrees([str(self.other)], [])[0])
+        self.assertIn("git status failed", r.live_worktrees([str(self.tmp)], [])[0])
 
     def test_unpushed_work_on_any_branch(self):
         self.commit("init")
@@ -1289,7 +1322,7 @@ class RecallTests(unittest.TestCase):
         tip = self.git("rev-parse", "forgotten")
         # Rebased since: the PR still lists the commit, but its last one is not in this branch.
         self.fake_gh([self.pr(7, branch="forgotten", commits=[{"oid": first}])])
-        self.assertIn("1 commits on no remote", r.live_worktrees(trees, [])[0])
+        self.assertIn("1 commit on no remote", r.live_worktrees(trees, [])[0])
         # An older PR than those already read, behind a newer one from the same branch name.
         self.fake_gh([self.pr(9, "CLOSED", branch="forgotten"), self.pr(7, branch="forgotten", headRefOid=tip)])
         self.assertEqual(r.live_worktrees(trees, []), clean)
@@ -1316,7 +1349,7 @@ class RecallTests(unittest.TestCase):
         # Someone else's PR, checked out under another name, needs no lookup. Work on top of it is still unpushed.
         self.fake_gh()
         self.assertEqual(r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=tip)]), clean)
-        self.assertIn("1 commits on no remote", r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=first)])[0])
+        self.assertIn("1 commit on no remote", r.live_worktrees(trees, [self.pr(8, branch="theirs", headRefOid=first)])[0])
 
     def test_a_pr_checked_out_without_its_branch_name_is_not_unpushed(self):
         self.commit("init")
@@ -1332,7 +1365,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.live_worktrees(trees, []), clean)
         # Work on top of it is still unpushed.
         self.commit("three")
-        self.assertTrue(r.live_worktrees(trees, [])[0].endswith("[review-8]: 0 uncommitted, 1 commits on no remote"))
+        self.assertTrue(r.live_worktrees(trees, [])[0].endswith("[review-8]: 0 uncommitted, 1 commit on no remote"))
 
     def test_commits_of_two_prs_are_both_left_out(self):
         self.commit("init")
@@ -1345,7 +1378,7 @@ class RecallTests(unittest.TestCase):
         self.git("branch", "-D", "side")
         self.fake_gh(others=[self.pr(5, branch="feature", headRefOid=old)])
         out = r.live_worktrees([str(self.repo)], [self.pr(6, branch="side", headRefOid=side)])
-        self.assertIn("[feature]: 0 uncommitted, 1 commits on no remote", out[0])
+        self.assertIn("[feature]: 0 uncommitted, 1 commit on no remote", out[0])
 
     def test_a_branch_in_a_rebase_is_listed_once(self):
         self.commit("init")
@@ -1602,7 +1635,7 @@ class RecallTests(unittest.TestCase):
         _, out = self.recall()
         self.assertRegex(out, r"### auto .*  Speed up exports\n")
         self.assertRegex(out, r"### named .*  payments\n")
-        self.assertIn("1 sessions on the topic", self.recall("--topic", "payments")[1])
+        self.assertIn("1 session on the topic", self.recall("--topic", "payments")[1])
         self.log("untitled", self.row("ok"), self.row(app("/effort")), self.row("migrate it"))
         out = self.recall("--limit", "0")[1]
         self.assertIn("- auto 2026-06-02 Speed up exports\n", out)
@@ -1658,7 +1691,7 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("hello there"))
         self.log("empty")
         os.utime(self.tmp / "claude/projects/p/empty.jsonl", (1_700_000_000, 1_700_000_000))
-        self.assertIn("LOGS CUT OFF", self.recall()[1])
+        self.assertIn("OLDEST CLAUDE LOG", self.recall()[1])
 
     def test_gone_folders_with_the_repos_name_are_named(self):
         self.log("a", self.row("hello there", cwd=self.tmp / "gone/app-fix"))
@@ -1681,7 +1714,7 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(r.run.__annotations__["return"], "str | None")
 
     def test_outside_a_repo(self):
-        os.chdir(self.other)
+        os.chdir(self.tmp)
         self.assertEqual(self.recall()[0], 2)
 
 
