@@ -72,6 +72,7 @@ KINDS = [
     ("planned write", r"  \[dry-run\] write "),
     ("link", r"  link "),
     ("write", r"  write "),
+    ("planned unlink", r"  \[dry-run\] unlink stale "),
     ("unlink stale", r"  unlink stale "),
     ("backed up", r"Backed up \d+ "),
     ("warning", r"\s*WARNING: "),
@@ -722,6 +723,11 @@ def ignore_signals():
         signal.signal(name, signal.SIG_IGN)
 
 
+def label_of(rec):
+    where = ", ".join(rec[k] for k in ("state", "before", "malformed") if k in rec)
+    return f"{rec['feature']}{where and f' ({where})'}"
+
+
 def interrupt(*_):
     ignore_signals()  # a second signal, such as the one uv forwards, must not cut cleanup short
     INTERRUPT["seen"] = True
@@ -733,7 +739,8 @@ def main():
     os.umask(0o022)
     sys.stdout.reconfigure(errors="backslashreplace")  # a leftover's name can be undecodable
     for name in SIGNALS:
-        signal.signal(name, interrupt)
+        if signal.getsignal(name) != signal.SIG_IGN:  # nohup ignores SIGHUP
+            signal.signal(name, interrupt)
     canaries = {k: f"canary-{secrets.token_hex(16)}" for k in ("file", "key", "blocklist")}
     run_dir, made, sealed, blocked, broken = None, None, None, None, False
     try:
@@ -787,9 +794,8 @@ def main():
         print(f"{ident:10} {result}")
     for rec in STEPS:
         for what in failed(rec):
-            where = ", ".join(rec[k] for k in ("state", "before", "malformed") if k in rec)
-            print(f"FAIL {rec['feature']}{where and f' ({where})'}: {what}")
-    warned = [f"{r['feature']} ({r['state']})" for r in STEPS if r.get("lines", {}).get("warning")]
+            print(f"FAIL {label_of(rec)}: {what}")
+    warned = dict.fromkeys(label_of(r) for r in STEPS if r.get("lines", {}).get("warning"))
     if warned:
         print(f"WARNING ./sync.sh printed warnings, see Evidence in SKILL.md: {', '.join(warned)}")
     for path in left:

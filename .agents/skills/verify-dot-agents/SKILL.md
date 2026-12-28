@@ -28,7 +28,7 @@ cd "$copy" &&
 uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-`tar: ...: Cannot stat` lines, and the closing `tar: Exiting with failure status`, are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete.
+`tar: ...: Cannot stat` lines, and the closing `tar: Exiting with failure status`, are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete. Run the block without `pipefail`, or those expected lines stop it before the helper starts.
 
 If the source lacks `sync.sh`, `mcp.json` or one of the directories that `sync.py` installs from, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
 
