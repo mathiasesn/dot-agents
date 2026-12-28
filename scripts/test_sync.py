@@ -1,5 +1,6 @@
 """Tests for sync.py and the git hooks. Run: python3 scripts/test_sync.py"""
 
+import contextlib
 import errno
 import importlib.util
 import json
@@ -31,7 +32,7 @@ class SyncTest(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
-    def sync(self, *args, env=None, ok=True, cwd=None, script=None):
+    def sync(self, *args, env=None, ok=True, cwd=None, script=None, timeout=None):
         e = {k: v for k, v in os.environ.items()
              if not k.startswith("GIT_")
              and k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
@@ -39,7 +40,7 @@ class SyncTest(unittest.TestCase):
         e.update(env or {})
         r = subprocess.run(
             [sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
-            env=e, cwd=cwd, capture_output=True, text=True, check=False,
+            env=e, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout,
         )
         if ok:
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -520,6 +521,695 @@ class SyncTest(unittest.TestCase):
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=raw, capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, 0, (raw, r.stderr))
+
+    def doctor(self, *args, rc=0, **kwargs):
+        r = self.sync("--doctor", *args, ok=False, timeout=30, **kwargs)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "")
+        lines = r.stdout.splitlines()
+        for line in lines:
+            self.assertRegex(line, r"^(PASS|WARN|ERROR) (antigravity|claude|codex|pi|opencode): \S")
+        for path in (self.home, self.repo):
+            self.assertNotIn(str(path), r.stdout)
+        return lines
+
+    @staticmethod
+    def found(lines, level, harness, *parts):
+        return [x for x in lines
+                if x.startswith(f"{level} {harness}: ") and all(p in x for p in parts)]
+
+    def assert_line(self, lines, level, harness, *parts):
+        self.assertTrue(self.found(lines, level, harness, *parts),
+                        f"no {level} {harness} line with {parts} in:\n" + "\n".join(lines))
+
+    @staticmethod
+    def errors(lines):
+        return [x for x in lines if x.startswith("ERROR ")]
+
+    def fresh_home(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+
+    @contextlib.contextmanager
+    def damaged(self, path):
+        """Move path aside so the block can replace it, then put it back."""
+        aside = path.with_name(path.name + ".aside")
+        path.rename(aside)
+        try:
+            yield aside
+        finally:
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink(missing_ok=True)
+            aside.rename(path)
+
+    @contextlib.contextmanager
+    def unreadable(self, path):
+        mode = path.stat().st_mode & 0o777
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                self.skipTest("chmod does not restrict this process")
+            yield
+        finally:
+            path.chmod(mode)
+
+    def test_doctor_readiness(self):
+        lines = self.doctor("--only", "claude", rc=1)
+        self.assertEqual(len(self.errors(lines)), 1, lines)
+        self.assert_line(lines, "ERROR", "claude", "not installed", "./sync.sh --only claude")
+        self.assertEqual(list(self.home.iterdir()), [])
+
+        self.sync("--only", "claude")
+        self.sync("--only", "claude")
+        claude = self.home / ".claude"
+        lines = self.doctor("--only", "claude")
+        for feature in ("managed links", "config", "Git identity hook", "Secret mention hook"):
+            self.assert_line(lines, "PASS", "claude", feature)
+        self.assertEqual(self.errors(lines), [])
+        self.assertEqual(self.found(lines, "PASS", "claude", "private prerequisites"), [])
+        guard = ("ship-spec", "address-review", "review-pr", "triage")
+        private = {
+            "TASK-CONTEXT.md": ("plan-task", "orchestrate", "full-review", "ship-spec"),
+            "hooks/pr_post_guard.py": guard,
+            "hooks/block-destructive-git.py": guard,
+            "hooks/pr_code_container.py": ("full-review", "review-pr", "blast-radius"),
+            "evals/stage.sh": ("learn-from-prs",),
+            "skills/claude-sync/SKILL.md": ("learn-from-prs",),
+        }
+        for name, features in private.items():
+            with self.subTest(private=name):
+                self.assert_line(lines, "WARN", "claude", "unavailable", f"supply ~/.claude/{name}", *features)
+        for name, unaffected in (("evals/stage.sh", "ship-spec"), ("TASK-CONTEXT.md", "learn-from-prs")):
+            self.assertEqual(self.found(lines, "WARN", "claude", f"~/.claude/{name}", unaffected), [])
+
+        settings = claude / "settings.json"
+        original = settings.read_bytes()
+
+        def with_hooks(change, rc):
+            data = json.loads(original)
+            change(data["hooks"])
+            settings.write_text(json.dumps(data))
+            try:
+                return self.doctor("--only", "claude", rc=rc)
+            finally:
+                settings.write_bytes(original)
+
+        def add(*hooks, event="PreToolUse"):
+            return lambda h: h.setdefault(event, []).append(
+                {"matcher": "Bash", "hooks": list(hooks)})
+
+        def command(text):
+            return {"type": "command", "command": text}
+
+        # A registered private hook that is not there is broken, not merely unavailable.
+        with self.subTest("registered private target is missing"):
+            lines = with_hooks(add(command("python3 ~/.claude/hooks/pr_post_guard.py")), rc=1)
+            self.assert_line(lines, "ERROR", "claude", "user hook", "~/.claude/settings.json",
+                             "PreToolUse", "group 2", "hook 1", "missing or unreadable")
+
+        for name in private:
+            path = claude / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# harmless fixture\n")
+        lines = self.doctor("--only", "claude")
+        self.assert_line(lines, "PASS", "claude", "private prerequisites")
+        self.assertEqual([x for x in lines if not x.startswith("PASS ")], [])
+
+        for script, role, other in (
+            ("git_identity_hook.py", "Git identity hook", "Secret mention hook"),
+            ("secret_mention_hook.py", "Secret mention hook", "Git identity hook"),
+        ):
+            path = self.repo / "scripts" / script
+            with self.subTest(moved=script), self.damaged(path):
+                lines = self.doctor("--only", "claude", rc=1)
+                self.assert_line(lines, "ERROR", "claude", role, f"restore scripts/{script}")
+                self.assertEqual(self.found(lines, "PASS", "claude", role), [])
+                self.assert_line(lines, "PASS", "claude", other)
+            with self.subTest(unreadable=script), self.unreadable(path):
+                self.assert_line(self.doctor("--only", "claude", rc=1), "ERROR", "claude", role)
+
+        def rename_event(old, new):
+            return lambda h: h.setdefault(new, []).extend(h.pop(old))
+
+        identity, secret = "Git identity hook", "Secret mention hook"
+        cases = {
+            "no SessionStart": (lambda h: h.pop("SessionStart"),
+                                identity, "not registered", "SessionStart"),
+            "no PreToolUse": (lambda h: h.pop("PreToolUse"),
+                              identity, "not registered", "PreToolUse"),
+            "no UserPromptSubmit": (lambda h: h.pop("UserPromptSubmit"),
+                                    secret, "not registered", "UserPromptSubmit"),
+            "wrong event": (rename_event("UserPromptSubmit", "Stop"),
+                            secret, "not registered", "UserPromptSubmit"),
+            "wrong matcher": (lambda h: h["PreToolUse"][0].update(matcher="Write"),
+                              identity, "wrong matcher", "PreToolUse", "settings.json"),
+            "wrong type": (lambda h: h["UserPromptSubmit"][0]["hooks"][0].update(type="prompt"),
+                           secret, "type", "settings.json"),
+        }
+        for label, (change, role, *parts) in cases.items():
+            with self.subTest(label):
+                self.assert_line(with_hooks(change, rc=1), "ERROR", "claude", role, *parts)
+
+        gone = self.home / "zz-absent"
+        spaced = self.home / "my hooks"
+        spaced.mkdir()
+        (spaced / "there.py").write_text("")
+        for text in (
+            "python3 ~/.claude/hooks/zz-absent.py",
+            f"{gone}/hook.sh --flag",
+            f"bash {gone}/hook.sh",
+            f"sh '{gone}/hook.sh'",
+            f'python3 "{spaced}/zz-absent.py"',
+        ):
+            with self.subTest(missing=text):
+                lines = with_hooks(add(command(text)), rc=1)
+                self.assert_line(lines, "ERROR", "claude", "user hook", "group 2", "hook 1",
+                                 "missing or unreadable")
+                self.assertNotIn("zz-absent", "".join(lines))
+
+        with self.subTest("second hook of a group"):
+            ok = command(f'python3 "{spaced}/there.py"')
+            lines = with_hooks(add(ok, command(f"python3 {gone}/a.py")), rc=1)
+            self.assert_line(lines, "ERROR", "claude", "user hook", "group 2", "hook 2")
+            self.assertEqual(self.found(lines, "ERROR", "claude", "hook 1"), [])
+
+        with self.subTest("event outside the vendor list"):
+            lines = with_hooks(add(command(f"python3 {gone}/a.py"), event="MadeUpEvent"), rc=1)
+            self.assert_line(lines, "ERROR", "claude", "user hook", "event ", "group 1", "hook 1")
+            self.assertNotIn("MadeUpEvent", "".join(lines))
+
+        with self.subTest("old registration of another checkout"):
+            path = f"{gone}/scripts/secret_mention_hook.py"
+            lines = with_hooks(add(command(f"test ! -f {path} || python3 {path}"),
+                                   event="UserPromptSubmit"), rc=1)
+            self.assertTrue(self.errors(lines), lines)
+
+        for label, hook in (
+            ("quoted path with spaces", command(f'python3 "{spaced}/there.py"')),
+            ("prompt hook", {"type": "prompt", "prompt": "check it"}),
+            ("non-command type with a command", {"type": "http", "command": f"python3 {gone}/a.py"}),
+        ):
+            with self.subTest(label):
+                lines = with_hooks(add(hook), rc=0)
+                self.assertEqual([x for x in lines if not x.startswith("PASS ")], [])
+
+        for text in ('"$HOOK_RUNNER" --check', 'eval "$(cat somewhere)"'):
+            with self.subTest(opaque=text):
+                lines = with_hooks(add(command(text)), rc=0)
+                self.assert_line(lines, "WARN", "claude", "user hook", "group 2", "hook 1",
+                                 "not verified")
+                self.assertEqual(self.errors(lines), [])
+                self.assertNotIn(text, "".join(lines))
+
+    def test_doctor_selection_and_drift(self):
+        every = ["antigravity", "claude", "codex", "pi", "opencode"]
+
+        def not_installed(args, harnesses):
+            lines = self.doctor(*args, rc=1)
+            errors = self.errors(lines)
+            self.assertEqual([x.split(":")[0] for x in errors],
+                             [f"ERROR {h}" for h in harnesses], lines)
+            for h, line in zip(harnesses, errors, strict=True):
+                self.assertIn("not installed", line)
+                self.assertIn(f"./sync.sh --only {h}", line)
+            self.assertEqual({x.split()[1] for x in lines}, {f"{h}:" for h in harnesses})
+
+        # Selection on an empty home.
+        not_installed((), every)
+        for h in every:
+            with self.subTest(only=h):
+                not_installed(("--only", h), [h])
+        not_installed(("--only", "pi, codex,pi"), ["pi", "codex"])
+        for args in (("-n",), ("--dry-run",), ("--only", ""), ("--only", ","),
+                     ("--only", "bogus"), ("--only", "codex,bogus")):
+            with self.subTest(usage=args):
+                r = self.sync("--doctor", *args, ok=False, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertNotIn("unrecognized arguments: --doctor", r.stderr)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text("{bad")
+        lines = self.doctor("--only", "claude", rc=1)
+        self.assert_line(lines, "ERROR", "claude", "not installed")
+        self.assert_line(lines, "ERROR", "claude", "config", "~/.claude/settings.json", "invalid JSON")
+
+        # An override or config of an unselected harness is never looked at.
+        self.fresh_home()
+        bad = "~nosuchuser_xyz/x"
+        unrelated = {"CLAUDE_CONFIG_DIR": bad, "PI_CODING_AGENT_DIR": bad}
+        self.sync("--only", "codex", env=unrelated)
+        self.doctor("--only", "codex", env=unrelated)
+        self.sync("--dry-run", "--only", "codex", env=unrelated)
+        (self.home / ".claude.json").write_text("{bad")
+        self.doctor("--only", "codex")
+
+        self.fresh_home()
+        self.sync()
+        lines = self.doctor()
+        self.assertEqual(self.errors(lines), [])
+        for h in every:
+            self.assert_line(lines, "PASS", h, "managed links")
+        self.assert_line(lines, "PASS", "antigravity", "generated plugin")
+        for h in ("claude", "pi", "opencode"):
+            self.assert_line(lines, "PASS", h, "config")
+        self.assertEqual([x for x in lines if "user-owned" in x], [])
+        self.assertEqual({x.split()[1] for x in self.doctor("--only", "opencode,codex")},
+                         {"opencode:", "codex:"})
+
+        for h, var in (("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME"),
+                       ("pi", "PI_CODING_AGENT_DIR")):
+            with self.subTest(unresolvable=var):
+                lines = self.doctor("--only", f"{h},opencode", env={var: bad}, rc=1)
+                self.assertTrue(self.found(lines, "ERROR", h), lines)
+                self.assert_line(lines, "PASS", "opencode", "managed links")
+                self.assertNotIn("nosuchuser", "".join(lines))
+
+        # Each broken harness is reported without hiding the healthy ones.
+        for h, link, item in (
+            ("antigravity", ".agents/skills/handoff", "skills/handoff"),
+            ("claude", ".claude/agents/implementer.md", "agents/implementer.md"),
+            ("codex", ".codex/AGENTS.md", "AGENTS.md"),
+            ("pi", ".pi/agent/skills/handoff", "skills/handoff"),
+            ("opencode", ".config/opencode/commands/ship-spec.md", "commands/ship-spec.md"),
+        ):
+            with self.subTest(broken=h), self.damaged(self.home / link):
+                lines = self.doctor(rc=1)
+                self.assert_line(lines, "ERROR", h, "managed links", "missing", item,
+                                 f"--dry-run --only {h}")
+                self.assertEqual(self.errors(lines), self.found(lines, "ERROR", h))
+                for other in every:
+                    if other != h:
+                        self.assert_line(lines, "PASS", other, "managed links")
+
+        claude = self.home / ".claude"
+        for link, reason, target in (
+            ("skills/handoff", "dangling", self.home / "nowhere"),
+            ("skills/handoff", "looping", claude / "skills" / "handoff"),
+            ("skills/handoff", "wrong target", self.repo / "skills" / "how"),
+            ("workflows/full-review-fanout.js", "wrong target", self.repo / "mcp.json"),
+        ):
+            with self.subTest(link=link, reason=reason), self.damaged(claude / link):
+                (claude / link).symlink_to(target)
+                lines = self.doctor("--only", "claude", rc=1)
+                self.assert_line(lines, "ERROR", "claude", "managed links", reason, link)
+        for name in ("CLAUDE.md", "AGENTS.md", "REVIEW.md", "RTK.md"):
+            with self.subTest(replaced=name), self.damaged(claude / name):
+                (claude / name).write_text("mine")
+                lines = self.doctor("--only", "claude", rc=1)
+                self.assert_line(lines, "ERROR", "claude", "managed links", name)
+        with self.subTest("inaccessible"), self.unreadable(claude / "workflows"):
+            lines = self.doctor("--only", "claude", rc=1)
+            self.assert_line(lines, "ERROR", "claude", "managed links", "inaccessible",
+                             "workflows/full-review-fanout.js")
+
+        # A second checkout is a mismatch relative to the one invoked.
+        with self.subTest("second checkout"):
+            other = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, other)
+            shutil.copytree(self.repo, other, dirs_exist_ok=True)
+            lines = self.doctor(script=other / "scripts" / "sync.py", rc=1)
+            for h in every:
+                self.assert_line(lines, "ERROR", h, "managed links", "wrong target", "skills/handoff")
+            self.assertNotIn(str(other), "".join(lines))
+
+        for h, directory in (("claude", ".claude/skills"), ("codex", ".codex/skills"),
+                             ("antigravity", ".agents/skills")):
+            with self.subTest(stale=h):
+                stale = self.home / directory / "old-skill"
+                external = self.home / directory / "external-skill"
+                stale.symlink_to(self.repo / "skills" / "old-skill")
+                external.symlink_to(self.home / "elsewhere" / "external-skill")
+                lines = self.doctor("--only", h, rc=1)
+                self.assert_line(lines, "ERROR", h, "managed links", "stale", "skills/old-skill")
+                self.assertNotIn("external-skill", "".join(lines))
+                stale.unlink()
+                self.assertNotIn("external-skill", "".join(self.doctor("--only", h)))
+                external.unlink()
+
+        # Generated Antigravity plugin: presence and structure, not freshness.
+        plugin = self.home / ".gemini" / "config" / "plugins" / "dot-agents"
+        for name, item in (
+            ("rules/AGENTS.md", "AGENTS.md"),
+            ("skills/ship-spec/SKILL.md", "ship-spec"),
+            ("agents/implementer.md", "implementer"),
+            ("plugin.json", "plugin.json"),
+            ("mcp_config.json", "mcp_config.json"),
+        ):
+            with self.subTest(missing=name), self.damaged(plugin / name):
+                lines = self.doctor("--only", "antigravity", rc=1)
+                self.assert_line(lines, "ERROR", "antigravity", "missing", item)
+            with self.subTest(unreadable=name), self.unreadable(plugin / name):
+                lines = self.doctor("--only", "antigravity", rc=1)
+                self.assert_line(lines, "ERROR", "antigravity", "unreadable", item)
+        with self.subTest("stale bytes"):
+            (plugin / "rules" / "AGENTS.md").write_text("older text")
+            self.doctor("--only", "antigravity")
+
+        # Config files: each bad shape, without hiding independent checks.
+        deep = b"[" * 200_000 + b"]" * 200_000
+        configs = (
+            ("claude", self.home / ".claude" / "settings.json", "~/.claude/settings.json"),
+            ("claude", self.home / ".claude.json", "~/.claude.json"),
+            ("claude", self.repo / "mcp.json", "mcp.json"),
+            ("pi", self.home / ".pi" / "agent" / "mcp.json", "~/.pi/agent/mcp.json"),
+            ("opencode", self.home / ".config" / "opencode" / "opencode.json",
+             "~/.config/opencode/opencode.json"),
+            ("antigravity", plugin / "plugin.json", "plugin.json"),
+            ("antigravity", plugin / "mcp_config.json", "mcp_config.json"),
+        )
+        for h, path, label in configs:
+            for content, problem in (
+                (b"{bad", "invalid JSON"), (b"\xff\xfe{}", "invalid JSON"),
+                (b"[1, 2]", "wrong type"), (deep, ""),
+            ):
+                with self.subTest(config=label, content=content[:8]), self.damaged(path):
+                    path.write_bytes(content)
+                    lines = self.doctor("--only", f"{h},codex", rc=1)
+                    self.assert_line(lines, "ERROR", h, label, problem)
+                    self.assert_line(lines, "PASS", h, "managed links")
+                    self.assert_line(lines, "PASS", "codex", "managed links")
+            with self.subTest(config=label, content="directory"), self.damaged(path):
+                path.mkdir()
+                lines = self.doctor("--only", h, rc=1)
+                self.assert_line(lines, "ERROR", h, label, "not a regular file")
+            with self.subTest(config=label, content="fifo"), self.damaged(path):
+                os.mkfifo(path)
+                lines = self.doctor("--only", h, rc=1)
+                self.assert_line(lines, "ERROR", h, label, "not a regular file")
+        for h, path, label in configs[:5]:
+            with self.subTest(missing=label), self.damaged(path):
+                lines = self.doctor("--only", h, rc=1)
+                self.assert_line(lines, "ERROR", h, "config", label, "missing")
+        with self.subTest("bad repo mcp.json without consumers"), self.damaged(self.repo / "mcp.json"):
+            (self.repo / "mcp.json").write_text("{bad")
+            self.doctor("--only", "codex")
+        with self.subTest("legacy skills.json"):
+            legacy = self.home / ".gemini" / "config" / "skills.json"
+            legacy.write_text("{bad")
+            lines = self.doctor("--only", "antigravity", rc=1)
+            self.assert_line(lines, "ERROR", "antigravity", "skills.json", "invalid JSON")
+            legacy.unlink()
+
+        claude_settings, claude_json = configs[0][1], configs[1][1]
+        pi_json, opencode_json, agy_mcp = configs[3][1], configs[4][1], configs[6][1]
+        for h, path, data in (
+            ("claude", claude_settings, {"hooks": []}),
+            ("claude", claude_settings, {"hooks": {"PreToolUse": {}}}),
+            ("claude", claude_settings, {"hooks": {"PreToolUse": [1]}}),
+            ("claude", claude_settings, {"hooks": {"PreToolUse": [{"hooks": 1}]}}),
+            ("claude", claude_settings, {"hooks": {"PreToolUse": [{"hooks": [1]}]}}),
+            ("claude", claude_json, {"mcpServers": []}),
+            ("claude", self.repo / "mcp.json", {"mcpServers": []}),
+            ("pi", pi_json, {"mcpServers": 1}),
+            ("opencode", opencode_json, {"mcp": []}),
+            ("opencode", opencode_json, {"mcp": {"servers": []}}),
+            ("antigravity", agy_mcp, {"mcpServers": []}),
+        ):
+            with self.subTest(nested=data, harness=h), self.damaged(path):
+                path.write_text(json.dumps(data))
+                lines = self.doctor("--only", h, rc=1)
+                self.assert_line(lines, "ERROR", h, "wrong type")
+
+        warnings = len(self.found(self.doctor("--only", "claude"), "WARN", "claude"))
+        for event_value in ([1], 5):
+            with self.subTest("malformed group in an event sync does not write", value=event_value):
+                original = claude_settings.read_bytes()
+                data = json.loads(original)
+                data["hooks"]["PostToolUse"] = event_value
+                claude_settings.write_text(json.dumps(data))
+                lines = self.doctor("--only", "claude")
+                self.assertGreater(len(self.found(lines, "WARN", "claude")), warnings, lines)
+                self.assertEqual(self.errors(lines), [])
+                claude_settings.write_bytes(original)
+
+        # Merged MCP entries are compared by equality; unrelated ones are not looked at.
+        for h, path, keys in (
+            ("claude", claude_json, ("mcpServers",)),
+            ("pi", pi_json, ("mcpServers",)),
+            ("opencode", opencode_json, ("mcp", "servers")),
+        ):
+            original = path.read_bytes()
+            for change, rc in (("extra", 0), ("changed", 1), ("removed", 1)):
+                with self.subTest(mcp=h, change=change):
+                    data = json.loads(original)
+                    servers = data
+                    for key in keys:
+                        servers = servers[key]
+                    if change == "extra":
+                        servers["my-own"] = {"command": "x", "env": {"TOKEN": "s3cret"}}
+                    elif change == "changed":
+                        servers["playwright"]["extra"] = "s3cret"
+                    else:
+                        del servers["playwright"]
+                    path.write_text(json.dumps(data))
+                    lines = self.doctor("--only", h, rc=rc)
+                    if rc:
+                        self.assert_line(lines, "ERROR", h, "config",
+                                         "managed MCP entries missing or out of date")
+                    for leak in ("playwright", "huggingface", "my-own", "s3cret"):
+                        self.assertNotIn(leak, "".join(lines))
+                    path.write_bytes(original)
+        with self.subTest("antigravity entries need not be fresh"), self.damaged(agy_mcp):
+            agy_mcp.write_text(json.dumps({"mcpServers": {
+                "huggingface": {"url": "https://old.invalid"}, "playwright": {"command": "old"}}}))
+            self.doctor("--only", "antigravity")
+        with self.subTest("antigravity entries must be present"), self.damaged(agy_mcp):
+            agy_mcp.write_text(json.dumps({"mcpServers": {}}))
+            self.assertTrue(self.found(self.doctor("--only", "antigravity", rc=1), "ERROR", "antigravity"))
+
+        # Agent names and skips follow the generator.
+        self.fresh_home()
+        (self.repo / "agents" / "file-stem.md").write_text("---\nname: renamed\n---\nbody\n")
+        (self.repo / "agents" / "skipped.md").write_text("---\nname: ../skipped\n---\nbody\n")
+        self.sync("--only", "antigravity")
+        self.doctor("--only", "antigravity")
+
+        # Overrides outside HOME, relative to the caller's directory or to ~.
+        self.fresh_home()
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        (out / "work").mkdir()
+        env = {"CLAUDE_CONFIG_DIR": "../cc", "CODEX_HOME": "../cx", "PI_CODING_AGENT_DIR": "../pi"}
+        only = ("--only", "claude,codex,pi")
+        self.sync(*only, env=env, cwd=out / "work")
+        lines = self.doctor(*only, env=env, cwd=out / "work")
+        self.assertEqual(self.errors(lines), [])
+        # Literal ~/.claude references are not covered by a custom root.
+        self.assert_line(lines, "WARN", "claude", "ship-spec", "~/.claude/commands/orchestrate.md")
+        self.assert_line(lines, "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
+        (out / "cc" / "TASK-CONTEXT.md").write_text("x")
+        self.assert_line(self.doctor(*only, env=env, cwd=out / "work"),
+                         "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        self.assertEqual(len(self.errors(self.doctor(*only, env=env, cwd=elsewhere, rc=1))), 3)
+        for path, label in (
+            (out / "cc" / "settings.json", "$CLAUDE_CONFIG_DIR/settings.json"),
+            (out / "cc" / ".claude.json", "$CLAUDE_CONFIG_DIR/.claude.json"),
+            (out / "pi" / "mcp.json", "$PI_CODING_AGENT_DIR/mcp.json"),
+        ):
+            with self.subTest(label=label), self.damaged(path):
+                path.write_text("{bad")
+                lines = self.doctor(*only, env=env, cwd=out / "work", rc=1)
+                self.assertTrue([x for x in lines if label in x and "invalid JSON" in x], lines)
+                self.assertNotIn(str(out), "".join(lines))
+        self.sync("--only", "codex", env={"CODEX_HOME": "~/cx2"})
+        self.doctor("--only", "codex", env={"CODEX_HOME": "~/cx2"})
+
+        # #40: parents linked to the sources are a valid installation.
+        self.fresh_home()
+        (self.home / ".claude").mkdir()
+        for name in ("skills", "agents", "commands", "workflows"):
+            (self.home / ".claude" / name).symlink_to(self.repo / name)
+        self.sync("--only", "claude")
+        self.assert_line(self.doctor("--only", "claude"), "PASS", "claude", "managed links")
+
+        # Pi: links broken by moving the checkout are errors, the user's own paths are not.
+        self.fresh_home()
+        old = self.home / "old-checkout"
+        shutil.copytree(self.repo, old)
+        self.sync("--only", "pi", script=old / "scripts" / "sync.py")
+        new = self.home / "new-checkout"
+        old.rename(new)
+        lines = self.doctor("--only", "pi", script=new / "scripts" / "sync.py", rc=1)
+        for item in ("skills/handoff", "AGENTS.md", "prompts"):
+            self.assert_line(lines, "ERROR", "pi", "managed links", item)
+        self.assertEqual(self.found(lines, "WARN", "pi", "user-owned"), [])
+
+        self.fresh_home()
+        self.sync("--only", "pi")
+        pi = self.home / ".pi" / "agent"
+        for label, make in (
+            ("files", lambda: ((pi / "AGENTS.md").write_text("mine"), (pi / "prompts").mkdir())),
+            ("external links", lambda: (
+                (pi / "AGENTS.md").symlink_to(self.home / "unrelated" / "AGENTS.md"),
+                (pi / "prompts").symlink_to(self.home / "old" / "custom-commands"))),
+        ):
+            with self.subTest(custom=label), self.damaged(pi / "AGENTS.md"), self.damaged(pi / "prompts"):
+                make()
+                lines = self.doctor("--only", "pi")
+                for name in ("AGENTS.md", "prompts"):
+                    self.assert_line(lines, "WARN", "pi", name, "user-owned")
+
+    def test_doctor_read_only(self):
+        def tempdir(prefix=None):
+            path = Path(tempfile.mkdtemp(prefix=prefix))
+            self.addCleanup(shutil.rmtree, path)
+            return path
+
+        base, scratch = tempdir(), tempdir()
+        out = tempdir("CANARY-override-")
+        repo = base / "it's a repo"
+        shutil.copytree(self.repo, repo)
+        self.repo = repo
+        cc = out / "cc"
+        env = {
+            "CLAUDE_CONFIG_DIR": str(cc), "CODEX_HOME": str(out / "cx"),
+            "PI_CODING_AGENT_DIR": str(out / "pi"),
+            "DOT_AGENTS_BLOCKLIST": str(out / "blocklist"),
+            "AUDIT_MARKER": str(scratch / "trapped"), "PYTHONDONTWRITEBYTECODE": "",
+        }
+        (out / "blocklist").write_text("CANARY_blocklist\n")
+        cc.mkdir()
+        for name in ("skills", "agents", "commands", "workflows"):
+            (cc / name).symlink_to(repo / name)
+        self.sync(env=env)
+
+        git_env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                   "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        for args in (("init", "-q"), ("config", "core.hooksPath", "other-hooks")):
+            subprocess.run(["git", "-C", str(repo), *args], env=git_env, check=True)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "blocked-patterns").write_text("stale mirror\n")
+
+        # Running or importing a hook would leave this marker.
+        ran = scratch / "hook-ran"
+        inert = f"open({str(ran)!r}, 'w').close()\n"
+        for path in (repo / "scripts" / "git_identity_hook.py",
+                     repo / "scripts" / "secret_mention_hook.py", out / "user_hook.py"):
+            path.write_text(inert)
+
+        private = [self.home / ".claude" / name for name in (
+            "TASK-CONTEXT.md", "hooks/pr_post_guard.py", "hooks/block-destructive-git.py",
+            "hooks/pr_code_container.py", "evals/stage.sh", "skills/claude-sync/SKILL.md")]
+        for path in private:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("CANARY_private\n" + inert)
+
+        def change(path, update):
+            data = json.loads(path.read_text())
+            update(data)
+            path.write_text(json.dumps(data))
+
+        def hook(command, event="PreToolUse"):
+            return lambda d: d["hooks"].setdefault(event, []).append(
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]})
+
+        server = {"command": "CANARY_command", "env": {"TOKEN": "CANARY_token"}}
+        change(cc / ".claude.json", lambda d: d["mcpServers"].update(CANARY_server=server))
+        change(out / "pi" / "mcp.json", lambda d: d["mcpServers"].update(CANARY_server=server))
+        opencode = self.home / ".config" / "opencode" / "opencode.json"
+        change(opencode, lambda d: d["mcp"]["servers"].update(CANARY_server=server))
+        (self.home / ".gemini" / "config" / "skills.json").write_text(
+            json.dumps({"entries": [{"path": "/CANARY_entry"}]}))
+        settings = cc / "settings.json"
+        change(settings, lambda d: d.update(env={"TOKEN": "CANARY_setting"}))
+        change(settings, hook(f"python3 {out / 'user_hook.py'} CANARY_argument"))
+        change(settings, lambda d: d["hooks"].update(CANARY_event=[]))
+
+        # sys.addaudithook sees what the real process tries, however it is spelled.
+        launcher = scratch / "launcher.py"
+        launcher.write_text(
+            "import os, runpy, sys\n"
+            "MARKER = os.environ['AUDIT_MARKER']\n"
+            "TRAPPED = ('subprocess.', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn',\n"
+            "           'os.fork', 'socket.')\n"
+            "def trap(event, args):\n"
+            "    if event.startswith(TRAPPED):\n"
+            "        fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)\n"
+            "        os.write(fd, event.encode())\n"
+            "        os._exit(97)\n"
+            "sys.addaudithook(trap)\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+
+        def launch(*args):
+            return self.sync(str(repo / "scripts" / "sync.py"), *args, env=env,
+                             script=launcher, ok=False, timeout=60)
+
+        trapped = scratch / "trapped"
+        r = launch("--only", "codex")
+        self.assertEqual(r.returncode, 97, r.stdout + r.stderr)
+        self.assertIn("subprocess.Popen", trapped.read_text())
+        trapped.unlink()
+
+        def snapshot():
+            seen = {}
+            for root in (self.home, out, base):
+                paths = [root]
+                for top, dirs, files in os.walk(root):
+                    paths += [Path(top) / name for name in dirs + files]
+                for path in paths:
+                    st = path.lstat()
+                    content = None
+                    if path.is_symlink():
+                        content = os.readlink(path)
+                    elif path.is_dir():
+                        content = sorted(os.listdir(path))
+                    elif path.is_file():
+                        content = path.read_bytes()
+                    seen[path] = (st.st_mode, st.st_ino, st.st_mtime_ns, content)
+            return seen
+
+        def diagnose(rc):
+            before = snapshot()
+            r = launch("--doctor")
+            self.assertFalse(trapped.exists(), trapped.exists() and trapped.read_text())
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+            self.assertFalse(ran.exists(), "a hook was run or imported")
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(r.stderr, "")
+            for leak in ("CANARY", str(repo), str(self.home)):
+                self.assertNotIn(leak, r.stdout + r.stderr)
+            return r.stdout.splitlines()
+
+        with self.subTest("passing"):
+            lines = diagnose(0)
+            self.assertEqual(self.errors(lines), [])
+            self.assert_line(lines, "PASS", "claude", "managed links")
+
+        for path in private:
+            path.unlink()
+        change(settings, hook('"$CANARY_RUNNER" CANARY_opaque'))
+        change(settings, lambda d: d["hooks"].update(CANARY_event=[1]))
+        with self.subTest("warning"):
+            lines = diagnose(0)
+            self.assertEqual(self.errors(lines), [])
+            self.assert_line(lines, "WARN", "claude", "not verified")
+            self.assert_line(lines, "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
+
+        change(settings, hook("python3 /nonexistent/CANARY_missing.py"))
+        change(settings, lambda d: d["hooks"].update(CANARY_event=[]))
+        change(settings, hook("python3 /nonexistent/CANARY_missing.py", event="CANARY_event"))
+        change(cc / ".claude.json",
+               lambda d: d["mcpServers"].update(playwright={"command": "CANARY_changed"}))
+        opencode.write_text("{CANARY_invalid")
+        link = out / "cx" / "AGENTS.md"
+        link.unlink()
+        link.symlink_to("/nonexistent/CANARY_target")
+        with self.subTest("failing"):
+            lines = diagnose(1)
+            self.assert_line(lines, "ERROR", "claude", "user hook")
+            self.assert_line(lines, "ERROR", "claude", "managed MCP entries")
+            self.assert_line(lines, "ERROR", "codex", "managed links", "AGENTS.md")
+            self.assert_line(lines, "ERROR", "opencode", "invalid JSON")
+            self.assert_line(lines, "PASS", "pi", "managed links")
 
 
 class GitIdentityHookTest(unittest.TestCase):
