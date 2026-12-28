@@ -1186,11 +1186,17 @@ class GitIdentityHookTest(unittest.TestCase):
                        f'exec "{shutil.which("git")}" "$@"\n')
         old.chmod(0o755)
         self.env["PATH"] = f"{old.parent}{os.pathsep}{self.env['PATH']}"
-        self.home_config({".gitconfig": "[include]\n\tpath = id\n", "id": f"[user]\n\temail = {ME}\n"})
-        self.pre_push(self.line(good))
-        self.assert_mismatch(foreign)
-        self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
-        self.assertEqual(self.run_hook("SessionStart", cwd=self.work), "")
+        self.g("config", "user.email", OTHER)  # a repo value never counts
+        user = f"[user]\n\temail = {ME}\n"
+        for case, files in (("include", {".gitconfig": "[include]\n\tpath = id\n", "id": user}),
+                            ("xdg beside gitconfig", {".gitconfig": "[init]\n\tdefaultBranch = main\n",
+                                                      ".config/git/config": user})):
+            with self.subTest(case):
+                self.home_config(files)
+                self.pre_push(self.line(good))
+                self.assert_mismatch(foreign)
+                self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
+                self.assertEqual(self.run_hook("SessionStart", cwd=self.work), "")
         self.home_config({})
         self.assertIn("set global user.email", self.pre_push(self.line(good), code=1))
 

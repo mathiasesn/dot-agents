@@ -39,7 +39,11 @@ def global_email(cwd, env=None):
                               capture_output=True, check=False, env={**os.environ, **(env or {})})
     r = config("-z", "--show-scope", "--get-all")
     if r.returncode == 129:  # git before 2.26 has no --show-scope
-        return config("--global").stdout.strip()
+        r = config("--global")
+        if r.returncode == 1:  # --global skips the XDG file when ~/.gitconfig exists
+            xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+            r = config("--file", os.path.join(xdg, "git", "config"))
+        return r.stdout.strip()
     out = r.stdout.split(b"\0")
     # -z output is scope, NUL, value, NUL: the last global value wins
     values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
