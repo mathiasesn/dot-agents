@@ -215,6 +215,7 @@ class RecallTests(unittest.TestCase):
             self.row("yes", cwd=self.other),
             self.row("", toolUseResult={"answers": {"Which?": "SQLite"}}),
             self.row("done", origin={"kind": "task-notification"}, promptSource="system"),
+            self.row("look at this", origin={"kind": "peer"}, promptSource="system", isMeta=True),
         )
         for reply in replies:
             with self.subTest(reply):
@@ -265,6 +266,18 @@ class RecallTests(unittest.TestCase):
                     self.assertEqual("- #7 " in self.recall("--topic", "csv", live=True)[1], listed)
         self.log("a", self.row("go", gitBranch="HEAD"))
         self.assertNotIn("branches:", self.recall()[1])
+
+    def test_a_line_after_a_secret_is_not_masked_with_it(self):
+        said = "Set --password hunter2\nand pushed fix/login. Should I open the PR?"
+        self.log("a", self.row(said), self.row(said, kind="assistant"))
+        shown = "Set --password [masked] and pushed fix/login. Should I open the PR?"
+        for args in ((), ("--topic", "pushed"), ("--session", "a"), ("--limit", "0")):
+            with self.subTest(args):
+                self.assertIn(shown, self.recall(*args)[1])
+                self.assertNotIn("hunter2", self.recall(*args)[1])
+                self.assertNotRegex(self.recall(*args)[1], r"\[masked\]\W*\n")
+        self.log("a", self.row("hello"), {"type": "ai-title", "aiTitle": said})
+        self.assertIn(f"  {shown}\n", self.recall()[1])
 
     def test_a_topic_can_be_the_name_of_a_secret(self):
         self.log("a", self.row("the login token is expired after an hour, send it as --api-key abc"))
@@ -802,6 +815,11 @@ class RecallTests(unittest.TestCase):
         self.git("worktree", "add", "-q", str(self.tmp / "deleted"), "-b", "deleted")
         shutil.rmtree(self.tmp / "deleted")
         self.assertIn(str(self.tmp / "deleted"), r.worktrees()[0])
+        # Nor does one that git can no longer read vanish.
+        self.git("worktree", "add", "-q", str(self.tmp / "broken"), "-b", "broken")
+        (self.tmp / "broken/.git").write_text("gitdir: /nonexistent")
+        self.fake_gh()
+        self.assertRegex(self.recall(live=True)[1], r"/broken: git status failed")
 
     def test_a_failed_worktree_list_is_said(self):
         self.log("a", self.row("hello there"))
@@ -1101,10 +1119,16 @@ class RecallTests(unittest.TestCase):
             self.assertEqual(r.live_worktrees(trees, []), ["- stashed work NOT checked, git stash list failed"])
 
     def test_masking_never_cuts_the_topic_off(self):
-        self.assertIn("export", r.around("pwd=a pwd=b fix export", re.compile("export"), 240))
         # Masked before it is cut: the end of a token alone would not be recognised.
-        text = f"{'x ' * 300}ghp_{'a1B2' * 9} {'y' * 50} export"
-        self.assertNotIn("a1B2", r.around(text, re.compile("export"), 240))
+        cut = f"{'x ' * 300}ghp_{'a1B2' * 9} {'y' * 50} export"
+        for name, text in (("short", "pwd=a pwd=b fix export"), ("cut", cut)):
+            for args in ((), ("--session", name)):
+                with self.subTest(name, args=args):
+                    self.log(name, self.row(text), self.row(text, kind="assistant"))
+                    out = self.recall("--topic", "export", *args)[1]
+                    self.assertRegex(out, r"USER: .*export")
+                    self.assertNotIn("a1B2", out)
+                    self.log(name)
 
     def test_timeline_shows_what_a_summary_left_to_do(self):
         start = "1. Primary Request: the start " + "x " * 3000 + "7. Pending Tasks: quoted "

@@ -66,7 +66,8 @@ LINE = re.compile(
 VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
-SECRET_NAME = r"(?:password|passwd|passphrase|(?<=[_-])pass(?![A-Za-z])|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+SECRET_NAME = r"(?:password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+COOKIE = r"(?:\"[^\"\n]*\"|[^\s;\"'`]+)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
@@ -88,7 +89,7 @@ SECRET = re.compile(
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
     r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p\s*"
     r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+|[!&][\w/-]+[ \t]+)?)(?=\S))|://[^/\s:@]*:(?!\d{1,5}[\"'`?#,;)>\]}])[^/\s]+@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?<=aws_secret_access_key )\S{16,}|(?<=aws_session_token )\S{16,}|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)[^\s;\"'`]+(?:;\s*[^\s;=\"']+=[^\s;\"'`]*)*",
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+|[!&][\w/-]+[ \t]+)?)(?=\S))|://(?!(?:localhost|[\w-]+\.[\w.-]+):\d{1,5}[?#,;)\]}])[^/\s:@]*:(?!\d{1,5}[\"'`>])[^/\s]+@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?<=aws_secret_access_key )\S{16,}|(?<=aws_session_token )\S{16,}|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -156,7 +157,7 @@ def bare_end(text: str, start: int, limit: int) -> int:
     if not depth and cut == limit:
         return at
     # Too long to follow, or a bracket that never closes: the line when it has strings, else the first word.
-    return (LINE if re.compile("[\"'`]").search(text, start, at) else re.compile(r"\S+")).match(text, start, limit).end()
+    return (LINE if re.compile("[^\n]{0,2000}?[\"'`]").match(text, start, limit) else re.compile(r"\S+")).match(text, start, limit).end()
 
 
 def value_end(text: str, label: re.Match) -> int:
@@ -169,7 +170,7 @@ def value_end(text: str, label: re.Match) -> int:
     opened = [quote for quote in QUOTED.findall(before) if len(quote) == 1] if re.search("[\"'`]", before) else []
     closing = re.compile(r"(?<!\\)" + opened[-1]).search(text, start + 1, start + VALUE_CHARS) if opened else None
     limit = closing.start() if closing else len(text)
-    if opened and text[start] == opened[-1] and text[start - 1] == "=" and not re.compile(r"\w").match(text, start + 1):
+    if opened and text[start] == opened[-1] and text[start - 1] == "=" and re.compile(r"[\s+.&,;:)\]}|]|\Z").match(text, start + 1):
         # That string ends right after the label: "?token=" + "x".
         end, limit = start + 1, len(text)
     elif closing and (text[start - 1] == "`" or re.search(r"[\"'`][\w-]*=\Z", before)):

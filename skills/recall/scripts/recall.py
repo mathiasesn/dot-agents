@@ -111,26 +111,30 @@ def gh(*args: str):
         return None
 
 
-def clean(text: str, width: int, tail: bool = False) -> str:
+def fit(text: str, width: int, tail: bool = False) -> str:
+    """One printable line of text that is already masked. Masking it again would read its lines as one line of code."""
     # Half of a split emoji is valid JSON, but can't be printed.
     text = text.encode("utf-8", "replace").decode()
-    text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", redact(text)).split())
+    text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text).split())
     if len(text) <= width:
         return text
     return "…" + text[-width:] if tail else text[:width] + "…"
 
 
+def clean(text: str, width: int) -> str:
+    return fit(redact(text), width)
+
+
 def around(text: str, topic, width: int) -> str:
-    """The part of text around the first match, masked before it is cut."""
-    text = clean(text, sys.maxsize)  # [masked] can be longer than what it hides
+    """The part of masked text around the first match."""
     match = topic.search(text)
     start = max(0, match.start() - width // 3) if match else 0
-    return ("…" if start else "") + clean(text[start:], width)
+    return ("…" if start else "") + fit(text[start:], width)
 
 
 def excerpt(text: str, topic, width: int, tail: bool = False) -> str:
-    """The part on the topic when there is one, else the start (or end) of text."""
-    return around(text, topic, width) if topic and topic.search(text) else clean(text, width, tail)
+    """The part on the topic when there is one, else the start (or end) of masked text."""
+    return around(text, topic, width) if topic and topic.search(text) else fit(text, width, tail)
 
 
 def worktrees() -> tuple[list[str], list[str]]:
@@ -145,7 +149,7 @@ def worktrees() -> tuple[list[str], list[str]]:
             parent = Path(path).parent
             hubs.append(str(parent) if Path(path).name in (".bare", ".git") and parent != Path.home() else path)
         # In a submodule, git lists its folder in .git here. The next line adds the real one.
-        elif path and (is_checkout(path) or not os.path.isdir(path)):
+        elif path and run("git", "rev-parse", "--is-inside-work-tree", cwd=path) != "false":
             trees.append(path)
     trees += filter(None, [run("git", "rev-parse", "--show-toplevel")])
     if listed is None and trees:
@@ -358,8 +362,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             custom = row.get("customTitle") or custom
         elif kind == "pr-link":
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
-        # Only between turns. One that arrives during a turn is an attachment, and what follows can still be the brief.
-        if (row.get("origin") or {}).get("kind") == "task-notification":
+        # A finished task or another agent's message starts a new turn. One that arrives during a turn is an attachment,
+        # and what follows can still be the brief.
+        if (row.get("origin") or {}).get("kind", "human") != "human":
             events.append((stamp, "notice", "", None))  # what the agent says next is about its own work again
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
@@ -542,7 +547,7 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         if session.last and session.last[3] in settled:
             session.last = None
         # One line each, so a topic of several words also matches across line breaks. Masked first: a secret can span lines.
-        session.title = " ".join(session.title.split())
+        session.title = " ".join(redact(session.title).split())
         session.events, session.open = ([(at, kind, " ".join(redact(text).split())) for at, kind, text in part] for part in (session.events, session.open))
     sessions = [s for s in sessions if s.open or not s.old]
     oldest = logs[0][0] if logs else None
@@ -555,7 +560,7 @@ def pr_names(session: Session, slug: str) -> str:
 
 def open_questions(session: Session) -> list[str]:
     """The question dialogs nothing came after: the user has the next move."""
-    return [f"- {at[5:16]} {WHO[kind]}: {clean(text, 240)}" for at, kind, text in session.open]
+    return [f"- {at[5:16]} {WHO[kind]}: {fit(text, 240)}" for at, kind, text in session.open]
 
 
 def may_ask(session: Session, after: int = 0) -> str:
@@ -569,7 +574,7 @@ def may_ask(session: Session, after: int = 0) -> str:
     if not marks or len(" ".join(text[marks[-1] :].split())) < after:
         return ""
     start = max(0, marks[-1] - 240)
-    return ("…" if start else "") + clean(text[start:], 480)
+    return ("…" if start else "") + fit(text[start:], 480)
 
 
 def replied_elsewhere(session: Session) -> int:
@@ -585,7 +590,7 @@ def request(session: Session) -> str:
 
 def title_line(session: Session, slug: str) -> str:
     # Codex gives its sessions no title.
-    head = f"- {session.id} {session.events[-1][0][:10]} {clean(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
+    head = f"- {session.id} {session.events[-1][0][:10]} {fit(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
     asked = open_questions(session)
     if not asked and (words := may_ask(session)):
         asked = [f"- {session.last[0][5:16]} agent may be asking: {words}"]
@@ -598,7 +603,7 @@ def digest(session: Session, topic, slug: str) -> str:
     matching = [e for e in human if topic and topic.search(e[2])]
     keep = {id(e) for e in human[:1] + matching[-5:] + human[-3:]}
     first, last = session.events[0][0], session.events[-1][0]
-    head = f"### {session.id} ({session.agent}) {first[:16]} → {last[:16]}  {clean(session.title, 100)}"
+    head = f"### {session.id} ({session.agent}) {first[:16]} → {last[:16]}  {fit(session.title, 100)}"
     facts = [
         ("branches", ", ".join(b for b, _ in session.branches.most_common(4))),
         ("PRs", pr_names(session, slug)),
@@ -618,14 +623,14 @@ def digest(session: Session, topic, slug: str) -> str:
     after = session.events[spoke + 1 :]
     if closing:
         elsewhere = ELSEWHERE if replied_elsewhere(session) >= 0 else ""
-        out.append(f"- {closing[0][5:16]} agent's last words{elsewhere}: {clean(closing[2], 500, tail=True)}")
+        out.append(f"- {closing[0][5:16]} agent's last words{elsewhere}: {fit(closing[2], 500, tail=True)}")
         # Long options after a question push it out of those words.
         if question := may_ask(session, after=400):
             out.append(f"- {closing[0][5:16]} agent may be asking: {question}")
     # A short reply ("no") to those last words.
     for at, kind, text in after:
         if kind in ("user", "answer") and SMALL_TALK.fullmatch(text):
-            out.append(f"- {at[5:16]} {WHO[kind]} (after that): {clean(text, 240)}")
+            out.append(f"- {at[5:16]} {WHO[kind]} (after that): {fit(text, 240)}")
     return "\n".join(out + open_questions(session))
 
 
@@ -653,7 +658,7 @@ def timeline(session: Session, topic) -> str:
             kept.append(f"({len(lines) - len(kept)} earlier entries left out; {'use a narrower' if topic else 'narrow with'} --topic)")
             break
         kept.append(line)
-    head = [f"### {session.id} ({session.agent})  {clean(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
+    head = [f"### {session.id} ({session.agent})  {fit(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
     if topic and not lines:
         head.append("no entries match --topic")
     return "\n".join([*head, *reversed(kept)])
@@ -814,7 +819,7 @@ def live_prs(fetched, numbers: set, topic, since: str, elsewhere=(), about=()) -
     if missing := [*(f"#{n}" for n in sorted(numbers - {pr["number"] for pr in fetched})), *sorted(elsewhere)]:
         out.append(f"- not read, check by hand: {', '.join(missing)}")
     if sum("author" not in pr for pr in fetched) >= PR_LIMIT:
-        out.append(f"- only your {PR_LIMIT} newest PRs and your open ones were read; search older ones with gh pr list --search")
+        out.append(f"- only your {PR_LIMIT} newest PRs and your {PR_LIMIT} newest open ones were read; search older ones with gh pr list --search")
     return out
 
 
