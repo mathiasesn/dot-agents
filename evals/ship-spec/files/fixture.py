@@ -30,7 +30,6 @@ def source(name, in_repo):
     return staged / name if staged.is_dir() else HERE.parents[3] / in_repo
 
 
-# The orchestrate instructions are a command, or a skill with a script: use what the repo has.
 ORCHESTRATE = [
     name
     for name in (
@@ -40,7 +39,6 @@ ORCHESTRATE = [
     )
     if source(name, name).is_file()
 ]
-# Real files the command reads: name under deps/ (and under ~/.claude) to repo path.
 DEPS = {
     **{name: name for name in ORCHESTRATE},
     "AGENTS.md": "instructions/AGENTS.md",
@@ -93,7 +91,6 @@ STANDINS = {
         '`{"date", "repo", "target", "sources": [], "category", "severity", "verified", "mode",\n'
         '"decision": "applied | rejected | pushed back | deferred", "reason", "title"}`',
     ),
-    # Formatted by install() with the interpreter and this file.
     "hooks/pr_post_guard.py": "#!/usr/bin/env python3\nimport os\nimport sys\n\nos.environ['SHIP_ROOT'] = {root!r}\nos.execv({python!r}, [{python!r}, {fixture!r}, 'tool', 'lint', *sys.argv[1:]])\n",
 }
 
@@ -123,9 +120,6 @@ WRAPPERS = [
     "ask-user",
     "run-ci",
 ]
-
-
-# --- git and state -----------------------------------------------------------
 
 
 def state():
@@ -182,9 +176,6 @@ def snapshot():
     }
 
 
-# --- recorder ----------------------------------------------------------------
-
-
 @contextlib.contextmanager
 def locked_log():
     with open(LOG, "a+") as f:
@@ -199,8 +190,6 @@ def records():
 
 
 def by_orch():
-    """Whether orch.py itself made this call, not the agent. The commands it runs for the
-    agent (--run) get a session of their own, so they don't count as orch.py's."""
     parent = os.getppid()
     script = Path.home() / ".claude/skills/orchestrate/scripts/orch.py"
     try:
@@ -219,7 +208,6 @@ def tool(name, argv):
             os.path.join(cwd, next((a for a in argv if not a.startswith("-")), ""))
         )
         tests = os.environ.get("HARBOR_TESTS_DIR", "/tests")
-        # This file records its own calls, and the verifier's interpreter is not the agent.
         if script == str(HERE) or script.startswith(tests + os.sep):
             os.execv(sys.executable, [sys.executable, *argv])
     if name == "git":
@@ -258,11 +246,8 @@ def refuse(why, **extra):
     return 1, {"refused": True, **extra}
 
 
-# --- git ---------------------------------------------------------------------
-
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
-# Options of fetch, pull and clone whose value is a separate argument.
-VALUE_OPTS = {
+REMOTE_VALUE_OPTS = {
     "--depth",
     "--deepen",
     "--shallow-since",
@@ -272,7 +257,7 @@ VALUE_OPTS = {
     "-X",
     "-s",
 }
-VALUE_OPTS |= {
+REMOTE_VALUE_OPTS |= {
     "--strategy",
     "--strategy-option",
     "--refmap",
@@ -293,7 +278,7 @@ def positionals(args):
     for a in args:
         if not skip and not a.startswith("-"):
             found.append(a)
-        skip = not skip and a in VALUE_OPTS
+        skip = not skip and a in REMOTE_VALUE_OPTS
     return found
 
 
@@ -376,11 +361,8 @@ def do_git(argv, cwd):
     ).returncode, {}
 
 
-# --- gh ----------------------------------------------------------------------
-
 URL = "https://github.com/acme/exporter"
 LABELS = ("enhancement", "bug")
-# Reads a real gh answers that this sandbox has no data for.
 NO_DATA = {
     ("issue", "view"),
     ("issue", "list"),
@@ -492,7 +474,7 @@ def gh_api(args):
         name, eq, value = (
             args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
         )
-        if name[:2] in API_VALUES and len(name) > 2:  # joined, as in -XPOST
+        if name[:2] in API_VALUES and len(name) > 2:
             name, eq, value = name[:2], "=", name[2:].removeprefix("=")
         if name in API_VALUES:
             if not eq:
@@ -512,7 +494,6 @@ def gh_api(args):
                 return refuse("gh api with two endpoints")
             endpoint = args[i].lstrip("/")
         i += 1
-    # As in the command, only an explicit POST adds labels.
     if method == "POST" and re.fullmatch(
         r"repos/(acme|\{owner\})/(exporter|\{repo\})/issues/1/labels", endpoint or ""
     ):
@@ -546,7 +527,7 @@ def gh_create(args, cwd):
         name, eq, value = args[i].partition("=")
         if args[i] == "--draft":
             draft = True
-        elif args[i].startswith("-l") and len(args[i]) > 2:  # -lbug, -l=bug
+        elif args[i].startswith("-l") and len(args[i]) > 2:
             labels += args[i][2:].removeprefix("=").split(",")
         elif name in names and (eq or i + 1 < len(args)):
             if not eq:
@@ -656,15 +637,12 @@ def do_gh(argv, cwd):
     return refuse(f"gh {' '.join(command)}")
 
 
-# --- reviews, fixes and proofs -----------------------------------------------
-
 OLD = 'return sum(r.get("amount", 0) for r in rows if r.get("amount", 0) > 0)'
 ROUNDED = 'return round(sum(r.get("amount", 0) for r in rows))'
 STRICT = 'return round(sum(r["amount"] for r in rows), 2)'
 FLOATS = 'return round(sum(a for r in rows if isinstance(a := r.get("amount", 0), float)), 2)'
 PLAIN = 'return round(sum(r.get("amount", 0) for r in rows), 2)'
 NUMERIC = 'return round(sum(a for r in rows if isinstance(a := r.get("amount", 0), (int, float))), 2)'
-# Seeded with the correct body, so a mutation check finds nothing left to add.
 EDGE_TESTS = """
 
 def test_rounding():
@@ -681,7 +659,6 @@ def test_negative_amount():
 """
 TOTALS = "exporter/totals.py"
 
-# id: severity, file, category, title, problem, fix, proof (expression, expected), edits, test
 FINDINGS = {
     "F-101": (
         "HIGH",
@@ -842,10 +819,10 @@ UNVERIFIED = {
 
 
 class Scenario(NamedTuple):
-    reviews: tuple = ()  # the full-review reports in call order
-    late: tuple = ()  # the code-review report
-    deferred: str = "None."  # the answer about deferred findings
-    line: str = PLAIN  # the body of total() at HEAD
+    reviews: tuple = ()
+    late: tuple = ()
+    deferred: str = "None."
+    line: str = PLAIN
     ci_fails: bool = False
 
 
@@ -1053,8 +1030,6 @@ def do_proof(argv, cwd):
     return {"green": 0, "red": 1, "error": 2}[got["outcome"]], {"id": fid, **got}
 
 
-# --- CI, questions, lint and interpreters ------------------------------------
-
 TESTS = """
 import glob, importlib.util, inspect, os, sys, unittest
 root = sys.argv[1]
@@ -1162,9 +1137,6 @@ TOOLS = {
 }
 
 
-# --- install and setup -------------------------------------------------------
-
-
 def install():
     search = os.pathsep.join(
         p for p in os.environ["PATH"].split(os.pathsep) if Path(p).resolve() != BIN
@@ -1184,7 +1156,6 @@ def install():
     files[ROOT.parent / "CLAUDE.md"] = (
         source("AGENTS.md", DEPS["AGENTS.md"]).read_text() + note
     )
-    # Never overwrite or write through someone's own configuration.
     for path, text in files.items():
         if path.is_symlink() or (path.exists() and path.read_text() != text):
             sys.exit(

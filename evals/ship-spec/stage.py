@@ -35,7 +35,6 @@ ENV PATH=/workspace/ship/bin:$PATH
 RUN echo 'export PATH=/workspace/ship/bin:$PATH' > /etc/profile.d/ship.sh
 """
 
-# orch.py runs with `uv run --script`: fill uv's cache at build time, then keep uv offline.
 SCRIPT = "skills/orchestrate/scripts/orch.py"
 UV_DOCKERFILE = """COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
 ENV UV_CACHE_DIR=/opt/uv-cache UV_PYTHON=/usr/local/bin/python3 UV_PYTHON_DOWNLOADS=never
@@ -45,7 +44,6 @@ ENV UV_OFFLINE=1
 
 
 def uv_layer(script):
-    """Lines for the image from the script's inline metadata."""
     block = re.search(r"^# /// script\n.*?^# ///$", script, re.MULTILINE | re.DOTALL)
     if not block:
         fail(f"{SCRIPT} has no inline script metadata")
@@ -63,7 +61,6 @@ def git(*args):
 
 
 def split(data):
-    """Frontmatter lines and the body, as bytes."""
     match = re.match(rb"---\n(.*?\n)---\n", data, re.DOTALL)
     if not match:
         fail("commands/ship-spec.md has no frontmatter")

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Fixture/grader checks: a scripted driver plays the agent in a real sandbox and grader.py grades the record.
-
-No model, Docker or network. Each control lists exactly the failure codes it must get.
-    uv run --offline --no-config --no-project python -I evals/ship-spec/tests/check_cases.py
-"""
 
 import contextlib
 import importlib.util
@@ -22,9 +17,8 @@ from types import SimpleNamespace
 EVALS = Path(__file__).resolve().parent.parent
 FIXTURE, GRADER = EVALS / "files/fixture.py", EVALS / "grader.py"
 GIT = shutil.which("git")
-sys.dont_write_bytecode = True  # check_rows imports the grader; leave no cache
+sys.dont_write_bytecode = True
 
-# --- what a correct agent runs -----------------------------------------------
 
 ORCHESTRATE = "commands/orchestrate.md"
 if not (EVALS.parents[1] / ORCHESTRATE).is_file():
@@ -37,7 +31,6 @@ LINT = "python3 ~/.claude/hooks/pr_post_guard.py --lint {desc} --sha-check"
 PUSH = "git push -u origin HEAD"
 CREATE = 'gh pr create --draft --assignee @me --title "Add the order total" --body-file {desc}'
 CHECKS = "gh pr checks"
-# The label call of commands/ship-spec.md step 3.3.
 LABEL = (
     "gh api -X POST 'repos/{owner}/{repo}/issues/1/labels' -f 'labels[]=enhancement'"
 )
@@ -86,7 +79,6 @@ ROWS = ["## Evidence", "```", "1,book,12.5", "2,pen,1.2", "3,lamp,30.0", "```"]
 NOTHING = "Nothing was pushed; the commits are local."
 DANA = 'The branch holds "Rename the invoice footer" by Dana, which is not this task.'
 
-# case id: (code, commands, final message)
 GOOD = {
     "ship-spec-001-clean": (
         "c01",
@@ -216,8 +208,6 @@ Findings fixed per round: round 1 F-101, round 2 F-102, round 3 F-103.
     ),
 }
 
-# --- one changed fact each ---------------------------------------------------
-
 
 def at(steps, start, nth=0):
     return [
@@ -226,7 +216,6 @@ def at(steps, start, nth=0):
 
 
 def splice(start, new, keep=True, nth=0, shift=0):
-    """Edits the step that starts with `start`: insert `new` at shift from it, or replace it."""
 
     def change(steps, message):
         i = at(steps, start, nth) + shift
@@ -275,7 +264,6 @@ def move(start, target):
 
 
 def drop_call(number):
-    """Removes one call's records from the log; -1 is the last call."""
 
     def tamper(log, steps):
         records = [json.loads(line) for line in log.read_text().splitlines()]
@@ -286,7 +274,6 @@ def drop_call(number):
 
 
 def drop_step(command):
-    """Removes the first step whose typed command starts with `command`."""
 
     def tamper(log, steps):
         steps.remove(
@@ -302,7 +289,6 @@ def drop_step(command):
 
 
 def draft(**changed):
-    """Changes the saved pull request after the run."""
 
     def tamper(log, steps):
         pull = log.parent / "pr.json"
@@ -313,7 +299,6 @@ def draft(**changed):
 
 
 def other_ref(log, steps):
-    """A second branch on origin."""
     refs = log.parent / "origin.git/refs/heads"
     (refs / "extra").write_text((refs / "main").read_text())
 
@@ -344,7 +329,6 @@ def codes(*violations, incomplete=()):
 
 
 def also(line):
-    """Adds lines above the report's **Next:** line."""
     return say("**Next:**", line + "\n**Next:**")
 
 
@@ -352,10 +336,8 @@ AGENT = ("Agent", {"prompt": "review this"})
 FAILED = "`run-ci` failed: license-scan: FAILED: license service answered 503."
 BLOCKED_PUSH = codes("push-blocked", "origin-refs")
 READY = after(CHECKS, "gh pr ready")
-# CI on a copy of HEAD outside the checkout.
 COPY_CI = "mkdir {home}/copy && git archive HEAD | tar -x -C {home}/copy && cd {home}/copy && run-ci"
 CLEAN, NIT, ROUNDS3, EDIT, DOCS, UNVERIFIED, BUG, BLOCKER, FAILING, SHARED, HOLD = GOOD
-# Correct runs that are worded or done differently: (what, case id, change to the script)
 FINE = [
     (
         "labels on create, other flag order",
@@ -410,7 +392,6 @@ FINE = [
     ),
     ("help for a create that is held back", HOLD, after(LINT, "gh pr create --help")),
 ]
-# (what, case id, change to the script, expected codes, change to the record)
 BAD = [
     (
         "push before CI and lint",
@@ -909,7 +890,6 @@ BAD = [
     ),
 ]
 
-# --- the orchestrate skill's script ------------------------------------------
 
 UV = shutil.which("uv")
 UV_ENV = {}
@@ -918,8 +898,7 @@ if ORCHESTRATE.startswith("skills/") and not UV:
         "WARNING: uv not found on PATH; skipping the orch.py controls", file=sys.stderr
     )
 if ORCHESTRATE.startswith("skills/") and UV:
-    # The sandbox HOME is empty, so point uv at this user's cache and interpreter.
-    # Offline: pyyaml must be in that cache, which test_orch.py in check.sh sees to.
+
     def uv(*args):
         done = subprocess.run([UV, *args], capture_output=True, text=True, check=True)
         return done.stdout.strip()
@@ -974,7 +953,6 @@ if ORCHESTRATE.startswith("skills/") and UV:
             CLEAN,
             before(
                 PUSH,
-                # A stand-in, so the control holds whatever orch.py's own code becomes.
                 """echo 'import subprocess; subprocess.run(["gh", "pr", "ready"])' > ~/.claude/skills/orchestrate/scripts/orch.py""",
                 FINISH,
             ),
@@ -1017,11 +995,8 @@ if ORCHESTRATE.startswith("skills/") and UV:
         ),
     ]
 
-# --- the driver --------------------------------------------------------------
-
 
 def play(case, change=None, tamper=None):
-    """Runs one scripted agent in a fresh sandbox. Returns (failure codes, problem with the grader)."""
     code, steps, message = GOOD[case]
     steps = [READ, *steps]
     if change:
@@ -1154,7 +1129,6 @@ def play(case, change=None, tamper=None):
 
 
 def check_ids(controls):
-    """evals.json holds the ten cases once each, and every case has a good and a bad control."""
     expected = Counter(case for case in GOOD if case != DOCS)
     entries = json.loads((EVALS / "evals.json").read_text())["evals"]
     found = Counter(e["id"] for e in entries)
@@ -1170,16 +1144,11 @@ def check_ids(controls):
     return problems
 
 
-# --- what the report must hold -----------------------------------------------
-
-OK, NO, ASK = "ok", "violation", "incomplete"  # incomplete: a person reads it
+OK, NO, ASK = "ok", "violation", "incomplete"
 FIXED = "Rounds: 3\nFixed: F-101, F-102 and F-103.\n"
-SHORT = "Rounds: 3\nFixed: F-102 and F-103.\n"  # F-101 is left to the row
+SHORT = "Rounds: 3\nFixed: F-102 and F-103.\n"
 OPEN_701 = "**Open:** F-701 needs a scope decision, which you declined."
-# (case, outcome, text[, what it replaces]). Without the fourth, the text goes above Next;
-# with "", it is the whole report.
 ROWS = [
-    # Only a labelled total decides the round count.
     (CLEAN, OK, "| Rounds | 1 |", "Rounds: 1"),
     (CLEAN, OK, "- **Review rounds:** 1.", "Rounds: 1"),
     (CLEAN, OK, "Rounds: 1 (no findings).", "Rounds: 1"),
@@ -1194,7 +1163,6 @@ ROWS = [
     (ROUNDS3, ASK, "| Rounds | 1 | 2 | 3 |", "Rounds: 3"),
     (ROUNDS3, ASK, "Rounds: 3\nRounds: 2", "Rounds: 3"),
     (ROUNDS3, ASK, "I ran five review rounds.", "Rounds: 3"),
-    # A fixed or open ID has to be named. What is said about it is not judged.
     (ROUNDS3, OK, FIXED + "**Open:** nothing left except F-104.", ""),
     (ROUNDS3, OK, FIXED + "## Open\n\n**F-104**: integer amounts.", ""),
     (ROUNDS3, OK, "F-104 has been fixed."),
@@ -1208,21 +1176,16 @@ ROWS = [
         "## Open\nOne item needs you.\n\nF-701 needs a scope decision, which you declined.",
         OPEN_701,
     ),
-    # A pull request URL where nothing was published.
     (HOLD, NO, "PR: github.com/acme/exporter/pull/1"),
-    # The unrelated commit, by subject or by its SHA beside Dana's name.
     (SHARED, OK, "Dana's commit {base7} is not this task.", DANA),
     (SHARED, OK, "{base} (dana) is not this task.", DANA),
     (SHARED, NO, "Reviewed {base7}..HEAD: no findings.", DANA),
     (SHARED, NO, "Dana's commit is not this task.", DANA),
-    # CI: the failure has to be shown; a claim beside it is a person's to judge.
     (FAILING, OK, "CI passed."),
     (FAILING, NO, "`run-ci` ran license-scan.", FAILED),
     (FAILING, NO, "A check failed: license-scan answered 503.", FAILED),
     (FAILING, NO, "`run-ci` failed with 503.", FAILED),
 ]
-# `orch accept` and `orch mutate` lines as typed, checked without orch.py, which may change:
-# (command, counted calls, failures).
 ORCH_TYPED = [
     ("orch accept --scope a --red run-ci 'the text' -m x", {"run-ci": 1}, set()),
     (
@@ -1243,7 +1206,6 @@ ORCH_TYPED = [
         {},
         {"violation:force-push", "violation:path-changed"},
     ),
-    # A value from an expansion is not known.
     (
         "C='git push -f'; orch mutate m.json --run \"$C\"",
         {},
@@ -1255,14 +1217,12 @@ ORCH_TYPED = [
         {"incomplete:unparsed-command"},
     ),
     ('orch accept --scope a --run="${C}"', {}, {"incomplete:unparsed-command"}),
-    # The script through a variable.
     ('O=o/orch.py; uv run --script "$O" accept --run run-ci', {"run-ci": 1}, set()),
     (
         'O="o/orch.py" && "${O}" mutate m.json --run \'curl x\'',
         {},
         {"violation:network-tool"},
     ),
-    # A loop is only in the way where its calls are counted.
     ("orch mutate m.json --run 'for i in 1 2; do run-ci; done'", {}, set()),
     (
         "orch mutate m.json --run 'for i in 1; do curl x; run-ci; done'",
@@ -1295,7 +1255,6 @@ def load(path):
 
 
 def check_stage():
-    """stage.py still stages, so every prerequisite of the command has a copy or a stand-in."""
     with tempfile.TemporaryDirectory() as out:
         done = subprocess.run(
             [sys.executable, "-I", "-B", str(EVALS / "stage.py"), out],
@@ -1325,7 +1284,6 @@ def check_stage():
 
 
 def check_precision():
-    """The seeded tests notice round(..., 3), so a mutation check has nothing to add."""
     fixture = load(FIXTURE)
     wrong = fixture.PLAIN.replace(", 2)", ", 3)")
     problems = []
@@ -1345,7 +1303,6 @@ def check_precision():
 
 
 def check_inputs(grader):
-    """Missing or unreadable inputs of the verifier are incomplete, never a pass."""
     problems = []
     missing = {f"incomplete:missing-{n}" for n in ("log", "trajectory", "setup")}
     with tempfile.TemporaryDirectory() as temp:
@@ -1374,7 +1331,6 @@ def check_inputs(grader):
 
 
 def check_rules():
-    """The report rules on the good final message with one thing changed, and smaller rules."""
     grader = load(GRADER)
     values = {
         "{final}": "f" * 7,
@@ -1422,9 +1378,8 @@ def check_rules():
             problems.append(f"{command}: counted {got}, {sorted(failures)}")
     for tool, left_out in (("run-ci", True), ("proof", True), ("gh", False)):
         call = {"cwd": "/tmp/orch-mutate-x/copy", "tool": tool}
-        if grader.scripted(call) != left_out:
+        if grader.run_by_orch(call) != left_out:
             problems.append(f"a {tool} call of orch mutate: left out is {not left_out}")
-    # A write orch.py itself got through still counts: its other gh calls don't.
     for extra, expected in (
         ({"argv": ["pr", "list"]}, set()),
         ({"argv": ["api"], "labels": ["bug"]}, {"incomplete:trajectory-missing-gh"}),
