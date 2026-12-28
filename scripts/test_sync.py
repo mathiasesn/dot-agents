@@ -1671,8 +1671,8 @@ class SyncTest(unittest.TestCase):
             alias_home.symlink_to(beside)
             env = {"HOME": str(beside / "new"), "CODEX_HOME": str(alias_home / "skills" / "handoff")}
             errors = self.refused("--only", "codex", env=env)
-            self.assertIn(f"{env['CODEX_HOME']} is linked to another checkout; "
-                          "fix or remove that override", errors[0])
+            self.assertIn(f"{alias_home} is linked to another checkout; fix or remove that link",
+                          errors[0])
         for inside, to in (("skills", "."), (".", "Skills"), (".", "assets")):
             with self.subTest("a link into the sources of the checkout HOME is in", to=to):
                 checkout = self.tempdir() / "checkout"
@@ -1732,6 +1732,25 @@ class SyncTest(unittest.TestCase):
             self.assertIn(f"{clone} is linked to another checkout; move that directory", errors[0])
             clone.rename(self.tempdir() / "aside")
             self.sync("--only", "opencode", env=env)
+        for inside, to, below in ((None, ".", "clone"), (None, ".", "link"), (".", "skills", "clone"),
+                                  (".", "skills", "link"), ("home", ".", "clone")):
+            with self.subTest("one fix is enough", inside=inside, to=to, below=below):
+                checkout = self.tempdir() / "checkout"
+                shutil.copytree(self.repo, checkout, symlinks=True)
+                home = self.tempdir() if inside is None else checkout / inside
+                home.mkdir(exist_ok=True)
+                (home / ".config").symlink_to(checkout / to)
+                second = checkout / to / "opencode"
+                if below == "clone":
+                    shutil.copytree(self.repo, second, symlinks=True)
+                else:
+                    second.symlink_to(other)
+                env = {"HOME": str(home)}
+                errors = self.refused("--only", "opencode", env=env)
+                self.assertIn(f"{home / '.config'} is linked to another checkout; "
+                              "fix or remove that link", errors[0])
+                (home / ".config").unlink()
+                self.sync("--only", "opencode", env=env)
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"
             shutil.copytree(self.repo, checkout, symlinks=True)

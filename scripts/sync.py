@@ -230,12 +230,15 @@ def other_checkout(path: Path, source: str) -> Path | None:
     return None
 
 
-def leads_into_checkout(path: Path, source: str) -> Path | None:
-    """other_checkout, except for HOME's own folders when HOME itself lies in that checkout."""
+def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path | None:
+    """other_checkout, except for HOME's own folders when HOME itself lies in that checkout.
+
+    below is the rest of a longer path, judged as if it held no links of its own.
+    """
     checkout = other_checkout(path, source)
     if not checkout or other_checkout(HOME, source) != checkout:
         return checkout
-    home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path))
+    home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path)) / below
     if not real.is_relative_to(home):
         return checkout
     in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
@@ -487,7 +490,6 @@ class Syncer:
                 *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
                 (plugin / "agents", "agents"),
             ]
-        real_home = Path(os.path.realpath(HOME))
         blocked: list[tuple[Path, Path, str]] = []
         for d, source in dirs:
             for p in (*reversed(d.parents), d):
@@ -500,14 +502,13 @@ class Syncer:
                     continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                leads = [p for p in links if leads_into_checkout(p, source) == checkout]
-                around_home = other_checkout(HOME, source) == checkout
-                blame = next((p for p in leads if p == d
-                              or not real_home.is_relative_to(os.path.realpath(p))), None)
+                blame = next((p for p in links
+                              if leads_into_checkout(p, source, d.relative_to(p))), None)
                 if blame is None and override and leads_into_checkout(root, "instructions"):
                     blame = root
                 elif blame is None:
-                    blame = (leads or (links if around_home else []) or [d])[-1]
+                    around_home = other_checkout(HOME, source) == checkout
+                    blame = links[-1] if around_home and links else d
                 found = (d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
