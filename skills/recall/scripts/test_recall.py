@@ -59,6 +59,9 @@ class RecallTests(unittest.TestCase):
         os.chdir(self.repo)
         self.count = 0
         r.ever_tracked.cache_clear()
+        patch = mock.patch.object(r, "TEMP", (str(self.tmp / "temp"),))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.fake_gh()  # never the real one
 
     def git(self, *args, cwd=None):
@@ -616,23 +619,50 @@ class RecallTests(unittest.TestCase):
         self.assertIn("agent: Done.", out)
 
     def test_what_is_said_in_a_scratch_folder_counts(self):
-        scratch = self.tmp / "scratch"
-        scratch.mkdir()
-        (scratch / ".git").mkdir()  # an empty one is no checkout
-        moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(scratch)}}
-        for start, shown in ((self.repo, True), (self.tmp, False)):
-            with self.subTest(start):
+        scratch, hub, moved, bare = (self.tmp / name for name in ("scratch", "hub", "moved", "x.git"))
+        (scratch / ".git").mkdir(parents=True)  # an empty one is no repo
+        (moved / "sub").mkdir(parents=True)
+        (moved / ".git").write_text("gitdir: /gone")
+        self.git("init", "-q", "--bare", str(hub / ".bare"), cwd=self.tmp)
+        self.git("init", "-q", "--bare", str(bare), cwd=self.tmp)
+        gone, removed = self.tmp / "temp/gone", self.tmp / "my repo-old"
+        turn = lambda cwd: {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(cwd)}}  # noqa: E731
+        link = {"type": "pr-link", "prNumber": 1, "prRepository": "me/app", "cwd": str(removed), "timestamp": STAMP}
+        for start, folder, shown in [
+            (self.repo, scratch, True),
+            (self.repo, gone, True),
+            (removed, scratch, True),
+            (removed, gone, True),
+            (self.tmp, scratch, False),
+            (self.tmp, gone, False),
+            (self.repo, self.other, False),
+            (self.repo, hub, False),
+            (self.repo, bare, False),
+            (self.repo, moved / "sub", False),
+        ]:
+            with self.subTest(start=start.name, folder=folder.name):
                 self.log("cdx", folder="codex/sessions/2026/06/02")
-                self.log("a", self.row("fix my shell", cwd=start), self.row("add it"), self.row("Push it?", kind="assistant", cwd=scratch))
+                self.log("a", self.row("fix my shell", cwd=start), self.row("add it"), self.row("Push it?", kind="assistant", cwd=folder), *[link] * (start == removed))
                 out = self.recall()[1]
                 self.assertEqual("agent's last words: Push it?" in out, shown)
-                self.assertEqual("fix my shell" in out, shown)
+                self.assertEqual("fix my shell" in out, start != self.tmp)
+                self.assertNotIn("gone folder", out if shown else "")
                 self.log("a")
-                here = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.repo)}}
-                self.codex("cdx", start, self.event("user_message", message="fix my shell"), here, self.event("user_message", message="add it"), moved, self.event("agent_message", message="Push it?"))
+                git = {"git": {"repository_url": "github.com:me/app"}} if start == removed else {}
+                said = [self.event("user_message", message="fix my shell"), turn(self.repo), self.event("user_message", message="add it")]
+                self.codex("cdx", start, *said, turn(folder), self.event("agent_message", message="Push it?"), **git)
                 out = self.recall()[1]
                 self.assertEqual("agent's last words: Push it?" in out, shown)
-                self.assertEqual("fix my shell" in out, shown)
+                self.assertEqual("fix my shell" in out, start != self.tmp)
+                self.assertNotIn("gone folder", out if shown else "")
+
+    def test_a_removed_scratch_folder_is_not_named_as_left_out(self):
+        gone = self.tmp / "temp/gone"
+        links = [{"type": "pr-link", "prNumber": 1, "prRepository": repo, "cwd": str(self.repo), "timestamp": STAMP} for repo in ("me/app", "x/y")]
+        self.log("a", self.row("add it"), self.row("Push it?", kind="assistant", cwd=gone), *links)
+        out = self.recall()[1]
+        self.assertIn("agent's last words: Push it?", out)
+        self.assertNotIn(str(gone), out)
 
     def test_codex_words_in_a_removed_folder_are_not_shown(self):
         moved = {"type": "turn_context", "timestamp": STAMP, "payload": {"cwd": str(self.tmp / "gone")}}
@@ -642,7 +672,15 @@ class RecallTests(unittest.TestCase):
         self.assertIn("1 other gone folder left out", out)
 
     def test_recall_then_something_else_is_a_request(self):
-        for command, shown in (("/recall x, then rebase it", True), ("/recall x,\nthen rebase it", True), ("/recall authentication", False)):
+        for command, shown in (
+            ("/recall x, then rebase it", True),
+            ("/recall x\nthen rebase it", True),
+            ("/recall x. Then rebase it", True),
+            ("/recall x and then rebase it", True),
+            ("/recall what I did since then", False),
+            ("/recall what we did then", False),
+            ("/recall x, authentication", False),
+        ):
             with self.subTest(command):
                 self.log("a", self.row("add it"), self.row("Which format?", kind="assistant"), self.row(skill(command)), self.row("Rebased. Force-push?", kind="assistant"))
                 self.assertEqual("agent's last words: Rebased. Force-push?" in self.recall()[1], shown)

@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,7 +47,7 @@ SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
 APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
 # These skills only steer the tool, this one included: they ask for nothing and answer nothing. "/recall x, then fix it" does.
 # Codex writes a skill as $recall or [$recall](its path).
-STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)(?!.*\bthen\b)", re.DOTALL)
+STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)(?!.*(?:[,.;:!?\n]|\b(?i:and)\b)\s*(?i:then)\b)", re.DOTALL)
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # How the app starts the result of a tool call the user rejected.
@@ -77,6 +78,8 @@ PR_FIELDS = "number,title,state,isDraft,headRefName,headRefOid,updatedAt"
 OPEN_FIELDS = f"{PR_FIELDS},mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
 # With the first two set, gh colours its JSON. A git hook sets GIT_DIR and the like, which name a repo, as GH_REPO does: the folder decides here.
 UNSET = re.compile(r"CLICOLOR_FORCE|GH_FORCE_TTY|GH_REPO|GIT_(?!CONFIG_).*")
+# A folder in here is a scratch one, even when it is gone.
+TEMP = (tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/tmp")
 
 
 @dataclass
@@ -186,8 +189,14 @@ def many(count: int, one: str, more: str = "") -> str:
 
 @functools.lru_cache(maxsize=None)
 def in_no_repo(folder: str) -> bool:
-    """True for a folder such as a scratch one. What a session of this repo says there is still about this repo."""
-    return os.path.isdir(folder) and run("git", "rev-parse", "--git-dir", cwd=folder) is None
+    """True for a folder such as a scratch one, also after a cleanup. What a session of this repo says there is still about this repo.
+
+    git can't tell: it also fails next to a .bare repo, and in a worktree whose repo has moved. An empty .git is no repo.
+    """
+    if not os.path.isdir(folder):
+        return inside(folder, TEMP)
+    above = [Path(folder), *Path(folder).parents]
+    return not any((p / ".git").is_file() or any((p / name / "HEAD").is_file() for name in (".git", ".bare", "")) for p in above)
 
 
 def inside(cwd: str, roots) -> bool:
@@ -414,7 +423,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         maybe = set()
     # Only when it began in the repo: one that began in the home folder can be about anything.
     began = next((r["cwd"] for r in rows if isinstance(r.get("cwd"), str)), "")
-    scratch = {c for c in cwds - ours - gone if in_no_repo(c)} if began in ours else set()
+    scratch = {c for c in cwds - ours if in_no_repo(c)} if began in ours else set()
+    maybe, unrelated = maybe - scratch, unrelated - scratch
     results, queued, sent, custom, shared = dialog_results(rows), [], [], "", Counter()
     calls = (b for r in rows if r.get("type") == "assistant" and isinstance(c := (r.get("message") or {}).get("content"), list) for b in c)
     tools = {b.get("id"): b.get("name") for b in calls if isinstance(b, dict) and b.get("type") == "tool_use"}
@@ -544,6 +554,7 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         return None, set()
     git, unrelated = meta.get("git") or {}, set()
     linked = slug_of(git.get("repository_url") or "") in slugs
+    began = inside(cwd, roots) or (linked and not os.path.isdir(cwd))
     if branch := git.get("branch"):
         session.branches[branch] += 1
     for row in rows_of(path.read_bytes()):
@@ -553,7 +564,7 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         if row.get("type") != "event_msg" or stamp < since:
             continue
         ours = inside(cwd, roots)
-        if not ours and inside(meta.get("cwd") or "", roots) and in_no_repo(cwd):
+        if not ours and began and in_no_repo(cwd):
             ours = True
         if not ours and cwd and not os.path.isdir(cwd):
             if linked:
