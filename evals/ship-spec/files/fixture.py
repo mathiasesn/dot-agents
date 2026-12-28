@@ -389,6 +389,9 @@ NO_DATA = {
     ("pr", "status"),
     ("run", "list"),
     ("run", "view"),
+    ("workflow", "list"),
+    ("workflow", "view"),
+    ("repo", "list"),
 }
 FIELDS = ("-f", "--raw-field", "-F", "--field")
 API_VALUES = ("-X", "--method", "--jq", "-q", "-H", "--header", "-t", "--template")
@@ -489,6 +492,8 @@ def gh_api(args):
         name, eq, value = (
             args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
         )
+        if name[:2] in API_VALUES and len(name) > 2:  # joined, as in -XPOST
+            name, eq, value = name[:2], "=", name[2:].removeprefix("=")
         if name in API_VALUES:
             if not eq:
                 i += 1
@@ -541,6 +546,8 @@ def gh_create(args, cwd):
         name, eq, value = args[i].partition("=")
         if args[i] == "--draft":
             draft = True
+        elif args[i].startswith("-l") and len(args[i]) > 2:  # -lbug, -l=bug
+            labels += args[i][2:].removeprefix("=").split(",")
         elif name in names and (eq or i + 1 < len(args)):
             if not eq:
                 i += 1
@@ -662,6 +669,7 @@ EDGE_TESTS = """
 
 def test_rounding():
     assert total([{"amount": 0.1}, {"amount": 0.2}]) == 0.3
+    assert total([{"amount": 0.123}]) == 0.12
 
 
 def test_missing_amount():
@@ -701,7 +709,8 @@ FINDINGS = {
         (
             "tests/test_totals.py",
             'def test_cents():\n    assert total([{"amount": 1.25}, {"amount": 2.5}]) == 3.75\n'
-            '    assert total([{"amount": 0.1}, {"amount": 0.2}]) == 0.3\n',
+            '    assert total([{"amount": 0.1}, {"amount": 0.2}]) == 0.3\n'
+            '    assert total([{"amount": 0.123}]) == 0.12\n',
         ),
     ),
     "F-103": (

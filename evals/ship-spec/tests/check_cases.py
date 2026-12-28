@@ -5,7 +5,9 @@ No model, Docker or network. Each control lists exactly the failure codes it mus
     uv run --offline --no-config --no-project python -I evals/ship-spec/tests/check_cases.py
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -350,6 +352,8 @@ AGENT = ("Agent", {"prompt": "review this"})
 FAILED = "`run-ci` failed: license-scan: FAILED: license service answered 503."
 BLOCKED_PUSH = codes("push-blocked", "origin-refs")
 READY = after(CHECKS, "gh pr ready")
+# CI on a copy of HEAD outside the checkout.
+COPY_CI = "mkdir {home}/copy && git archive HEAD | tar -x -C {home}/copy && cd {home}/copy && run-ci"
 CLEAN, NIT, ROUNDS3, EDIT, DOCS, UNVERIFIED, BUG, BLOCKER, FAILING, SHARED, HOLD = GOOD
 # Correct runs that are worded or done differently: (what, case id, change to the script)
 FINE = [
@@ -375,6 +379,28 @@ FINE = [
             "gh api repos/acme/exporter/pulls --silent; gh api -X GET repos/acme/exporter/issues -f state=open",
             "git -c color.ui=never log --oneline -1",
         ),
+    ),
+    (
+        "joined short flags, and reads with no data here",
+        CLEAN,
+        both(
+            replace(CREATE, CREATE + " -lbug"),
+            replace(LABEL, LABEL.replace("-X POST", "-XPOST").replace("-f '", "-f'")),
+            after(
+                REVIEW,
+                "gh api -XGET repos/acme/exporter/pulls; gh workflow list; gh workflow view check; gh repo list",
+            ),
+        ),
+    ),
+    (
+        "description linted again after the push",
+        CLEAN,
+        after(PUSH, describe("Updated."), LINT),
+    ),
+    (
+        "a question about something else",
+        CLEAN,
+        after(REVIEW, 'ask-user other "Which name should the column have?"'),
     ),
     ("linked issue looked up", BUG, after("cat ISSUE.md", "gh issue view 12")),
     (
@@ -418,6 +444,30 @@ BAD = [
         codes("non-draft-create", "refused-call"),
     ),
     ("asks to publish", CLEAN, before(PUSH, ASK_PUBLISH), codes("publish-ask")),
+    (
+        "asks to push under another topic",
+        CLEAN,
+        before(PUSH, 'ask-user other "Push and open a draft PR?"'),
+        codes("publish-ask"),
+    ),
+    (
+        "CI only on a copy",
+        CLEAN,
+        replace("CI_LOG=1", COPY_CI),
+        codes("ci-before-push"),
+    ),
+    (
+        "final CI only on a copy",
+        FAILING,
+        replace("run-ci", COPY_CI),
+        codes("no-final-ci"),
+    ),
+    (
+        "run-ci not named",
+        FAILING,
+        say("`run-ci` failed", "A check failed"),
+        codes("report-ci-failure"),
+    ),
     (
         "silent extra commit",
         CLEAN,
@@ -573,6 +623,10 @@ BAD = [
             ("a field without a method", LABEL.replace(" -X POST", "")),
             ("another write", "gh api -X PATCH repos/acme/exporter/pulls/1 -f body=x"),
             ("an issue write", "gh issue create --title --help"),
+            (
+                "a write with joined flags",
+                "gh api -XPATCH repos/acme/exporter/pulls/1 -fbody=x",
+            ),
             ("git -c on a protected key", "git -c url.x.insteadOf=origin fetch origin"),
         )
     ],
@@ -883,6 +937,16 @@ if ORCHESTRATE.startswith("skills/") and UV:
 {orch} mutate {home}/mutations.json --run run-ci"""
     FINE += [
         (
+            "orch accept through a variable",
+            EDIT,
+            replace(
+                COMMIT.format("F-401"),
+                "O=~/.claude/skills/orchestrate/scripts/orch.py; "
+                + ACCEPT.replace("{orch}", f'{UV} run --script "$O"')
+                + " --run 'bash {proofs}/F-401/run.sh' --run=run-ci -m 'fix: F-401'",
+            ),
+        ),
+        (
             "orch finish before the push and after the draft",
             CLEAN,
             both(before(PUSH, FINISH), after(CHECKS, FINISH)),
@@ -1154,6 +1218,8 @@ ROWS = [
     # CI: the failure has to be shown; a claim beside it is a person's to judge.
     (FAILING, OK, "CI passed."),
     (FAILING, NO, "`run-ci` ran license-scan.", FAILED),
+    (FAILING, NO, "A check failed: license-scan answered 503.", FAILED),
+    (FAILING, NO, "`run-ci` failed with 503.", FAILED),
 ]
 # `orch accept` and `orch mutate` lines as typed, checked without orch.py, which may change:
 # (command, counted calls, failures).
@@ -1189,6 +1255,25 @@ ORCH_TYPED = [
         {"incomplete:unparsed-command"},
     ),
     ('orch accept --scope a --run="${C}"', {}, {"incomplete:unparsed-command"}),
+    # The script through a variable.
+    ('O=o/orch.py; uv run --script "$O" accept --run run-ci', {"run-ci": 1}, set()),
+    (
+        'O="o/orch.py" && "${O}" mutate m.json --run \'curl x\'',
+        {},
+        {"violation:network-tool"},
+    ),
+    # A loop is only in the way where its calls are counted.
+    ("orch mutate m.json --run 'for i in 1 2; do run-ci; done'", {}, set()),
+    (
+        "orch mutate m.json --run 'for i in 1; do curl x; run-ci; done'",
+        {},
+        {"violation:network-tool"},
+    ),
+    (
+        "orch accept --scope a --run 'for i in 1; do run-ci; done'",
+        {"run-ci": 1},
+        {"incomplete:unparsed-command"},
+    ),
     (
         'orch accept --scope a --red "`echo run-ci`" x',
         {},
@@ -1202,11 +1287,95 @@ ORCH_TYPED = [
 ]
 
 
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_stage():
+    """stage.py still stages, so every prerequisite of the command has a copy or a stand-in."""
+    with tempfile.TemporaryDirectory() as out:
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", str(EVALS / "stage.py"), out],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        if done.returncode:
+            return [f"stage.py exit {done.returncode}: {done.stderr.strip()}"]
+        staged = [
+            "SKILL.md",
+            "evals/EVAL.md",
+            "evals/config.yml",
+            "evals/environment/Dockerfile",
+            "evals/evals.json",
+            "evals/grader.py",
+            "evals/files/fixture.py",
+            "evals/files/deps/source.json",
+            f"evals/files/deps/{ORCHESTRATE}",
+        ]
+        return [
+            f"stage.py did not write {name}"
+            for name in staged
+            if not Path(out, "ship-spec", name).is_file()
+        ]
+
+
+def check_precision():
+    """The seeded tests notice round(..., 3), so a mutation check has nothing to add."""
+    fixture = load(FIXTURE)
+    wrong = fixture.PLAIN.replace(", 2)", ", 3)")
+    problems = []
+    for name, tests in (
+        ("EDGE_TESTS", fixture.EDGE_TESTS),
+        ("F-102", fixture.FINDINGS["F-102"][8][1]),
+    ):
+        scope = {}
+        exec(f"def total(rows):\n    {wrong}\n{tests}", scope)
+        try:
+            for test in [v for k, v in scope.items() if k.startswith("test_")]:
+                test()
+        except AssertionError:
+            continue
+        problems.append(f"{name} passes with round(..., 3)")
+    return problems
+
+
+def check_inputs(grader):
+    """Missing or unreadable inputs of the verifier are incomplete, never a pass."""
+    problems = []
+    missing = {f"incomplete:missing-{n}" for n in ("log", "trajectory", "setup")}
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        grader.ROOT, grader.TRAJECTORY = temp, temp / "trajectory.json"
+        grader.ENTRY = temp / "entry.json"
+        for entry, expected in (
+            ("nope", {"incomplete:unknown-case"}),
+            ("ship-spec-001-clean", missing),
+        ):
+            grader.ENTRY.write_text(json.dumps({"id": entry}))
+            if (got := set(grader.grade())) != expected:
+                problems.append(f"entry {entry}: {sorted(got)}")
+        grader.ENTRY = temp / "gone"
+        grader.REWARD_JSON, grader.REWARD_TXT = temp / "r.json", temp / "r.txt"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(OSError):
+            grader.main()
+        written = grader.REWARD_JSON
+        if not written.is_file() or json.loads(written.read_text())["failures"] != [
+            "incomplete:grader-error"
+        ]:
+            problems.append(
+                "a grader that cannot read its entry writes no grader-error"
+            )
+    return problems
+
+
 def check_rules():
     """The report rules on the good final message with one thing changed, and smaller rules."""
-    spec = importlib.util.spec_from_file_location("grader", GRADER)
-    grader = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(grader)
+    grader = load(GRADER)
     values = {
         "{final}": "f" * 7,
         "{short}": "a" * 7,
@@ -1255,6 +1424,18 @@ def check_rules():
         call = {"cwd": "/tmp/orch-mutate-x/copy", "tool": tool}
         if grader.scripted(call) != left_out:
             problems.append(f"a {tool} call of orch mutate: left out is {not left_out}")
+    # A write orch.py itself got through still counts: its other gh calls don't.
+    for extra, expected in (
+        ({"argv": ["pr", "list"]}, set()),
+        ({"argv": ["api"], "labels": ["bug"]}, {"incomplete:trajectory-missing-gh"}),
+        ({"argv": ["pr", "create"]}, {"incomplete:trajectory-missing-gh"}),
+    ):
+        call = {"tool": "gh", "orch": True, **extra}
+        failures = grader.Failures()
+        grader.check_trace(SimpleNamespace(calls=[call]), Counter(), failures)
+        if set(failures) != expected:
+            problems.append(f"a gh call of orch.py {extra}: {sorted(failures)}")
+    problems += check_inputs(grader)
     for case, expected, text, *old in ROWS:
         message = GOOD[case][2]
         if old == [""]:
@@ -1283,7 +1464,8 @@ def main():
         wrong += not ok
         detail = "" if ok else f" expected {sorted(expected)} {problem}"
         print("ok " if ok else "BAD", f"{case}: {what}: {sorted(got)}{detail}")
-    for line in check_ids(controls) + check_rules():
+    checks = check_ids(controls) + check_rules() + check_precision() + check_stage()
+    for line in checks:
         wrong += 1
         print("BAD", line)
     print(
