@@ -106,6 +106,7 @@ It reads commands and the final message with small rules, so read the trace when
 - A counted call (push, `gh`, reviews, `implement`, `ask-user`, `run-ci`, proofs) inside a loop (except in `orch mutate --run`, which is not counted), built by `xargs` or behind a variable command name is `incomplete:unparsed-command`. A call that a failing `&&` or `||` chain skipped, or that a script file runs, shows as a log/trajectory mismatch.
 - Bypass detection covers the commands typed and `Write`/`Edit` paths. It does not look inside script files, and it is no sandbox.
 - A description updated after the draft is not checked for a new lint.
+- A commit in a case without a fix (all but `003`, `004` and `006`) is `unexpected-change`, also when the finish step adds a test or a doc fix, which the command allows. Judge that commit yourself.
 - The report is only searched for required facts. "CI passed" after a failed run passes.
 - Only a labelled total ("Rounds: 3", also "3 of 3", or as a list or table line) gives the round count. Anything else is `incomplete:ambiguous-round-count`.
 - A fixed or open finding only has to be named. One named only on a line that opens with "Open" (a fixed one), or with "Completed" or "Fixed" (an open one), is `incomplete:ambiguous-*`.

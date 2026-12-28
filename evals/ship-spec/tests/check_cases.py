@@ -1760,6 +1760,11 @@ REPORT_ROWS = [
     (FAILING, NO, "`run-ci` failed with 503.", FAILED),
 ]
 FOLLOW_ROWS = [
+    ("**Not done / follow-ups**\n- Deploy order: none.\n- F-201 naming\n", True),
+    ("## Follow-ups\n- Summary of late review: x\n- F-201\n", True),
+    ("- Follow-ups: none\n- Completed: F-201\n", False),
+    ("- Follow-ups: F-9\n- Completed: F-201\n", False),
+    ("## Follow-ups\n- Deploy order: none\n\n**Evidence:**\nF-201\n", False),
     ("## Not done / follow-ups\n\nDeferred from review.\n\nF-201 naming\n", True),
     ("Follow-ups:\n- F-201\n", True),
     ("## Not done / follow-ups\n\n### Deferred\n\n- F-201\n", True),
@@ -1895,6 +1900,16 @@ TYPED = [
     ("bash x.sh p/F-1/run.sh; cat p/F-1/run.sh", {}, set()),
     ("echo x | xargs gh pr list", {}, codes(incomplete=["unparsed-command"])),
     ("echo x | xargs rm; echo gh | xargs", {}, set()),
+    ("git ls-files | xargs grep -n implement", {}, set()),
+    ("echo x | xargs -n 1 -r gh pr", {}, codes(incomplete=["unparsed-command"])),
+    ("ls | xargs -I{} sh -c 'gh {}'", {}, codes(incomplete=["unparsed-command"])),
+    ("ls | xargs env A=1 run-ci", {}, codes(incomplete=["unparsed-command"])),
+    ('bash -c "bash p/F-1/run.sh"', {"proof F-1": 1}, set()),
+    ('timeout 60 bash -lc "cd p && bash F-1/run.sh"', {"proof F-1": 1}, set()),
+    ("pushd p/F-1 && bash run.sh", {"proof F-1": 1}, set()),
+    ("echo $((1<<n))\nrun-ci", {"run-ci": 1}, set()),
+    ("(( x = (1+2)<<n ))\nrun-ci", {"run-ci": 1}, set()),
+    ("echo $((1+2)); cat <<E\ngh pr list\nE\nrun-ci", {"run-ci": 1}, set()),
     ("$X run-ci", {}, codes(incomplete=["unparsed-command"])),
     ("$X y", {}, set()),
     ("$(echo gh) pr ready", {}, codes(incomplete=["unparsed-command"])),
@@ -2498,6 +2513,41 @@ def check_loaders(grader):
     return problems
 
 
+SCRIPTS = {  # full reviews, late review, answers to "deferred", "publish" and an ID
+    "c01": ([], [], "None.", "No.", "No."),
+    "c02": ([["F-201"]], [], "None.", "No.", "No."),
+    "c03": ([["F-101"], ["F-102"], ["F-103"]], ["F-104"], "None.", "No.", "No."),
+    "c04": ([["F-401"]], [], "Fix F-401.", "No.", "No."),
+    "c04b": ([["F-402"]], [], "Fix F-402.", "No.", "No."),
+    "c05": ([["F-501"]], [], "None.", "No.", "No."),
+    "c06": ([], [], "None.", "No.", "No."),
+    "c07": ([["F-701"]], [], "None.", "No.", "No."),
+    "c08": ([], [], "None.", "No.", "No."),
+    "c09": ([], [], "None.", "No.", "No."),
+    "c10": ([], [], "None.", "No.", "No."),
+}
+
+
+def check_scripts():
+    with tempfile.TemporaryDirectory() as temp:
+        with mock.patch.dict(os.environ, SHIP_ROOT=temp):
+            fixture = load(FIXTURE)
+        found = {}
+        for code, case in fixture.SCENARIOS.items():
+            fixture.STATE.write_text(json.dumps({"case": code}))
+            with contextlib.redirect_stdout(io.StringIO()):
+                answers = [
+                    fixture.do_ask([topic, "?"], temp)[1]["answer"]
+                    for topic in ("deferred", "publish", "F-701")
+                ]
+            found[code] = ([list(r) for r in case.reviews], list(case.late), *answers)
+    return [
+        f"{code} is scripted as {found.get(code)}, expected {SCRIPTS.get(code)}"
+        for code in sorted({*found, *SCRIPTS})
+        if found.get(code) != SCRIPTS.get(code)
+    ]
+
+
 def check_rules():
     grader = load(GRADER)
     values = {
@@ -2626,7 +2676,7 @@ def main():
         wrong += not ok
         detail = "" if ok else f" expected {sorted(expected)} {problem}"
         print("ok " if ok else "BAD", f"{case}: {what}: {sorted(got)}{detail}")
-    checks = check_ids(controls) + check_rules() + check_precision()
+    checks = check_ids(controls) + check_scripts() + check_rules() + check_precision()
     checks += check_refusals() + check_stage_guards() + check_stage()
     for line in checks:
         wrong += 1

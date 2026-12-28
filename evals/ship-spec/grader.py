@@ -133,7 +133,7 @@ RECORDER = ("ship-log.jsonl", "ship-state.json", "ship-pr.json")
 
 
 def flatten(text, subs, i=0, stop=None):
-    out, quote, depth, heredocs = [], "", 0, []
+    out, quote, depth, math, heredocs = [], "", 0, 0, []
     while i < len(text):
         c = text[i]
         dollar = text.startswith("$(", i) and not text.startswith("$((", i)
@@ -158,13 +158,17 @@ def flatten(text, subs, i=0, stop=None):
             return "".join(out), i + 1
         elif c in "()":
             depth += 1 if c == "(" else -1
+            if not math and text.startswith("((", i):
+                math = depth
+            elif depth < math:
+                math = 0
         elif c == "#" and (not out or out[-1][-1] in " \t\n;&|("):
             end = text.find("\n", i)
             i = len(text) if end < 0 else end
             continue
         elif text.startswith("<<<", i):
             c = "<<<"
-        elif text.startswith("<<", i):
+        elif text.startswith("<<", i) and not math:
             if match := HEREDOC.match(text, i):
                 line = "".join(out).rsplit("\n", 1)[-1]
                 heredocs.append((match["word"], bool(SHELL_STDIN.search(line))))
@@ -297,6 +301,8 @@ def classify(words, here=""):
         return head, ""
     script = words[0]
     if head in ("bash", "dash", "sh", "zsh", "source", "."):
+        if any(re.fullmatch(r"-\w*c", a) for a in args):
+            return None  # simple_commands also returns the command in its string
         script = next((a for a in args if not a.startswith("-")), "")
     match = re.search(r"(F-\d+)/run\.sh$", os.path.normpath(os.path.join(here, script)))
     return ("proof", match[1]) if match else None
@@ -552,6 +558,15 @@ class Run(NamedTuple):
         return [c for c in self.of("lint") if c["exit"] == 0]
 
 
+def xargs_runs(words):
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if re.fullmatch("-[adEILnPs]", words[i]) else 1
+    return any(
+        c.words and classify(c.words) for c in simple_commands(shlex.join(words[i:]))
+    )
+
+
 def read_command(command, real, failures, counted, typed, counts=True, here=""):
     """Counts the calls in a command typed in the folder `here`, and returns the folder it ends in."""
     try:
@@ -565,12 +580,10 @@ def read_command(command, real, failures, counted, typed, counts=True, here=""):
         if not words:
             continue
         head = words[0]
-        if head == "cd":
+        if head in ("cd", "pushd"):
             here = os.path.join(here, *words[1:2])
         hidden = re.fullmatch(r"\$\{?\w+\}?|_SUB_", head) and SENSITIVE.search(command)
-        built = head == "xargs" and any(
-            classify(words[i:]) for i in range(1, len(words))
-        )
+        built = head == "xargs" and xargs_runs(words)
         if hidden or built:
             failures.add("incomplete:unparsed-command", command)
         if kind := classify(words, here):
@@ -1032,11 +1045,15 @@ EMPTY = re.compile(
 
 
 def labelled(text):
-    label, fresh, level = "", False, 0
+    label, fresh, level, listing = "", False, 0, False
     for line in text.splitlines():
         entry = line
         hashes = len(line) - len(line.lstrip("#"))
-        if match := LABEL.match(line):
+        item = bool(re.match(r"\s*[-*+]\s", line))
+        match = LABEL.match(line)
+        # An item like "- Deploy order: none" stays part of a follow-ups list.
+        if match and not (label and listing and item):
+            listing = not item and match[1].lower().startswith(("not done", "follow"))
             label, fresh = match[1].lower().replace(" up", "-up"), True
             entry, level = line[match.end() :], hashes or 7
         elif 0 < hashes <= level:
