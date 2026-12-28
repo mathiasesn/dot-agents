@@ -36,7 +36,7 @@ It covers this repo's Claude Code and Codex sessions, every worktree included. S
 Act on what it reports:
 - **Cut output:** long output can be saved to a file, with only its start shown. Read all of that file before you write the brief: the live state comes last.
 - **No sessions on the topic:** try other names once, then a wider window. Still none: say so, and brief from step 3 alone.
-- **`CLAUDE LOGS START`:** the window reaches further back than Claude Code's logs (it deletes them after `cleanupPeriodDays`, 30 by default). Give that date in the brief, and use git and PR history for the time before.
+- **`CLAUDE LOGS CUT OFF`:** the window reaches further back than Claude Code's logs (it deletes a session's log `cleanupPeriodDays` after its last use, 30 by default). Give that date in the brief, and use git and PR history for sessions that ended before it.
 - **`NO CLAUDE LOGS FOUND`:** that history was not checked, which is not the same as no work done. Say so.
 - **Gone folders that may be this repo's:** name them in the brief as not covered. `--session <id>` still opens one of their sessions.
 - **Other gone folders left out:** nothing ties their sessions to a repo. If some have this repo's name in their path, name those in the brief as not covered.

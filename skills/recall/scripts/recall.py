@@ -48,6 +48,8 @@ APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
 STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)")
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
+# How the app starts the result of a tool call the user rejected.
+REJECTED = "The user doesn't want to proceed"
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
 NOT_FEEDBACK = ("The user wants to clarify these questions", "[From the app, not the user")
 # Code, where a question mark asks nothing. A fence starts its line, and one that ends on that line is inline code.
@@ -56,7 +58,7 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
 HIDDEN = ("aside", "copied", "elsewhere", "notice", "unsure")
-WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
+WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
@@ -226,10 +228,18 @@ def message_text(content) -> str:
     return BLOCKS.sub("", raw).strip() or ("[attachment]" if image or "<pasted_content" in raw else "")
 
 
-def human_events(row: dict, text: str):
-    """Yield (kind, text) for what the user said in a row: dialog answers and a message."""
+def human_events(row: dict, text: str, tools: dict):
+    """Yield (kind, text) for what the user said in a row: dialog answers, why they rejected a tool call, and a message.
+
+    tools: {tool call id: tool name}
+    """
     for question, label in dialog_answers(row):
         yield "answer", f"{question} → {label}"
+    for call, (failed, said) in dialog_results([row]).items():
+        why = FEEDBACK.search(said) if failed and said.startswith(REJECTED) else None
+        # A dialog's comes with its question, from dialog_events.
+        if why and not why[1].startswith(NOT_FEEDBACK) and tools.get(call) != "AskUserQuestion":
+            yield "rejected", f"(rejected {tools.get(call, 'a tool call')}) {why[1]}"
     if command := COMMAND.match(text):
         args = ARGS.search(text)
         named_first = text.lstrip().startswith("<command-name>")
@@ -315,6 +325,11 @@ def without_asides(events) -> list:
     """Leave out the answers to /recall: they are about other work, and what the agent said before still stands."""
     aside, kept = False, []
     for event in events:
+        if event[1] == "rejected":
+            # Turning down a command that /recall wants to run is no new request.
+            if aside:
+                continue
+            event = (event[0], "user", *event[2:])
         if event[1] in ("aside", "user", "answer", "elsewhere", "notice"):
             aside = event[1] == "aside"
         if not (aside and event[1] == "agent"):
@@ -352,6 +367,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         ours |= maybe
         maybe = set()
     results, queued, sent, custom, shared = dialog_results(rows), [], [], "", Counter()
+    calls = (b for r in rows if r.get("type") == "assistant" and isinstance(c := (r.get("message") or {}).get("content"), list) for b in c)
+    tools = {b.get("id"): b.get("name") for b in calls if isinstance(b, dict) and b.get("type") == "tool_use"}
     # Every event of the log, as (timestamp, kind, text, row id): what settles a question can be on either side of since.
     events, before = [], Session(path.stem)
     for row in rows:
@@ -377,7 +394,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if (cwd := row.get("cwd")) not in ours:
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if typed or is_human(row):
-                events += ((stamp, "elsewhere", said, None) for what, said in human_events(row, text) if what != "aside")
+                events += ((stamp, "elsewhere", said, None) for what, said in human_events(row, text, tools) if what != "aside")
             for block in content if kind == "assistant" and isinstance(content, list) else []:
                 if block.get("name") == "AskUserQuestion" and any(what == "question" for what, _ in dialog_events(block, results)):
                     events.append((stamp, "unsure", cwd, None))
@@ -399,7 +416,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if row.get("gitBranch") not in (None, "", "HEAD"):
             part.branches[row["gitBranch"]] += 1
         if typed:
-            queued += ((stamp, what, said) for what, said in human_events(row, text))
+            queued += ((stamp, what, said) for what, said in human_events(row, text, tools))
         elif kind == "assistant":
             if text:
                 events.append((stamp, "agent", text, uid))
@@ -419,7 +436,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         elif row.get("isCompactSummary"):
             events.append((stamp, "summary", text, uid))
         elif is_human(row):
-            for what, said in human_events(row, text):
+            for what, said in human_events(row, text, tools):
                 events.append((stamp, what, said, uid))
                 if what == "user" and row.get("promptSource") != "typed":
                     sent.append((stamp, said))
@@ -441,7 +458,11 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
     if old:
         waiting = {e[2] for e in events[replied + 1 :] if e[1] == "unsure"}
         maybe, unrelated = maybe & waiting, unrelated & waiting
-    everything = [e[:3] for e in events if e[1] not in HIDDEN]
+    # When a background task ends, the agent's next message can bury a question.
+    said = [e for e in events[replied + 1 :] if e[1] in ("agent", "notice")]
+    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] == "notice" and e is not session.last and e[0] >= since and asks(e[2])]
+    session.open += [(at, "asking", text, uid) for at, _, text, uid in buried]
+    everything = [e[:3] for e in events if e[1] not in HIDDEN and e not in buried]
     session.events = [e for e in everything if e[0] >= since]
     if not session.events and session.open:
         session.old, session.events = True, everything
@@ -546,6 +567,7 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         session.open = [e[:3] for e in session.open if e[3] not in settled]
         if session.last and session.last[3] in settled:
             session.last = None
+        session.open = [(at, kind, asks(redact(text)) if kind == "asking" else text) for at, kind, text in session.open]
         # One line each, so a topic of several words also matches across line breaks. Masked first: a secret can span lines.
         session.title = " ".join(redact(session.title).split())
         session.events, session.open = ([(at, kind, " ".join(redact(text).split())) for at, kind, text in part] for part in (session.events, session.open))
@@ -560,15 +582,19 @@ def pr_names(session: Session, slug: str) -> str:
 
 def open_questions(session: Session) -> list[str]:
     """The question dialogs nothing came after: the user has the next move."""
-    return [f"- {at[5:16]} {WHO[kind]}: {fit(text, 240)}" for at, kind, text in session.open]
+    return [f"- {at[5:16]} {WHO[kind]}: {fit(text, 500 if kind == 'asking' else 240)}" for at, kind, text in session.open]
 
 
 def may_ask(session: Session, after: int = 0) -> str:
-    """The agent's last message around its last question mark, or "" without one, when the user replied, or when under `after` characters follow it.
+    """What the agent's last message may be asking, or "" when the user replied."""
+    return asks(redact(session.last[2]), after) if session.last else ""
+
+
+def asks(text: str, after: int = 0) -> str:
+    """The text around its last question mark, or "" without one, or when under `after` characters follow it.
 
     Whether that still waits on the user is for the reader to judge: text alone does not tell a question from one the agent answered itself.
     """
-    text = redact(session.last[2]) if session.last else ""
     # Without its code, but with every character in the same place.
     marks = [m.start() for m in ASKS.finditer(CODE.sub(lambda m: "x" * len(m[0]), text))]
     if not marks or len(" ".join(text[marks[-1] :].split())) < after:
@@ -592,8 +618,8 @@ def title_line(session: Session, slug: str) -> str:
     # Codex gives its sessions no title.
     head = f"- {session.id} {session.events[-1][0][:10]} {fit(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
     asked = open_questions(session)
-    if not asked and (words := may_ask(session)):
-        asked = [f"- {session.last[0][5:16]} agent may be asking: {words}"]
+    if not any(e[1] == "question" for e in session.open) and (words := may_ask(session)):
+        asked += [f"- {session.last[0][5:16]} agent may be asking: {words}"]
     return "\n".join([head, *(f"  {line}" for line in asked)])
 
 
@@ -636,20 +662,21 @@ def digest(session: Session, topic, slug: str) -> str:
 
 def timeline(session: Session, topic) -> str:
     # A question from before the window is shown too, as in the digest.
-    events, lines = [*(q for q in session.open if q not in session.events), *session.events], []
+    events, lines = sorted([*(q for q in session.open if q not in session.events), *session.events], key=lambda e: e[0]), []
     # Its reply settled every question before it, so none was put in front.
     answered = replied_elsewhere(session)
-    for i, (at, kind, text) in enumerate(events):
-        if topic and not topic.search(text):
+    answered = events[answered] if answered >= 0 else None
+    events = [e for e in events if not topic or topic.search(e[2])]
+    for i, event in enumerate(events):
+        at, kind, text = event
+        # Between two user messages, only the agent's closing message says what came of it: with a topic, its last one on that.
+        if kind == "agent" and i + 1 < len(events) and events[i + 1][1] == "agent":
             continue
-        # Between two user messages, only the agent's closing message says what came of it.
-        if not topic and kind == "agent" and i + 1 < len(events) and events[i + 1][1] == "agent":
-            continue
-        width = {"summary": SUMMARY_CHARS, "agent": 700}.get(kind, 500)
+        width = {"summary": 700 if topic else SUMMARY_CHARS, "agent": 700}.get(kind, 500)
         # A compaction summary ends with what was left to do. The start repeats messages the log has.
         if kind == "summary" and not topic and (pending := [m.start() for m in PENDING.finditer(text)]):
             text, kind = text[pending[-1] :], "pending"
-        elsewhere = ELSEWHERE if i == answered else ""
+        elsewhere = ELSEWHERE if event is answered else ""
         lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
     kept, size = [], 0
     for line in reversed(lines):
@@ -869,7 +896,7 @@ def main(argv=None) -> int:
     if oldest is None:
         print("NO CLAUDE LOGS FOUND besides this session: Claude Code's history was not checked")
     elif oldest > args.since.timestamp():
-        print(f"CLAUDE LOGS START {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: earlier Claude Code work is only in git and PR history")
+        print(f"CLAUDE LOGS CUT OFF {datetime.fromtimestamp(oldest, timezone.utc):%Y-%m-%d}: sessions last used before that are only in git and PR history")
     # With a topic, the sessions most about it get the space, however old they are.
     ranked = sorted(shown, key=lambda s: s.hits(topic), reverse=True) if topic else shown
     full = {id(s) for s in ranked[: args.limit]}

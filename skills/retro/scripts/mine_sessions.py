@@ -48,7 +48,7 @@ QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-FENCE = re.compile(r"```[^\n`]*\n.*?(?:```|\Z)", re.DOTALL)
+FENCE = re.compile(r"(`{3,}|~{3,}).*?(?:\1|\Z)", re.DOTALL)
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
 # What joins a value to the next one in code. Prose after "password: x or" is masked with it.
 JOINED = re.compile(
@@ -67,7 +67,7 @@ LINE = re.compile(
 VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
-SECRET_NAME = r"(?:password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|(?-i:(?<=[A-Z0-9]_)PASS(?![A-Za-z]))|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer|s[\"']?\s*[:=]\s*\d[\d,._]*[km]?(?![\w.-]*\w))|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+SECRET_NAME = r"(?:password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|(?-i:(?<=[A-Z0-9]_)PASS(?![A-Za-z]|\s*[:=]\s*(?:\d{1,4}|[Tt]rue|[Ff]alse)(?![^\s,;)])))|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
 GAP = r"(?:\s|\\\r?\n)"  # with a shell's line continuation
 COOKIE = r"(?:\"[^\"\n]*\"|[^\s;\"'`]+)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
@@ -83,14 +83,14 @@ SECRET = re.compile(
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer)" + GAP + r"+\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token|api-?key|key|digest))" + GAP + r"+\S+"
-    r"|(?<!\S)(?:-u|--user)=?" + GAP + r"*[\"']?[^\s:]+:\S+"
+    r"|(?<!\S)(?:-u|--user)=?" + GAP + r"*(?!\d+:\d+(?!\S))[\"']?[^\s:]+:\S+"
     # A call with a secret's name and a string: getenv("DB_PASSWORD", "x"), config("DB_PASSWORD", default="x").
     r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,[^\"'()]{0,100}?(?=\b[bfru]{1,2}[\"']|[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
     # {"name": "DB_PASSWORD", "value": "x"}, also over two lines of YAML, <password>x</password> and sshpass -p x.
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
-    r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=|[ \t]*\r?\n[ \t]*(?:return|raise|pass|continue|break)\b)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
+    r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
     r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):\d{1,5}[?#,;)\]}])://[^/\s:@]*:(?!\d{1,5}[\"'`>])[^/\s]+@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
@@ -165,7 +165,11 @@ def bare_end(text: str, start: int, limit: int) -> int:
 def value_end(text: str, label: re.Match) -> int:
     """Where the value of a label ends. When code joins it to something (or "x", + "x"), that is the end of the line."""
     start = label.end()
-    if whole := BLOCK.match(text, start) or FENCE.match(text, start) or LABELLED_KEY.match(text, start):
+    if fence := FENCE.match(text, start):
+        # After "Password:" on the last line of a code block, the fence closes that block.
+        inside = text.count(fence[1][:3], 0, start) % 2 and "\n" in text[label.start() : start]
+        return start if inside else fence.end()
+    if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     # In "x?token=abc" -H "y", the value ends with the string it is in.
     before = text[max(0, start - VALUE_CHARS) : start].rpartition("\n")[2]
@@ -198,7 +202,7 @@ def redact(text: str) -> str:
     out, at = [], 0
     while found := SECRET.search(text, at):
         end = value_end(text, found) if found["label"] else found.end()
-        if found["label"] and NO_SECRET.fullmatch(text, found.end(), end):
+        if found["label"] and (end == found.end() or NO_SECRET.fullmatch(text, found.end(), end)):
             out.append(text[at:end])
         else:
             # "is the token expired?" is still a question when its last word is masked.

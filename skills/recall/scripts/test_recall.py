@@ -199,7 +199,94 @@ class RecallTests(unittest.TestCase):
         self.assertIn("2 sessions on the topic, of 3", out)
         self.assertIn("### about", out)
         self.assertIn("- mention", out)
+        self.assertNotIn("### mention", out)
         self.assertNotIn("neither", out)
+
+    def test_a_question_before_a_background_task_ends_is_kept(self):
+        done = self.row("<task-notification>done</task-notification>", origin={"kind": "task-notification"}, timestamp="2026-06-02T10:01:30.000Z")
+        asked = self.row(f"Merge it into main? {'Or wait. ' * 9}", kind="assistant", timestamp="2026-06-02T10:01:00.000Z")
+        after = self.row("The tests passed.", kind="assistant", timestamp="2026-06-02T10:02:00.000Z")
+        line = "06-02T10:01 agent may be asking: Merge it into main? Or wait."
+        for name, rows, shown in [
+            ("open", [asked, done, after], True),
+            ("answered", [asked, done, after, self.row("yes, merge", timestamp="2026-06-02T10:03:00.000Z")], False),
+            ("same turn", [asked, after], False),
+            ("no question", [self.row("Looking.", kind="assistant"), done, after], False),
+        ]:
+            for args in ((), ("--limit", "0"), ("--session", "a")):
+                with self.subTest(name, args=args):
+                    self.log("a", self.row("add the export", timestamp="2026-06-02T10:00:00.000Z"), *rows)
+                    out = self.recall(*args)[1]
+                    self.assertEqual(out.count(line), int(shown))
+                    self.assertEqual("may be asking" in out, shown)
+                    self.assertNotIn("left open here", out)
+        self.log("a", self.row("add the export"), asked, done)
+        self.assertIn("agent's last words: Merge it", self.recall()[1])
+        self.log("a", self.row("add the export", timestamp="2026-05-02T10:00:00.000Z"), {**asked, "timestamp": "2026-05-02T10:01:00.000Z"}, done, after)
+        self.assertNotIn("may be asking", self.recall()[1])
+        # In order, and both when the last message asks too.
+        self.log("a", self.row("add the export"), asked, done, after)
+        self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "into main")[1])
+        out = self.recall("--session", "a")[1]
+        self.assertLess(out.index("USER: add"), out.index("Merge it"))
+        self.assertLess(out.index("Merge it"), out.index("tests passed"))
+        self.log("a", self.row("add the export"), asked, done, {**after, "message": {"content": "Passed. Push?"}})
+        self.assertEqual(self.recall("--limit", "0")[1].count("may be asking"), 2)
+        # Answered in a fork.
+        self.log("a", self.row("add the export"), asked, done, after)
+        self.log("fork", asked, done, after, self.row("yes, merge", timestamp="2026-06-02T10:03:00.000Z"))
+        self.age("a", 1_800_000_000)
+        self.assertNotIn("may be asking", self.recall()[1])
+
+    def test_why_a_tool_call_was_rejected_is_shown(self):
+        said = "The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nsquash them first"
+        call = self.row("", kind="assistant", message={"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]})
+        for result, shown in [
+            ({"is_error": True, "content": said}, True),
+            ({"is_error": True, "content": "The user doesn't want to proceed with this tool use."}, False),
+            ({"is_error": True, "content": f"a.log: {said}"}, False),
+            ({"is_error": False, "content": said}, False),
+            ({"is_error": True, "content": said.replace("squash them first", "[From the app, not the user: a message is waiting]")}, False),
+        ]:
+            rejected = self.row("", message={"content": [{"type": "tool_result", "tool_use_id": "t1", **result}]})
+            self.log("a", self.row("ship it"), call, rejected)
+            for args in ((), ("--session", "a")):
+                with self.subTest(result, args=args):
+                    out = self.recall(*args)[1]
+                    self.assertEqual("USER: (rejected Bash) squash them first" in out, shown)
+                    self.assertEqual("rejected" in out, shown)
+        # Turning down a command of /recall itself does not make its brief the last words.
+        rejected = self.row("", message={"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": said}]})
+        self.log("a", self.row("ship it"), self.row("Should I push?", kind="assistant"), self.row(skill("/recall")), call, rejected, self.row("Brief.", kind="assistant"))
+        self.assertIn("agent's last words: Should I push?", self.recall()[1])
+
+    def test_only_edited_files_are_listed(self):
+        used = [{"type": "tool_use", "name": n, "input": {"file_path": str(self.repo / f"{n}.py")}} for n in ("Read", "Edit")]
+        self.log("a", self.row("look"), self.row("", kind="assistant", message={"content": used}))
+        self.assertIn("edited: Edit.py\n", self.recall()[1])
+
+    def test_a_codex_sessions_branch_is_shown(self):
+        self.codex("cx", self.repo, git={"branch": "feat/x"})
+        self.assertIn("branches: feat/x\n", self.recall()[1])
+
+    def test_topic_keeps_the_agents_last_message_on_it(self):
+        said = [self.row(t, kind="assistant") for t in ("cache one", "cache two", "docs done", "bye")]
+        self.log("a", self.row("speed up the cache"), *said, self.row("is the cache ok?"))
+        self.assertIn("agent on the topic: cache two\n", self.recall("--topic", "cache")[1])
+        out = self.recall("--session", "a", "--topic", "cache")[1]
+        self.assertIn("agent: cache two\n", out)
+        for absent in ("cache one", "docs done"):
+            self.assertNotIn(absent, out)
+
+    def test_topic_leaves_room_for_the_users_messages(self):
+        rows = []
+        for turn in range(4):
+            rows += [self.row(f"ask {turn} about the test"), *(self.row("test " * 200, kind="assistant") for _ in range(12))]
+            rows.append(self.row("test " * 900, isCompactSummary=True))
+        self.log("a", *rows)
+        out = self.recall("--session", "a", "--topic", "test")[1]
+        self.assertEqual(out.count("USER: ask"), 4)
+        self.assertNotIn("left out", out)
 
     def test_the_answer_to_recall_is_not_the_sessions_last_words(self):
         asked = self.row("Should I push it?", kind="assistant")
@@ -377,12 +464,12 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("hello there"))
         out = self.recall("--since", "all")[1]
         # Codex keeps its own logs, which can go back further.
-        self.assertRegex(out, r"CLAUDE LOGS START [\d-]+: earlier Claude Code work is only in")
+        self.assertRegex(out, r"CLAUDE LOGS CUT OFF [\d-]+: sessions last used before that are only in")
         self.assertNotIn("NO CLAUDE LOGS", out)
         self.log("old", self.row("written long ago"))
         os.utime(self.tmp / "claude/projects/p/old.jsonl", (1_700_000_000, 1_700_000_000))
         out = self.recall()[1]
-        self.assertNotIn("LOGS START", out)
+        self.assertNotIn("LOGS CUT OFF", out)
         self.assertNotIn("written long ago", out)
 
     def test_a_damaged_log_never_stops_the_digest(self):
@@ -455,6 +542,7 @@ class RecallTests(unittest.TestCase):
                 with self.subTest(name=name, args=args):
                     self.dialog(name, result=result)
                     block = next(b for b in self.recall(*args)[1].split("### ") if b.startswith(f"{name} "))
+                    self.assertNotIn("rejected", block)
                     if shown:
                         self.assertIn(shown, block)
                         self.assertEqual("ANSWER: Drop" in block, name == "feedback")
@@ -1282,7 +1370,7 @@ class RecallTests(unittest.TestCase):
         self.log("a", self.row("hello there"))
         self.log("empty")
         os.utime(self.tmp / "claude/projects/p/empty.jsonl", (1_700_000_000, 1_700_000_000))
-        self.assertIn("LOGS START", self.recall()[1])
+        self.assertIn("LOGS CUT OFF", self.recall()[1])
 
     def test_gone_folders_with_the_repos_name_are_named(self):
         self.log("a", self.row("hello there", cwd=self.tmp / "gone/app-fix"))
