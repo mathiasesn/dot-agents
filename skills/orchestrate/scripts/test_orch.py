@@ -274,7 +274,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     web = '12+Me@' + 'users.noreply.github.com'  # in two parts: the PII check takes it for a real one
     sh(by.format(web, 'web') + '; ' + by.format(web.split('+')[1], 'old-web'), box)
     whose()
-    has(whose(rc=3, STUB_ME=''), web)
+    has(whose(rc=1, STUB_ME=''), 'could not read your GitHub login', 'can be you')
+    has(whose(rc=1, STUB_ME='!'), 'could not read your GitHub login', 'can be you')
     has(whose(rc=3, STUB_ME='m'), web)
     orch(box, 'start', '--here', '--trust', 'ME', STUB_ME='else')
     sh(f'git reset -q --hard {tip}; git config log.showSignature true; git config user.email T@T; git commit -q --allow-empty --author "t <>" -m none', box)
@@ -363,16 +364,19 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     spec.write_text('# nothing\n')
     has(orch(box, 'start', '--here', '--spec', str(spec), '--keep-session'), 'no "Acceptance criteria"')
     # start: a later run on the branch, and one for another task
+    yctx.write_text(yctx.read_text() + '\n## Callers\n\nold.py:1\n')
     kept = yctx.read_text()
     assert kept.count('Baseline: ') == 1, kept
+    assert 'The baseline was' not in orch(box, 'start', '--here')
+    was = sh('git rev-parse HEAD', box)
     sh('git commit -q --allow-empty -m next', box)
-    orch(box, 'start', '--here')
+    has(orch(box, 'start', '--here'), f'The baseline was {was}. ')
     text = yctx.read_text()
     assert text.count('Baseline: ') == 1 and f"Baseline: {sh('git rev-parse HEAD', box)}\n" in text and 'TASK: top line' in text, text
     note.write_text('OTHER task\n')
-    orch(box, 'start', '--here', '--intent', str(note), '--new-task')
+    assert 'The baseline was' not in orch(box, 'start', '--here', '--intent', str(note), '--new-task')
     text = yctx.read_text()
-    assert 'OTHER task' in text and 'TASK: top line' not in text and '# My title' in text, text
+    assert 'OTHER task' in text and 'TASK: top line' not in text and '## Callers' not in text and '# My title' not in text, text
     yctx.write_text(kept)
     sh('git reset -q --hard HEAD~1', box)
 
@@ -489,7 +493,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
                 pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
                 test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
                 @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
-                __te~st__ = False|collect_~ignore = []|def ~pytest_runtestloop(session): return True|def ~pytest_pyfunc_call(f): return True|--des~elect a|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+                __te~st__ = False|collect_~ignore = []|def ~pytest_runtestloop(session): return True|~pytest_ignore_collect = lambda *a: True|from helpers import ~pytest_runtestloop|@hookimpl(specname="~pytest_pyfunc_call")|    ~pytest_itemcollected,|helpers.~pytest_configure = f|--des~elect a|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
     test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
@@ -550,7 +554,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     # accept: which files are tests, and flags that are given twice
     is_test = runpy.run_path(str(ORCH))['TEST'].search
-    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __fixtures__/a.json Tests/A/expected.json a/__image_snapshots__/a.png a/a.spec.ts-snapshots/a.txt spec/fixtures/out.txt spec/fixtures/out.md AppTests/__Snapshots__/t.1.txt a/__screenshots__/a.txt a/snapshots/out.md snapshot/a.json test_data/a.json test-data/a.txt a/testData/F.txt
+    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __fixtures__/a.json __testfixtures__/a.js testfixtures/a.json __imagesnapshots__/a.txt Tests/A/expected.json a/__image_snapshots__/a.png a/a.spec.ts-snapshots/a.txt spec/fixtures/out.txt spec/fixtures/out.md AppTests/__Snapshots__/t.1.txt a/__screenshots__/a.txt a/snapshots/out.md snapshot/a.json test_data/a.json test-data/a.txt a/testData/F.txt
                    MyUITests/a.txt MyTestData/a.txt MySnapshots/a.txt MyScreenshots/a.txt spec/models/a.md golden/a.txt CalcSpec.scala fooTest.ts test.js a.cy.ts E2E/a.txt __tests__/a.js e2e/a.py
                    spec/calcSpec.js spec/unit/F.php spec/a.rb spec/fixtures/a.json conftest.py a/conftest.py a_test.go policy_test.yaml x.spec.ts x-test.js a_spec.rb src/ATest.java tests.py'''.split():
         assert is_test(path), path
@@ -577,7 +581,22 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/b_test.js').write_bytes(f'{MARK} caf\xe9\n'.encode('latin-1'))
     has(accept('--tests-change', rc=1), 'leftover: app/b_test.js')
     reset()
+    # accept: plugins are no hooks, and conflict markers count in documents too
+    (box / 'app/test_new.py').write_text('import pytest_asyncio\nfrom pytest_mock import MockerFixture\n@pytest_asyncio.fixture\n')
+    has(accept(), 'All checks pass')
+    (box / 'app/doc.md').write_text(f'{MARK}\n')
+    has(accept(), 'All checks pass')
+    (box / 'app/doc.md').write_text('<' * 7 + ' HEAD\n')
+    has(accept(rc=1), 'leftover: app/doc.md')
+    reset()
     # accept: a longer test whose last line had no newline
+    for end in ('\n', '\r\n'):
+        (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + b'ip(2)')
+        sh('git commit -qam no-newline', box)
+        for more in (f'{end}three{end}', f'{end}three', end):
+            (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + f'ip(2){more}'.encode())
+            has(accept(), 'All checks pass')
+        sh('git reset -q --hard HEAD~1', box)
     (box / 'app/b_test.js').write_text('one\ntwo')
     sh('git commit -qam no-newline', box)
     (box / 'app/b_test.js').write_text('one\ntwo\nthree')
@@ -587,7 +606,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         has(accept(rc=1), 'test changed: app/b_test.js: two')
     sh('git reset -q --hard HEAD~1', box)
     # accept: media can hold any word
-    for name in ('a.TGZ', 'a.xlsx', 'a.mp4'):
+    for name in ('a.TGZ', 'a.xlsx', 'a.mp4', 'a.pyc', 'a.o'):
         (box / 'tests' / name).write_bytes(b'\0xit \xff\n')
     assert 'test skipped' not in accept(scope='tests')
     reset()
@@ -617,9 +636,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git reset -q --hard HEAD~1', box)
 
     # mutate: only the copies change, and only a failing test kills
-    def mutate(muts_, *args, rc=0):
+    def mutate(muts_, *args, rc=0, **env):
         muts.write_text(json.dumps(muts_))
-        return orch(box, 'mutate', str(muts), *args, rc=rc)
+        return orch(box, 'mutate', str(muts), *args, rc=rc, **env)
 
     sh("printf 'A = 1\\r\\n' > app/a.py; git commit -qam one; echo linked/ >> .git/info/exclude; mkdir linked; echo L > linked/l.py", box)
     m = {'file': 'app/a.py', 'old': 'A = 1', 'new': 'A = 2'}
@@ -641,6 +660,17 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(mutate([m], *check, '--link', 'app', rc=1), 'git tracks it')
     has(mutate([m | {'file': 'app/nope.py'}], *check, rc=1), 'no such file in HEAD')
     sh('rm venv/pyvenv.cfg; rmdir venv', box)
+    # mutate: an active virtualenv in which this repo is installed as editable
+    env_dir = tmp / 'editable'
+    (env_dir / 'bin').mkdir(parents=True)
+    (env_dir / 'lib/python3/site-packages').mkdir(parents=True)
+    (env_dir / 'pyvenv.cfg').write_text('')
+    active = {'VIRTUAL_ENV': str(env_dir), 'PATH': f"{env_dir / 'bin'}:{os.environ['PATH']}"}
+    for text, kept_env in (('/elsewhere\n', True), (f'{box}/app\n', False)):
+        (env_dir / 'lib/python3/site-packages/x.pth').write_text(text)
+        out = mutate([m], '--run', f'echo "[$VIRTUAL_ENV]$PATH" > {tmp}/seen; {check[1]}', **active)
+        assert ("this repo's own code is installed there" in out) != kept_env, out
+        assert (str(env_dir) in (tmp / 'seen').read_text()) == kept_env
     (box / 'linked/pkg').symlink_to(box / 'app')
     has(mutate([m], *check, '--link', 'linked', rc=1), "this repo's own code")
     (box / 'linked/pkg').unlink()
@@ -717,6 +747,7 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     out = finish(pr(9, 'other', 'app/old.py'), pr(11, 'me', 'app/café.py'), pr(12, 'me', 'app/none.py'))
     has(out, 'same files: 2', '#9 T | app/old.py | merges cleanly | NOT YOURS (by other)', '#11 T | app/café.py | merges cleanly\n')
     assert '#12' not in out and 'spec committed' not in out, out
+    has(finish(pr(11, 'me', 'app/café.py'), STUB_ME='!'), 'NOT CHECKED: could not read your GitHub login', 'merges cleanly | OWNER NOT CHECKED (by me)')
     has(finish(pr(13, 'me', 'app/old.py')), 'NOT CHECKED: fetch failed')
     has(finish(*[pr(n, 'me', 'app/old.py') for n in range(20, 36)]), 'and 1 more, NOT CHECKED: #35')
     moved = pr(9, 'me', 'x', files=[{'path': 'x', 'changeType': 'RENAMED'}])
@@ -863,12 +894,13 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
         has(subprocess.run([ORCH.with_name('orch.sh'), 'accept', '--help'], cwd=box, capture_output=True, text=True, check=False, env=env).stdout, '--tests-change')
     # orch.sh: each call of uv, when it finds a Python and when it has to download one
     (tmp / 'stub').mkdir()
-    (tmp / 'stub/uv').write_text('#!/bin/sh\necho "$PWD:$VIRTUAL_ENV: $*" >> "$CALLS"\ncase "$1 $2" in "python find") [ -z "$NONE" ] && echo /found;; "run --no-project") echo /fetched;; esac\n')
+    (tmp / 'stub/uv').write_text('#!/bin/sh\necho "$PWD:$VIRTUAL_ENV$CONDA_PREFIX:$(echo "$PATH" | grep -c /venv/bin): $*" >> "$CALLS"\n'
+                                 'case "$1 $2" in "python find") [ -z "$NONE" ] && echo /found;; "run --no-project") echo /fetched;; esac\n')
     (tmp / 'stub/uv').chmod(0o755)
     for none, python in (('', '/found'), ('1', '/fetched')):
         calls = tmp / f'calls{none}'
-        subprocess.run([ORCH.with_name('orch.sh'), 'x y'], cwd=box, check=True, env=os.environ | {'PATH': f"{tmp / 'stub'}:{os.environ['PATH']}", 'CALLS': str(calls), 'NONE': none, 'VIRTUAL_ENV': '/venv'})
+        subprocess.run([ORCH.with_name('orch.sh'), 'x y'], cwd=box, check=True, env=os.environ | {'PATH': f"/venv/bin:{tmp / 'stub'}:{os.environ['PATH']}", 'CONDA_PREFIX': '/conda', 'CALLS': str(calls), 'NONE': none, 'VIRTUAL_ENV': '/venv'})
         *looked, ran = calls.read_text().splitlines()
-        assert ran == f"{box}:/venv: run --no-config --python {python} --script {ORCH} x y", ran
-        assert all(x.startswith('/:: ') and '--no-config' in x for x in looked) and len(looked) == 1 + bool(none), looked
+        assert ran == f"{box}:/venv/conda:1: run --no-config --python {python} --script {ORCH} x y", ran
+        assert all(x.startswith('/::0: ') and '--no-config' in x for x in looked) and len(looked) == 1 + bool(none), looked
 print('ok')
