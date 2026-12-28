@@ -1625,6 +1625,16 @@ class SyncTest(unittest.TestCase):
             self.assertNotIn(" is ", self.sync(*args, timeout=30).stderr)
         self.assertEqual(self.errors(self.doctor()), [])
 
+    def test_doctor_output_is_safe_to_print(self):
+        self.sync("--only", "codex")
+        (self.home / ".codex" / "skills" / "bad\nPASS codex: forged\x1b[2J").symlink_to(
+            self.repo / "skills" / "gone")
+        lines = self.doctor("--only", "codex", rc=1)
+        self.assert_line(lines, "ERROR", "codex", "stale: skills/bad?PASS codex: forged?[2J;")
+        self.assertEqual(self.found(lines, "PASS", "codex", "forged"), [])
+        lines = self.doctor("--only", "codex", rc=1, env={"PYTHONIOENCODING": "ascii"})
+        self.assert_line(lines, "ERROR", "codex", "managed links ? stale")
+
     def test_doctor_pi_unreadable_paths(self):
         self.sync("--only", "pi")
         pi = self.home / ".pi" / "agent"
