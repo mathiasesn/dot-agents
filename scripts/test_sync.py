@@ -50,6 +50,11 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
+    def git_env(self):
+        """In a pre-commit hook in a linked worktree, GIT_DIR points git init at the real repo."""
+        return {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
     def test_links_and_idempotent(self):
         self.sync()
         handoff = self.home / ".claude" / "skills" / "handoff"
@@ -1093,10 +1098,8 @@ class SyncTest(unittest.TestCase):
             (cc / name).symlink_to(repo / name)
         self.sync(env=env)
 
-        git_env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                   "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
         for args in (("init", "-q"), ("config", "core.hooksPath", "other-hooks")):
-            subprocess.run(["git", "-C", str(repo), *args], env=git_env, check=True)
+            subprocess.run(["git", "-C", str(repo), *args], env=self.git_env(), check=True)
         (repo / ".git" / "info").mkdir(exist_ok=True)
         (repo / ".git" / "info" / "blocked-patterns").write_text("stale mirror\n")
 
@@ -1519,7 +1522,7 @@ class SyncTest(unittest.TestCase):
                         self.assertEqual(self.errors(self.doctor(*only)), [])
 
     def test_blocked_directory_stops_every_harness(self):
-        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
         blocklist = self.home / "blocklist"
         blocklist.write_text("synthetic\n")
         env = {"DOT_AGENTS_BLOCKLIST": str(blocklist)}
@@ -2274,6 +2277,19 @@ class HookTest(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn("SC2086", res.stdout + res.stderr)
             self.git("rm", "-f", "bad.sh")
+
+    def test_pre_commit_hides_git_variables_from_tests(self):
+        seen = self.repo / ".seen"
+        test = self.repo / "skills" / "prs" / "scripts" / "test_prs.py"
+        test.parent.mkdir(parents=True)
+        test.write_text("import os\nfrom pathlib import Path\n\n"
+                        f"Path({str(seen)!r}).write_text(' '.join(k for k in os.environ if k.startswith('GIT_')))\n")
+        self.git("add", "skills")
+        git_dir = self.repo / ".git"
+        res = self.hook_result("pre-commit", env={
+            "GIT_DIR": str(git_dir), "GIT_INDEX_FILE": str(git_dir / "index"), "GIT_PREFIX": ""})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(seen.read_text(), "")
 
     def test_pre_commit_skillevaluator(self):
         demo = self.repo / "skills" / "demo"
