@@ -32,11 +32,11 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 The five skills directories are `$HOME/.agents/skills`, `$CLAUDE_CONFIG_DIR/skills`, `$CODEX_HOME/skills`, `$PI_CODING_AGENT_DIR/skills` and `$HOME/.config/opencode/skills`.
 
 - **Preview (`preview`).** The helper runs `./sync.sh --dry-run`. Exit 0, no entry changes, and its planned `link` and `write` lines equal the ones the install then prints.
-- **Install (`install`).** `./sync.sh`. Exit 0. Every copied skill is linked as `<skills dir>/<name> -> $REPO/skills/<name>` in all five. The harness files in [README.md](README.md#installed-not-proved) read back. `$HOME/.claude`, `$HOME/.claude.json`, `$HOME/.codex` and `$HOME/.pi` do not exist, nothing is named `verify-dot-agents`, the scratch `core.hooksPath` is `.githooks` and `$REPO/.git/info/blocked-patterns` mirrors the blocklist with mode 0600.
+- **Install (`install`).** `./sync.sh`, once with no config files at all and once with the seeded ones. Exit 0. Every copied skill is linked as `<skills dir>/<name> -> $REPO/skills/<name>` in all five. The harness files in [README.md](README.md#installed-not-proved) read back. `$HOME/.claude`, `$HOME/.claude.json`, `$HOME/.codex` and `$HOME/.pi` do not exist, nothing is named `verify-dot-agents`, the scratch `core.hooksPath` is `.githooks`, whose `commit-msg` and `pre-commit` are executable, and `$REPO/.git/info/blocked-patterns` mirrors the blocklist with mode 0600.
 - **Repeat (`repeat`).** `./sync.sh`. No entry differs in type, mode, inode, mtime, link text or content, and the output has only headings, warnings and `Done.`.
 - **Add (`add`).** The helper adds `$REPO/skills/zz-verify-probe/SKILL.md`, checks the five links are absent, then runs `./sync.sh`. Exactly five links appear; nothing else changes.
 - **Prune (`prune`).** The helper moves that whole skill directory out of the repo, checks the five links are broken, then runs `./sync.sh`. All five are gone by `lstat`, five `unlink stale` lines print and nothing else changes.
-- **Preflight (`preflight`).** In a second fresh state, `$HOME/.config/opencode/opencode.json` holds `{`. `./sync.sh` exits 1, stderr says that file is `invalid JSON`, no harness heading prints and no entry changes, including `$REPO/.git`.
+- **Preflight (`preflight`).** In another fresh state, `$HOME/.config/opencode/opencode.json` holds `{`. `./sync.sh` exits 1, stderr says that file is `invalid JSON`, no harness heading prints and no entry changes, including `$REPO/.git`.
 
 ## Gotchas
 

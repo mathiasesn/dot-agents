@@ -68,7 +68,7 @@ Then, from the repo root. The candidate's export leaves out `.agents` and `.clau
 
 ```bash
 export=$(mktemp -d) && out=$(mktemp -d) &&
-git archive <candidate SHA> -- sync.sh scripts .githooks skills commands agents instructions workflows | tar -xf - -C "$export" &&
+git archive <candidate SHA> -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml | tar -xf - -C "$export" &&
 git archive <base SHA> -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export" &&
 docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \

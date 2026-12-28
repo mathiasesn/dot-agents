@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -34,7 +35,8 @@ USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {  # your own entries, in the same sections sync.py merges into
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
     "claude/settings.json": {
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]}},
+        "hooks": {event: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]
+                  for event in ("SessionStart", "PreToolUse", "UserPromptSubmit", "Stop")}},
     "pi/mcp.json": {"mcpServers": USER_SERVERS},
     "home/.config/opencode/opencode.json": {
         "mcp": {"servers": {"user-server": {"type": "local", "command": ["true"]}}}},
@@ -421,11 +423,17 @@ def check_install(base, rec):
         ("git_identity_hook.py", "PreToolUse", "Bash"),
         ("secret_mention_hook.py", "UserPromptSubmit", None),
     ):
+        path = shlex.quote(str(repo / "scripts" / script))
+        command = f"test ! -f {path} || python3 {path}"  # a missing script must not block the client
         check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
               (repo / "scripts" / script).is_file()
-              and any(str(repo / "scripts" / script) in h.get("command", "")
+              and any(h.get("command") == command
                       for e in hooks.get(event, []) if not matcher or e.get("matcher") == matcher
                       for h in e.get("hooks", [])))
+    named = {path for entries in hooks.values() for e in entries for h in e.get("hooks", [])
+             for path in re.findall(re.escape(f"{repo}/scripts/") + r"[\w./-]+", h.get("command", ""))}
+    check(rec, "scripts named by a hook command but missing", [],
+          sorted(logical(Path(p).relative_to(base)) for p in named if not Path(p).is_file()))
 
     rule = text(plugin / "rules/AGENTS.md")
     for what, ok in {
@@ -452,9 +460,17 @@ def check_install(base, rec):
            if p.name in ("verify-dot-agents", "verify-dot-agents.md")])
     hooks = git(env, repo, "config", "--local", "--get", "core.hooksPath", ok=(0, 1)).strip()
     check(rec, "scratch core.hooksPath is .githooks", True, hooks == ".githooks")
+    check(rec, "Git hooks missing or not executable", [],
+          [n for n in ("commit-msg", "pre-commit") if not os.access(repo / ".githooks" / n, os.X_OK)])
     mirror = repo / ".git/info/blocked-patterns"
     check(rec, "blocklist mirrored with mode 0600", True,
           text(mirror) == text(base / "blocklist") and stat.S_IMODE(mirror.stat().st_mode) == 0o600)
+
+
+def fresh(base, _canaries):
+    rec, _, _ = step(base, "install", [])
+    rec["state"] = "no config files before the sync"
+    check_install(base, rec)
 
 
 def positive(base, canaries):
@@ -541,12 +557,13 @@ def verify(state, canaries):
     (state / "source" / "home").mkdir(parents=True)
     files = identify(env)
     wiring = git_wiring(env)
-    bases = [state / "positive", state / "negative"]
+    bases = [state / "positive", state / "negative", state / "fresh"]
     for base in bases:
         prepare(base, files, canaries)
     seed(bases[0], canaries)
     for base in bases:
         doctor(base, files)
+    scenario(fresh, ["install"], bases[2], canaries)
     scenario(positive, IDS[:-1], bases[0], canaries)
     scenario(negative, IDS[-1:], bases[1], canaries)
     rec = record("source")
