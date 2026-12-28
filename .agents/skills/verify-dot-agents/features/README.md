@@ -10,7 +10,7 @@ This directory is the maintained source for verifying what `./sync.sh` installs.
 ## Driving conventions
 
 - The helper is the harness: one command runs every step in order from a fresh state. There are no per-step commands.
-- Paths are written relative to the scratch roots: `$REPO`, `$HOME`, `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$PI_CODING_AGENT_DIR`, `$DOT_AGENTS_BLOCKLIST`. The last five are siblings, not inside `$HOME`.
+- Paths are written relative to the scratch roots: `$REPO`, `$HOME`, `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$PI_CODING_AGENT_DIR`, `$DOT_AGENTS_BLOCKLIST`. The last four are siblings, not inside `$HOME`.
 
 ## Proof and skip reporting
 
@@ -33,31 +33,31 @@ Run these from the repo root, in addition to the helper. Each runs in an empty e
 Backups and linked parents:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_backups_outside_home_do_not_collide SyncTest.test_symlinked_parents_preserve_sources
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_backups_outside_home_do_not_collide SyncTest.test_symlinked_parents_preserve_sources
 ```
 
 Moving the repo and keeping what you own (covers Pi only, not every harness):
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_pi_repairs_links_after_repo_moves SyncTest.test_pi_preserves_custom_paths
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_pi_repairs_links_after_repo_moves SyncTest.test_pi_preserves_custom_paths
 ```
 
 Preflight and wiring:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_bad_json_aborts_before_any_write SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist SyncTest.test_hooks_wired_once SyncTest.test_missing_hook_script_blocks_nothing
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_bad_json_aborts_before_any_write SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist SyncTest.test_hooks_wired_once SyncTest.test_missing_hook_script_blocks_nothing
 ```
 
-Hook changes (`scripts/git_identity_hook.py`, `.githooks/`):
+Hook changes (`scripts/git_identity_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`):
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest HookTest
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest HookTest SyncTest.test_secret_mention_hook
 ```
 
 Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks one direction of the source flags (a manual-only skill has the Codex setting), not what a client does, and it does not look at this local skill.
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 ./scripts/check.sh
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" ./scripts/check.sh
 ```
 
 The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `node` and `uv` or `python3`; `skillevaluator` is used when present. The smoke run needs none of these extras: do not install them for it. The runner image lacks `ruff`, `shellcheck` and `node`: for another author's PR report `check.sh` as NOT TESTED.

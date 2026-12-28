@@ -19,7 +19,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
-With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash:
+With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. If the source has no `sync.sh` or lacks one of the copied directories, the run is exit 2, so check whether the change removed it:
 
 ```bash
 copy=$(mktemp -d) &&
@@ -64,18 +64,24 @@ The image is `full-review-runner:py3.12`. Build it from the trusted runner file 
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Then, from the repo root. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes:
+Fetch both commits, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it goes through a temporary index because `git archive` lets the PR's `.gitattributes` drop or rewrite files:
 
 ```bash
-export=$(mktemp -d) && out=$(mktemp -d) &&
-git archive <candidate SHA> -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml | tar -xf - -C "$export" &&
-git archive <base SHA> -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export" &&
-docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
-  uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
-code=$?
-if [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
-else echo "exit=$code TAMPERED: read nothing under $out"; fi
+candidate=<candidate SHA> base=<base SHA>
+export=$(mktemp -d) out=$(mktemp -d) index=$(mktemp -d)/index
+if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" &&
+  GIT_INDEX_FILE=$index git read-tree "$candidate" &&
+  GIT_INDEX_FILE=$index git ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
+    GIT_INDEX_FILE=$index git checkout-index -z --stdin --prefix="$export/" &&
+  git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
+then
+  docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
+    uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+  code=$?
+  if [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
+  else echo "exit=$code TAMPERED: read nothing under $out"; fi
+else echo "NOT TESTED: no export, or no copy of this skill on the base"; fi
 ```
 
 Read nothing under `$out` before that check has passed. The PR's code can write there, so a link or any other special entry means tampered: a read on the host could follow it to one of your files.
