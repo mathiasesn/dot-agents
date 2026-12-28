@@ -236,9 +236,12 @@ def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path |
     below is the rest of a longer path, judged as if it held no links of its own.
     """
     checkout = other_checkout(path, source)
-    home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path)) / below
+    home, base = Path(os.path.realpath(HOME)), Path(os.path.realpath(path))
+    real = base / below
     if not checkout or not home.is_relative_to(checkout) or not real.is_relative_to(home):
         return checkout
+    if below.parts and home.is_relative_to(base):
+        return None  # path only leads to HOME; the rest of it leads into the sources
     in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
     if in_home and in_home[0].startswith("."):
         return None
@@ -503,7 +506,8 @@ class Syncer:
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
                 blame = next((p for p in links
                               if leads_into_checkout(p, source, d.relative_to(p))), None)
-                if blame is None and override and leads_into_checkout(root, "instructions"):
+                if blame is None and override and any(
+                        leads_into_checkout(root, s) for s in ("instructions", source)):
                     blame = root
                 elif blame is None:
                     around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)

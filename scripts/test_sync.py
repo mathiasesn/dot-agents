@@ -1767,6 +1767,44 @@ class SyncTest(unittest.TestCase):
                 work.symlink_to(home / "skills")
                 errors = self.refused("--only", "codex", env=env)
                 self.assertIn(f"{work} is linked to another checkout; fix or remove that link", errors[0])
+        for in_worktree in (False, True):
+            with self.subTest("an override into the sources through a link to HOME", in_worktree=in_worktree):
+                clone = self.tempdir() / "clone"
+                shutil.copytree(self.repo, clone, symlinks=True)
+                home, above = clone, self.tempdir() / "above"
+                above.symlink_to(clone)
+                if in_worktree:
+                    home = clone / ".worktrees" / "inner"
+                    shutil.copytree(self.repo, home, symlinks=True)
+                value = above / home.relative_to(clone) / "skills" / "x"
+                errors = self.refused("--only", "codex", env={"HOME": str(home), "CODEX_HOME": str(value)})
+                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                              errors[0])
+        for at_home in (False, True):
+            with self.subTest("an override that names a checkout without instructions", at_home=at_home):
+                partial = self.tempdir() / "partial"
+                shutil.copytree(self.repo, partial, symlinks=True)
+                (partial / "instructions").rename(self.tempdir() / "aside")
+                up = self.tempdir() / "up"
+                up.symlink_to(partial.parent)
+                value = up / "partial" if at_home else partial
+                env = {"CODEX_HOME": str(value)}
+                if at_home:
+                    env["HOME"] = str(partial)
+                errors = self.refused("--only", "codex", env=env)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                              errors[0])
+        with self.subTest("a link to the folder that holds the checkout around HOME's"):
+            outer = self.tempdir() / "opencode"
+            shutil.copytree(self.repo, outer, symlinks=True)
+            shutil.copytree(self.repo, outer / ".worktrees" / "inner", symlinks=True)
+            home = outer / ".worktrees" / "inner" / "home"
+            home.mkdir()
+            (home / ".config").symlink_to(outer.parent)
+            errors = self.refused("--only", "opencode", env={"HOME": str(home)})
+            self.assertIn(f"{home / '.config'} is linked to another checkout; fix or remove that link",
+                          errors[0])
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"
             shutil.copytree(self.repo, checkout, symlinks=True)
