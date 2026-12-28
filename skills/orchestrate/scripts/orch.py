@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -44,8 +45,10 @@ LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.y
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
 TEST = re.compile(r'(^|/)(tests?|__tests__|e2e)/|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$|_test\.\w+$')
-SKIP = re.compile(r'pytest\.mark\.(skip\b|xfail)|pytest\.skip\(|unittest\.skip\b|\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|describe)\(|t\.Skip\(|#\[ignore')
+NAMED = re.compile(r'(^|/)test_[^/]*\.py$|_test\.\w+$|[._-](test|spec)\.\w+$|(^|/)\w*Tests?\.\w+$')  # what a test runner collects by its name
+SKIP = re.compile(r'pytest\.mark\.(skip|xfail)|pytest\.skip\(|unittest\.skip|\.skipTest\(|\b(it|test|describe)\.(skip|only|todo)\b|\bx(it|describe)\(|t\.Skip(f|Now)?\(|#\[ignore')
 ASSERT = re.compile(r'\bassert|\bexpect\(|\bdef test_|\b(it|test)\(|\.assert\w*\(')
+NO_TESTS = re.compile(r"\bno tests ran\b|can't open file|file or directory not found|^(=+ )?\d+ deselected in|\bRan 0 tests\b|No tests found", re.MULTILINE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
 
 
@@ -68,9 +71,9 @@ def git_diff(*args, moves='-M'):
     return git('diff', '--no-color', '--no-ext-diff', '--no-textconv', moves, '--src-prefix=a/', '--dst-prefix=b/', *args)
 
 
-def names(span, *opts):
+def names(span):
     """The changed files, with both sides of a rename."""
-    return [f for f in git('diff', '--no-renames', '--name-only', '-z', *opts, span).split('\0') if f]
+    return [f for f in git('diff', '--no-renames', '--name-only', '-z', span).split('\0') if f]
 
 
 def literal(paths):
@@ -212,10 +215,8 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     top = old.pop('', '')
     intent = old.pop('Intent', '')
     if spec:
-        first, *body, last = spec.split('\n')
-        lines = [first, *('\\' + x if x in (first, last) else x for x in body), last]
-        spec = '\n'.join(lines)
-        block = re.compile(rf'^{re.escape(lines[0])}\n(?:(?!{re.escape(lines[0])}$).*\n)*?{re.escape(lines[-1])}$', re.MULTILINE)
+        lines = spec.split('\n')
+        block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
     for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
         if x and f'\n\n{closed(x)}\n\n' not in f'\n\n{intent}\n\n':
@@ -403,40 +404,49 @@ def session_tokens():
 
 
 def not_yours(pr):
-    print(f"STOP: PR #{pr['number']} by {author(pr)} is not yours: use /review-pr. Building it would run its code here.")
+    print(f"STOP: PR #{pr['number']} by {author(pr)} is not yours: use /review-pr. Building it would run its code here.\n"
+          f"If the user knows that this code is safe, such as their own commits in a colleague's PR: --trust {pr['number']}")
     return 3
 
 
-def strangers_pr(base):
-    """Someone else's PR whose commits this branch holds, or None. Stops when GitHub can't say."""
-    url = try_git('config', 'remote.origin.url')
-    if not url or re.match(r'[/.~]|file:', url):
-        return None  # a local folder has no PRs
+def strangers_pr(base, trusted):
+    """Someone else's unmerged PR whose code this branch holds, or None. Stops when GitHub can't say."""
+    remotes = dict(re.findall(r'^remote\.(.+)\.url (.+)$', try_git('config', '--get-regexp', r'^remote\..*\.url$'), re.MULTILINE))
+    remotes = {name: url for name, url in remotes.items() if not re.match(r'[/.~]|file:', url)}  # a local folder has no PRs
 
-    def ask(*args, nothing):
-        r = run('gh', *args)
-        if r.returncode == 0:
-            return json.loads(r.stdout)
-        if any(x in r.stderr for x in nothing):
-            return None
-        sys.exit(f'could not check whose PR this branch is, so nothing was started: {r.stderr.strip()[:200]}')
+    def ask(*args, none='\0'):
+        r = run(*args)
+        if r.returncode and none in r.stderr:
+            return ''
+        return r.stdout if r.returncode == 0 else sys.exit(f'could not check whose PR this branch is, so nothing was started: {r.stderr.strip()[:300]}')
+
+    if not remotes or 'known GitHub host' in run('gh', 'pr', 'view', '--json', 'number').stderr:
+        return None
+    me = gh_login() or sys.exit('could not read your GitHub login, so nothing was started')
+
+    def theirs(pr):
+        return pr.get('state') != 'MERGED' and author(pr) != me and pr['number'] not in trusted
 
     # By branch: gh knows the PR of a branch it checked out, also after the author has rewritten it.
-    if 'known GitHub host' in run('gh', 'pr', 'view', '--json', 'number').stderr:
-        return None
-    pr = ask('pr', 'view', '--json', 'number,author,state', nothing=['no pull requests found'])
-    me = gh_login() or sys.exit('could not read your GitHub login, so nothing was started')
-    if pr and pr.get('state', 'OPEN') == 'OPEN' and author(pr) != me:
+    pr = json.loads(ask('gh', 'pr', 'view', '--json', 'number,author,state', none='no pull requests found') or 'null')
+    if pr and theirs(pr):
         return pr
 
-    # By commit: a PR's code can be on a branch with any name.
-    def theirs(sha):
-        found = ask('api', f'repos/{{owner}}/{{repo}}/commits/{sha}/pulls', nothing=['No commit found']) or []
-        held = [{'number': p['number'], 'author': p.get('user')} for p in found if not p.get('merged_at')]
-        return None if any(author(p) == me for p in held) else next(iter(held), None)
-
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        return next(filter(None, pool.map(theirs, git('rev-list', f'{base}..HEAD').split())), None)
+    # By commit: a PR's code can be on a branch with any name. These are the PRs whose last commit is here.
+    shas = git('rev-list', f'{base}..HEAD').split()
+    found = []  # (commit of this branch, a PR that holds it)
+    for name, url in remotes.items():
+        for sha, number in re.findall(r'^(\w+)\trefs/pull/(\d+)/head$', ask('git', 'ls-remote', name, 'refs/pull/*/head'), re.MULTILINE):
+            if sha in shas:
+                found.append((sha, json.loads(ask('gh', 'pr', 'view', number, '-R', url, '--json', 'number,author,state'))))
+    # And the PRs that have moved on since: the search knows a fork's commits, repos/.../commits/SHA/pulls does not.
+    for sha in dict.fromkeys(shas[:1] + shas[-1:]):
+        for p in json.loads(ask('gh', 'api', f'search/issues?q=repo:{{owner}}/{{repo}}+is:pr+{sha}'))['items']:
+            merged = (p.get('pull_request') or {}).get('merged_at')
+            found.append((sha, {'number': p['number'], 'author': p.get('user'), 'state': 'MERGED' if merged else 'OPEN'}))
+    # Your own PR vouches for the commits it holds, not for what someone stacked on top of it.
+    ours = {x for sha, p in found if author(p) == me and p.get('state') != 'MERGED' for x in git('rev-list', f'{base}..{sha}').split()}
+    return next((p for sha, p in found if theirs(p) and sha not in ours), None)
 
 
 def start(a):
@@ -468,7 +478,7 @@ def start(a):
         branch = try_git('branch', '--show-current')
         if not branch or branch in (base.removeprefix('origin/'), 'main', 'master', 'development'):
             sys.exit(f"--here needs a feature branch, not {branch or 'a detached HEAD'}: pass --branch")
-        if theirs := strangers_pr(base):
+        if theirs := strangers_pr(base, a.trust):
             return not_yours(theirs)
         tree = here
     else:
@@ -500,7 +510,7 @@ def start(a):
     block = ''
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
-        block = '\n\n'.join([f'Spec: {spec}', *body, f'(end of {spec})'])
+        block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
     merge_context(ctx, {'Intent': f'Baseline: {head}'}, a.intent, only_intent=True, spec=block)
     print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
@@ -542,9 +552,10 @@ def flags(*span, allow=()):
         kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
         if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
             found.append(f'{kind}: {p}: {x.strip()[:140]}')
-    # Without moves: a check that leaves the test files is gone, wherever its file went.
+    # Without moves, so that a move is a removal: it only counts as kept in a file that the test runner finds by its name.
     rows = [(p, s, x.strip()) for p, s, x in diff_lines(git_diff(*span, moves='--no-renames')) if TEST.search(p) and ASSERT.search(x)]
-    kept = collections.Counter(x for _, s, x in rows if s == '+')
+    edited = {p for p, s, _ in rows if s == '-'}
+    kept = collections.Counter(x for p, s, x in rows if s == '+' and (NAMED.search(p) or p in edited))
     for p, s, x in rows:
         if s == '-':
             kept[x] -= 1
@@ -554,15 +565,20 @@ def flags(*span, allow=()):
 
 
 LIVE = set()  # process groups of the commands that run now
+COPIES = set()  # scratch folders of mutate
 STOPPED = []
 
 
 def stop(signum, _frame):
     """The commands have their own process groups, so a signal to this script does not reach them."""
+    if STOPPED:
+        return
     STOPPED.append(signum)
     for group in list(LIVE):
         kill(group)
-    sys.exit(128 + signum)
+    for copy in list(COPIES):
+        shutil.rmtree(copy, ignore_errors=True)
+    os._exit(128 + signum)  # sys.exit would wait for the threads, which can hold a lock that this one has
 
 
 def kill(group):
@@ -574,7 +590,10 @@ def command_env():
     env = os.environ | {'PYTHONDONTWRITEBYTECODE': '1'}
     if Path(sys.prefix).name.startswith('orch-'):  # uv run --script put this script's own Python first on PATH
         env.pop('VIRTUAL_ENV', None)
-        env['PATH'] = os.pathsep.join(x for x in env['PATH'].split(os.pathsep) if x != os.path.join(sys.prefix, 'bin'))
+        path = [x for x in env['PATH'].split(os.pathsep) if x != os.path.join(sys.prefix, 'bin')]
+        env['PATH'] = os.pathsep.join(path)
+        if active := next((Path(x).parent for x in path if x and (Path(x).parent / 'pyvenv.cfg').is_file()), None):
+            env['VIRTUAL_ENV'] = str(active)  # uv replaced it with its own
     return env
 
 
@@ -602,8 +621,10 @@ def verdict(rc, tail, red):
         return 'timed out'
     if rc == 141:
         return 'closed its pipe early (use tail, not head or grep -q)'
-    if rc in (126, 127) or 'error: Failed to spawn' in tail:
+    if rc in (126, 127) or (rc and 'error: Failed to spawn' in tail):
         return 'could not run'
+    if red and rc and NO_TESTS.search(tail):
+        return 'ran no tests'
     if red:
         return '' if rc else 'should fail but passes'
     return 'fails' if rc else ''
@@ -615,6 +636,8 @@ def accept(a):
         return 1
     scope, pending = [repo_path(s) for s in a.scope], [repo_path(s) for s in a.pending]
     bad = []
+    memory = Path(git('rev-parse', '--git-path', 'orch-written'))  # what the commands of a rejected call wrote
+    written = set(memory.read_text().split('\0')) if memory.exists() else set()
     before = {p for _, p in changed()}
     for cmd, red in [*((c, False) for c in a.run), *((c, True) for c in a.red)]:
         rc, tail = shell(cmd)
@@ -631,8 +654,11 @@ def accept(a):
         files = [(s, p) for s, p in files if p not in specs]
     mine = [p for _, p in files if inside(p, scope)]
     bad += [f'outside the scope: {s.strip()} {p}' for s, p in files if not inside(p, scope) and not inside(p, pending)]
-    bad += [f'written by a command: {p}: remove or ignore it, or run this again to commit it'
-            for s, p in files if s == '??' and p in mine and p not in before and not LOCKS.search(p)]
+    # Only in this scope: another implementer can be writing files in this worktree at the same time.
+    written = {p for s, p in files if s == '??' and (p in written or (p in mine and p not in before)) and not LOCKS.search(p)}
+    memory.write_text('\0'.join(written))
+    bad += [f'written by a command: {p}: remove or ignore it, or pass --allow {p} if it belongs in the commit'
+            for p in sorted(written) if p in mine and p not in a.allow]
     if not mine:
         bad.append('no changes inside the scope')
     new = [p for s, p in files if s == '??' and p in mine]
@@ -706,8 +732,10 @@ def mutate(a):
         if (real / 'pyvenv.cfg').exists():
             sys.exit(f'--link {link}: a linked virtualenv runs the real code, and uv changes it. Leave it out: uv run makes one in the copy')
         inner = real.resolve()
+        trees = [Path(x) for x in re.findall(r'^worktree (.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE)]
         for x in [*inner.glob('*'), *inner.glob('@*/*')]:
-            if x.is_symlink() and x.resolve().is_relative_to(root) and not x.resolve().is_relative_to(inner):
+            to = x.resolve()
+            if x.is_symlink() and not to.is_relative_to(inner) and any(to.is_relative_to(t) and 'node_modules' not in to.relative_to(t).parts for t in trees):
                 sys.exit(f"--link {link}: {x.name} in it is a link to this repo's own code, so mutations there would not be seen. "
                          'Leave it out and install in the copy, as part of --run')
     if Path(a.cwd).is_absolute() or '..' in Path(a.cwd).parts or not (Path(root) / a.cwd).is_dir():
@@ -716,12 +744,17 @@ def mutate(a):
         sys.exit('--jobs must be at least 1')
 
     def trial(m):
+        if STOPPED:
+            return 'ERROR', 'stopped'
         with tempfile.TemporaryDirectory(prefix='orch-mutate-', ignore_cleanup_errors=True) as d:
             top = Path(d).resolve()
-            pack = subprocess.Popen(['git', '-C', root, 'archive', 'HEAD'], stdout=subprocess.PIPE)
-            subprocess.run(['tar', '-x', '-C', d], stdin=pack.stdout, check=True)
-            if pack.wait():
-                return 'ERROR', 'git archive failed'
+            COPIES.add(d)
+            with tempfile.TemporaryDirectory(prefix='orch-index-') as i:  # not git archive: that leaves out export-ignore files
+                env = os.environ | {'GIT_INDEX_FILE': f'{i}/index'}
+                for args in (['read-tree', 'HEAD'], ['checkout-index', '-a', f'--prefix={top}/']):
+                    r = subprocess.run(['git', '-C', root, *args], env=env, capture_output=True, text=True, check=False)
+                    if r.returncode:
+                        return 'ERROR', f'git {args[0]} failed: {r.stderr.strip()[:200]}'
             for link in a.link:
                 target = top / link
                 if target.exists():
@@ -738,6 +771,8 @@ def mutate(a):
                 if code.count(old) != 1:
                     return 'ERROR', f'the old text occurs {code.count(old)} times, not once'
                 f.write_bytes(code.replace(old, new))
+            if not (top / a.cwd).is_dir():
+                return 'ERROR', f'--cwd {a.cwd}: not in HEAD, commit it first'
             rc, tail = shell(a.run, cwd=top / a.cwd, timeout=a.timeout)
             last = tail.splitlines()[-1][:160] if tail else ''
             return 'TIMEOUT' if rc is None else 'KILLED' if rc else 'SURVIVED', last
@@ -779,14 +814,16 @@ def glob_match(path, patterns, stars_only=False):
 
 
 def workflows(files, base):
-    """([path], [path]): the workflows a PR with these files starts, with the local files they use, and the other pull_request ones."""
+    """([path], [text]): the workflows a PR with these files starts, with the local files they use, and the others with their triggers."""
     import yaml
 
     def some(value):
         return [value] if isinstance(value, str) else value or []
 
     def starts(rule):
-        return (('branches' not in rule or glob_match(base, some(rule['branches'])))
+        events = {'opened', 'synchronize', 'reopened', 'ready_for_review'}
+        return ((not rule.get('types') or events & set(some(rule['types'])))
+                and ('branches' not in rule or glob_match(base, some(rule['branches'])))
                 and ('branches-ignore' not in rule or not glob_match(base, some(rule['branches-ignore'])))
                 and ('paths' not in rule or any(glob_match(f, some(rule['paths'])) for f in files))
                 and ('paths-ignore' not in rule or not all(glob_match(f, some(rule['paths-ignore'])) for f in files)))
@@ -801,15 +838,17 @@ def workflows(files, base):
         doc = doc if isinstance(doc, dict) else {}
         on = doc.get('on', doc.get(True))  # YAML 1.1 reads the key on as true
         on = {on: None} if isinstance(on, str) else dict.fromkeys(on) if isinstance(on, list) else on or {}
-        if 'pull_request' in on:
-            (todo if starts(on['pull_request'] or {}) else others).append(path)
+        if 'pull_request' in on and starts(on['pull_request'] or {}):
+            todo.append(path)
+        else:
+            others.append(f"{path} ({', '.join(map(str, on))})")
     used = []
     while todo:
         path = todo.pop(0)
         if path in used:
             continue
         used.append(path)
-        for ref in re.findall(r'''^[^#\n]*?\buses:\s*["']?\./([^\s"'#,}]+)''', path.read_text(), re.MULTILINE):
+        for ref in re.findall(r'''^[^#\n]*?\buses:\s*["']?\./([^\s"'#,}]*)''', path.read_text(), re.MULTILINE):
             options = [Path(ref), Path(ref) / 'action.yml', Path(ref) / 'action.yaml']
             todo += [x for x in options if x.is_file()][:1]
     return used, others
@@ -865,12 +904,12 @@ def finish(a):
     m = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, 'HEAD')
     if m.returncode:
         bad.append('conflicts with the base: ' + ', '.join(m.stdout.split('\n')[1:]).strip(', '))
-    bad += [f'uncommitted: {s.strip()} {p}' for s, p in changed() if not is_new_spec(s, p)]
-    bad += [f'spec committed: {f}' for f in names(f'{fork}..HEAD', '--diff-filter=A') if f.startswith('specs/') and not tracks_specs(fork)]
+    bad += [f'uncommitted: {s.strip()} {p}' for s, p in changed() if tracks_specs() or not is_new_spec(s, p)]
+    bad += [f'spec committed: {f}' for f in files if f.startswith('specs/') and not tracks_specs(fork)]
     bad += [x for x in flags(f'{fork}..HEAD', allow=a.allow) if not x.startswith('check removed')]
     for f in files:
-        if MANIFEST.search(f) and f.endswith(('.toml', '.json')):
-            rx = r'^\s*"?version"?\s*[=:]\s*"([^"]+)"'
+        if (MANIFEST.search(f) and f.endswith(('.toml', '.json'))) or f.endswith(('Chart.yaml', 'plugin.json')):
+            rx = r'''^\s*"?version"?\s*[=:]\s*["']?([^"',\s]+)'''
             now, was, tip = (re.search(rx, try_git('show', f'{r}:{f}'), re.MULTILINE) for r in ('HEAD', fork, base))
             if now and was and tip and now[1] != was[1] and now[1] == tip[1]:
                 bad.append(f'{f}: version {now[1]} is already on the base, so the bump releases nothing')
@@ -894,14 +933,14 @@ def finish(a):
         print(f"Required checks on {name}: {', '.join(need) or 'none in its rulesets'}")
 
     used, others = workflows(files, name)
-    print(f"\nWorkflows this diff starts, with the local files they use: {len(used) or 'none'}")
-    for path in used:
-        text = '\n'.join(x for x in path.read_text().split('\n') if x.strip() and not x.lstrip().startswith('#'))
-        print(f'\n--- {path}\n{text[:MAX_WORKFLOW]}' + (f'\n[... cut at {MAX_WORKFLOW} characters: read the rest in the file]' if len(text) > MAX_WORKFLOW else ''))
-    if others:
-        print(f"\nNot started, by their branch or path filters: {', '.join(map(str, others))}")
-    if bad:
+    if bad:  # above the workflows, which can be long
         print('\nFIX:\n' + '\n'.join(f'- {b}' for b in bad))
+    print(f"\nWorkflows this diff starts, with the local files they use: {len(used) or 'none'}")
+    if others:
+        print('Not started by a PR with this diff (read those that run on push):\n' + '\n'.join(f'  {x}' for x in others))
+    for path in used:
+        text = path.read_text().rstrip()
+        print(f'\n--- {path}\n{text[:MAX_WORKFLOW]}' + (f'\n[... cut at {MAX_WORKFLOW} characters: read the rest in the file]' if len(text) > MAX_WORKFLOW else ''))
     return 1 if bad else 0
 
 
@@ -917,6 +956,7 @@ def main(argv=None):
     s.add_argument('--base', help='default: origin/development, else the default branch')
     s.add_argument('--spec')
     s.add_argument('--intent', help='markdown to add to the Intent section')
+    s.add_argument('--trust', type=int, action='append', default=[], help="number of someone else's PR whose code the user says is safe")
     s.add_argument('--keep-session', action='store_true', help='start even when the session is already large')
     s = sub.add_parser('accept')
     s.add_argument('--scope', nargs='+', required=True, help='files, folders or globs the brief allowed')
