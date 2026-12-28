@@ -76,7 +76,7 @@ No harness client is run: a link does not mean a client loaded the skill.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
 - Moving the repo to another path (tests only, Pi).
-- Removing or renaming a command, agent or workflow, including stale generated Antigravity files.
+- Stale generated Antigravity files, after a command or agent was removed or renamed.
 - Legacy migrations: Antigravity `skills.json`, Pi's bare-root `mcp.json`, OpenCode's direct `mcp` entries.
-- How the real `mcp.json` servers are converted: the run checks that the file is valid and installs a fake server.
+- How the real `mcp.json` servers are converted: the run checks the types of their fields and installs a fake server.
 - Running the installed hooks, skill scripts, workflow or commands.

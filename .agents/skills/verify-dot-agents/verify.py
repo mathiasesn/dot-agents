@@ -37,6 +37,8 @@ SEEDED_DIRS = [
     *SKILL_DIRS, "claude", "claude/commands", "claude/agents", "claude/workflows", "codex", "pi",
     "home/.config/opencode", "home/.config/opencode/commands", "home/.gemini/config", "home/.gemini/config/plugins",
 ]
+STALE = [f"{d}/zz-stale" for d in (
+    *SKILL_DIRS, "claude/commands", "claude/agents", "claude/workflows", "home/.config/opencode/commands")]
 USER_FILES = ["user-notes.txt", "user-notes.md", "user-notes.js", "user-skill/SKILL.md"]
 USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
@@ -320,6 +322,8 @@ def seed(base, canaries):
             (base / d / name).write_text(canaries["file"])
         (base / d / "user-link").symlink_to(base / "outside/kept")
         (base / d / "user-dangling").symlink_to(base / "outside/missing")
+    for rel in STALE:
+        (base / rel).symlink_to(base / "repo/skills/zz-stale")
     for rel, entries in USER_JSON.items():
         (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
         (base / rel).chmod(0o600)
@@ -372,7 +376,7 @@ def step(base, ident, args, want=0, **fields):
 
 def planned_or_done(out, prefix):
     return {line.removeprefix(prefix) for line in out.splitlines()
-            if line.startswith((prefix + "link ", prefix + "write "))}
+            if line.startswith((prefix + "link ", prefix + "write ", prefix + "unlink stale "))}
 
 
 def front_and_body(path):
@@ -391,7 +395,8 @@ def snapshot(base):
 
 def wired(settings):
     return sorted(
-        (event, "" if group.get("matcher") in (None, "", "*") else group["matcher"], json.dumps(hook, sort_keys=True))
+        (event, "" if group.get("matcher") in (None, "", "*") else group["matcher"], json.dumps(hook, sort_keys=True),
+         json.dumps({k: x for k, x in group.items() if k not in ("matcher", "hooks")}, sort_keys=True))
         for event, groups in settings.get("hooks", {}).items() for group in groups for hook in group["hooks"]
     )
 
@@ -474,14 +479,20 @@ def check_install(base, rec, start, seeded):
     new = after.keys() - before.keys()
     backups = {p for p in new if (p + "/").startswith("home/.dot-agents-backup/")}
     check(rec, "new entries that nothing accounts for", [], sorted(map(logical, new - backups - expected - parents)))
+    check(rec, "new entries of the wrong type", [],
+          sorted(logical(p) for p in new - backups
+                 if after[p][0] != ("link" if p in links else "file" if p in expected else "dir")))
+    check(rec, "new files or directories writable by group or others", [],
+          sorted(logical(p) for p in new if after[p][0] != "link" and after[p][1] & 0o022))
+    check(rec, "stale links into the repo left", [], sorted(logical(p) for p in STALE if p in after))
     check(rec, "config backups equal to the original, mode included", sorted(Path(r).name for r in MERGED if r in seeded),
           sorted(Path(p).name if any(Path(r).name == Path(p).name and before[r][1::3] == after[p][1::3]
                                      for r in MERGED if r in seeded) else f"other: {Path(p).name}"
                  for p in backups if after[p][0] != "dir"))
     rewritten = {*MERGED, "repo/.git/config"}
     check(rec, "existing files, links or modes lost or changed", [],
-          sorted(logical(p) for p, old in before.items()
-                 if (after.get(p, ())[:2] != old[:2] if old[0] == "dir" or p in rewritten else after.get(p) != old)))
+          sorted(logical(p) for p, old in before.items() if p not in STALE
+                 and (after.get(p, ())[:2] != old[:2] if old[0] == "dir" or p in rewritten else after.get(p) != old)))
     check(rec, "destination entries named verify-dot-agents", [],
           [logical(p.relative_to(base).as_posix())
            for d in ("home", "claude", "codex", "pi") for p in walk(base / d)
@@ -507,7 +518,7 @@ def positive(base, canaries):
     preview, out, _ = step(base, "preview", ["--dry-run"])
     check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
     planned = planned_or_done(out, "  [dry-run] ")
-    check(preview, "planned link and write lines", True, bool(planned))
+    check(preview, "planned lines", True, bool(planned))
 
     rec, out, _ = step(base, "install", [])
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
@@ -548,10 +559,11 @@ def positive(base, canaries):
     FULLY_CHECKED.add("prune")
 
 
-def negative(base, _canaries):
+def negative(base, canaries):
+    seed(base, canaries)
     for rel in USER_JSON:
         config = base / rel
-        config.parent.mkdir(parents=True, exist_ok=True)
+        good = config.read_text()
         config.write_text("{")
         before = inventory(base)
         rec, out, err = step(base, "preflight", [], want=1, malformed=logical(rel))
@@ -561,7 +573,7 @@ def negative(base, _canaries):
         check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
         if failed(rec):
             return
-        config.unlink()
+        config.write_text(good)
     FULLY_CHECKED.add("preflight")
 
 
@@ -575,14 +587,22 @@ def scenario(drive, idents, base, canaries):
         check(record(done[-1] if done else idents[0], state=base.name), "helper could not read the result", "no error", type(e).__name__)
 
 
+def valid_server(server):
+    if not isinstance(server, dict):
+        return False
+    args, maps = server.get("args", []), [server.get("env", {}), server.get("headers", {})]
+    return (isinstance(server.get("command", server.get("url")), str)
+            and isinstance(args, list) and all(isinstance(a, str) for a in args)
+            and all(isinstance(m, dict) and all(isinstance(x, str) for x in m.values()) for m in maps))
+
+
 def verify(state, canaries):
     env = child_env(state / "source")
     (state / "source" / "home").mkdir(parents=True)
     files = identify(env)
     servers = load(ROOT / "mcp.json", "mcpServers")
-    if not isinstance(servers, dict) or not all(
-            isinstance(s, dict) and ("command" in s or "url" in s) for s in servers.values()):
-        raise Broken("mcp.json is not valid JSON, or an entry of its mcpServers has no command or url")
+    if not isinstance(servers, dict) or not all(map(valid_server, servers.values())):
+        raise Broken("mcp.json is not valid JSON, or an entry of its mcpServers has a wrong shape")
     wiring = git_wiring(env)
     bases = [state / "positive", state / "negative", state / "fresh"]
     for base in bases:
@@ -656,13 +676,11 @@ def leaked(data, run_dir, canaries):
     ]
 
 
-def complete_source():
-    return (
-        HELPER == ROOT / SKILL / "verify.py"
-        and (ROOT / "sync.sh").is_file() and not (ROOT / "sync.sh").is_symlink()
-        and all((ROOT / d).is_dir() and not (ROOT / d).is_symlink() for d in DIRS)
-        and (ROOT / ALIAS).is_symlink() and (ROOT / ALIAS).resolve() == ROOT / SKILL
-    )
+def missing_source():
+    files = [f for f in ("sync.sh", "mcp.json") if (ROOT / f).is_symlink() or not (ROOT / f).is_file()]
+    dirs = [d for d in DIRS if (ROOT / d).is_symlink() or not (ROOT / d).is_dir()]
+    alias = (ROOT / ALIAS).is_symlink() and (ROOT / ALIAS).resolve() == ROOT / SKILL == HELPER.parent
+    return files + dirs + ([] if alias else [ALIAS])
 
 
 def ignore_signals():
@@ -678,14 +696,15 @@ def interrupt(*_):
 
 
 def main():
+    os.umask(0o022)
     sys.stdout.reconfigure(errors="backslashreplace")  # a leftover's name can be undecodable
     for name in SIGNALS:
         signal.signal(name, interrupt)
     canaries = {k: f"canary-{secrets.token_hex(16)}" for k in ("file", "key", "blocklist")}
     run_dir, made, sealed, blocked, broken = None, None, None, None, False
     try:
-        if not complete_source():
-            raise Blocked(f"run {SKILL}/verify.py from a complete dot-agents source with its .claude alias")
+        if missing := missing_source():
+            raise Blocked(f"not a complete dot-agents source, missing or not the real thing: {', '.join(missing)}")
         if Path(tempfile.gettempdir()).resolve().is_relative_to(ROOT):
             raise Blocked("TMPDIR is inside the source")
         run_dir = Path(tempfile.mkdtemp(prefix="verify-dot-agents-")).resolve()
@@ -734,7 +753,8 @@ def main():
         print(f"{ident:10} {result}")
     for rec in STEPS:
         for what in failed(rec):
-            print(f"FAIL {rec['feature']}{' (' + rec['state'] + ')' if 'state' in rec else ''}: {what}")
+            where = ", ".join(rec[k] for k in ("state", "malformed") if k in rec)
+            print(f"FAIL {rec['feature']}{where and f' ({where})'}: {what}")
     for path in left:
         print(f"LEFTOVER {path}")
     print(f"verdict: {overall}")

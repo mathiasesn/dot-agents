@@ -28,7 +28,9 @@ cd "$copy" &&
 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-If the source has no `sync.sh` or lacks `mcp.json` or one of the copied directories, the run is exit 2, so check whether the change removed it.
+`tar: ...: Cannot stat` lines are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete.
+
+If the source lacks `sync.sh`, `mcp.json` or one of the copied directories, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
 
 ## Doctor
 
@@ -36,7 +38,7 @@ Part of the same command, before anything is driven. First the prerequisites: th
 
 ## Drive
 
-The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server (after checking that the real one parses and that each server has a command or url), gives every child an environment built from nothing and drives the [install journey](features/install.md).
+The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server (after checking that the real one parses and that its servers have the types the sync relies on), gives every child an environment built from nothing and drives the [install journey](features/install.md).
 
 | Exit | Meaning |
 | --- | --- |
@@ -52,7 +54,7 @@ On failure, keep the first evidence directory and run the command once more to r
 
 The first line of stdout is `evidence: <dir>`, for every run that got as far as creating its run directory. `<dir>/report.json` holds the verdict per feature ID, the source identity, and for each step the command, exit code, counts of output lines per kind and expected against actual observations. It holds logical paths only (`$HOME`, `$REPO`, ...) and never raw output, config or environment. The run directory is under `TMPDIR`: copy the report elsewhere if it must survive cleanup of `/tmp`. Do not commit it.
 
-A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files) or `negative` (malformed config).
+A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files) or `negative` (seeded, with one config file malformed at a time, which the line also names).
 
 In your report give the command, the exit code, the evidence path, the failed checks, and say that no harness client was run.
 
@@ -72,40 +74,41 @@ The image is `full-review-runner:py3.12`. Build it from the trusted runner file 
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Test the PR as merged into its base branch, so the helper from the base matches it and an older PR is not blamed for what its base gained. This prints the candidate SHA, then the base SHA:
+Get the PR's head and the tip of its base branch:
 
 ```bash
-git -c core.hooksPath=/dev/null fetch origin refs/pull/<number>/merge && git rev-parse FETCH_HEAD FETCH_HEAD^1
+git -c core.hooksPath=/dev/null fetch origin refs/pull/<number>/head && echo "candidate=$(git rev-parse FETCH_HEAD)"
+git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh pr view <number> --json baseRefName -q .baseRefName)" && echo "base=$(git rev-parse FETCH_HEAD)"
 ```
 
-A PR that conflicts with its base has no current merge commit (`gh pr view <number> --json mergeable`): report NOT TESTED and ask for a rebase.
-
-Then run this from the repo root. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
+Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA>
-export=$(mktemp -d) out=$(mktemp -d) index=$(mktemp -d)/index code=2
-if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" &&
-  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null read-tree "$candidate" &&
+work=$(mktemp -d) code=2
+export=$work/export out=$work/out index=$work/index none=$(git hash-object -t tree /dev/null)
+if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" && mkdir "$export" "$out" &&
+  tree=$(git -c core.hooksPath=/dev/null --attr-source="$none" merge-tree --write-tree "$base" "$candidate") &&
+  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null read-tree "$tree" &&
   GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
-    GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$(git hash-object -t tree /dev/null)" checkout-index -z --stdin --prefix="$export/" &&
+    GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$none" checkout-index -z --stdin --prefix="$export/" &&
   git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
   docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
-    uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+    timeout -k 30 900 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
   code=$?
   if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
   elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
   else code=1; echo "exit=$code TAMPERED: read nothing under $out"; fi
-else echo "exit=$code NOT TESTED: no export, or no copy of this skill on the base"; fi
+else echo "exit=$code NOT TESTED: a merge conflict, no export, or no copy of this skill on the base"; fi
 (exit "$code")
 ```
 
-Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed or was killed, which the PR's code can also cause: report NOT TESTED with that code.
+Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed, ran out of time (124) or was killed, which the PR's code can also cause: report NOT TESTED with that code.
 
 The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
 
-To run the focused tests of the feature map, replace the last line of the `docker run` command with `uv run --offline --no-config --no-project python scripts/test_sync.py <tests>`.
+To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --no-config --no-project python scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
 
-The printed `/out/...` evidence path is the same path under `$out` on the host.
+The printed `/out/...` evidence path is the same path under `$out` on the host. The recipe leaves its `mktemp` directory in place, which also holds a copy of the PR's code: remove it when you are done.
