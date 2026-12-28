@@ -44,7 +44,7 @@ DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|[\w.-]*Doc
 # Short on purpose, and SKILL.md gives both lists in full: what they don't have is for whoever reads the diff.
 TEST = re.compile(r'(^|/)((tests?|__tests__|__snapshots__)/.+|test_[^/]*|[^/]*(_test|\.test|_spec|\.spec)\.[^/]+|conftest\.py)$')
 SKIP = re.compile(r'skip|xfail|\.only\b|@disabled|#\[ignore', re.IGNORECASE)
-LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|\bponytail:')
+LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-fA-F]{4}\b|\bponytail:')
 CONFLICT = re.compile(r'^(<{7}|>{7}) ')
 
 
@@ -187,27 +187,26 @@ def whole_intent(text, generated=False):
     return '\n'.join('#' * (i in inner) + x for i, (x, _) in enumerate(lines))
 
 
-def merge_context(ctx, new, add=None, only_intent=False, spec='', new_task=False):
+def merge_context(ctx, new, add=None, only_intent=False, spec='', fresh=False):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent and the text above
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
-    spec goes into Intent too, in the place of an earlier text with the same first and last line. new_task starts the file anew."""
-    old = sections(whole_intent(ctx.read_text(), generated=True)) if ctx.exists() and not new_task else {}
+    spec goes into Intent too, in the place of an earlier text with the same first and last line. fresh starts the file anew."""
+    old = sections(whole_intent(ctx.read_text(), generated=True)) if ctx.exists() and not fresh else {}
     more = sections(whole_intent(read(add))) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
     top = old.pop('', '')
     intent = old.pop('Intent', '')
-    if 'Baseline: ' in new.get('Intent', ''):
-        intent = re.sub(r'\n*^Baseline: [0-9a-f]{40,64}$\n*', '\n\n', intent, flags=re.MULTILINE)
     if spec:
         lines = spec.split('\n')
         block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
-    for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
+    for x in (more.pop('', ''), more.pop('Intent', '')):
         if x and f'\n\n{closed(x)}\n\n' not in f'\n\n{intent}\n\n':
             intent = f'{closed(intent)}\n\n{closed(x)}'
     intent = intent.strip().removeprefix('none given').strip()
-    body = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
+    # Baselines come first: every heading after Intent can belong to it.
+    body = {k: v for k, v in {**old, **more, **new}.items() if k == 'Baselines'} | {'Intent': intent or 'none given'} | new | {**old, **more, **new}
     ctx.parent.mkdir(exist_ok=True)
     ctx.write_text('\n\n'.join([*([top] if top else []), *(f'## {k}\n\n{closed(v)}' for k, v in body.items())]) + '\n')
 
@@ -299,6 +298,8 @@ def start(a):
             me = gh_login() or sys.exit('could not read your GitHub login, so nothing was started')
             if author(pr) != me:
                 return not_yours(f"PR #{pr['number']} of this branch is by {author(pr)}", [author(pr)])
+        if pr and pr['state'] == 'OPEN' and not a.base and exists(f"origin/{pr['baseRefName']}"):
+            base = f"origin/{pr['baseRefName']}"
         refs = ['HEAD']
     else:
         refs = [x for x in (f'origin/{branch}', f'refs/heads/{branch}') if exists(x)] if a.pr else [base]
@@ -346,22 +347,15 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    def holds(new, old):
-        return run('git', 'merge-base', '--is-ancestor', old, new, cwd=tree).returncode == 0
-    # With --branch the branch was made just now: an old file is of another one with the same name.
-    was = re.findall(r'^Baseline: ([0-9a-f]{40,64})$', ctx.read_text(), re.MULTILINE)[:1] if existed and not a.new_task and not a.branch else []
-    fork = try_git('merge-base', base, head)
-    began = was[0] if was and holds(head, was[0]) else head
-    if fork and holds(fork, began):  # merged or rebased since: what came from the base is not part of the task
-        began = fork
-    if began != head:
-        print(f'The task in the context file began at {began}. If you go on with it, that is the baseline, for context, code-review and finish. Else run this again with --here --new-task in the worktree')
-        if fork and not holds(began, fork):
-            print(f'WARNING: {base} was merged in after that, so the diff from there also has commits that are not part of the task')
-    elif was and not holds(head, was[0]):
-        print(f'The task in the context file began at {was[0]}, which is no longer in this branch (a rebase?). It is now {head}: check that no commit of the task is before it')
-    merge_context(ctx, {'Intent': f'Baseline: {began}'}, a.intent, only_intent=True, spec=block, new_task=a.new_task)
-    print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if a.new_task else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
+    fresh = a.new_task or a.branch  # --branch made the branch just now: an old file is of another one with the same name
+    # Not worked out here which one counts: after a rebase, a merge or a push to the base only the reader can tell.
+    starts = sections(whole_intent(ctx.read_text(), generated=True)).get('Baselines', '').split() if existed and not fresh else []
+    if [x for x in starts if x != head]:
+        own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
+        print('Earlier runs on this branch started at:\n' + '\n'.join(f'  {x}' for x in starts) + f'\nIts commits that are not in {base}, newest first:\n{own or "  none"}\n'
+              'If you go on with the task of an earlier run, the baseline is the commit before the first one of that task, not HEAD. For another task, run this again with --here --new-task in the worktree')
+    merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block, fresh=fresh)
+    print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if fresh else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
         print('WARNING: the spec has no "Acceptance criteria" section')
     return 0
@@ -561,7 +555,7 @@ def accept(a):
         code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
         bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
         unstage()  # git checkout empties a file that is only announced
-        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff]' if len(code) > a.max_diff else ''))
+        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff, or git show HEAD once it is committed]' if len(code) > a.max_diff else ''))
     if bad:
         print('\nREJECTED, nothing committed:\n' + '\n'.join(f'- {b}' for b in bad))
         return 1
@@ -605,11 +599,11 @@ def plain_env(scratch):
     """The environment of the caller without an active virtualenv, conda environment or PYTHONPATH: they can hold the code of the checkout, and then no mutation is seen."""
     env = {k: v for k, v in command_env().items() if k not in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONPATH')}
     path = [x for x in env['PATH'].split(os.pathsep) if not any(os.path.exists(os.path.join(x, '..', y)) for y in ('pyvenv.cfg', 'conda-meta'))]
-    if (uv := shutil.which('uv', path=env['PATH'])) and not shutil.which('uv', path=os.pathsep.join(path)):  # it can be installed in one
-        only_uv = Path(scratch, 'bin')
-        only_uv.mkdir()
-        (only_uv / 'uv').symlink_to(os.path.abspath(uv))
-        path.append(str(only_uv))
+    for name in ('uv', 'uvx'):  # they can be installed in one
+        if (tool := shutil.which(name, path=env['PATH'])) and not shutil.which(name, path=os.pathsep.join(path)):
+            Path(scratch, name).mkdir()
+            Path(scratch, name, name).symlink_to(os.path.abspath(tool))
+            path.append(str(Path(scratch, name)))
     return env | {'PATH': os.pathsep.join(path)}
 
 
