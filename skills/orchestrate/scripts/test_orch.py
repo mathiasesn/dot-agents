@@ -718,6 +718,38 @@ def review_findings(tmp):
         orch(tree, 'start', '--here', '--intent', str(tmp / 'above.md'))
         has(re.split(r'^## ', ctx.read_text(), flags=re.MULTILINE)[1], 'rel intent', '- late', 'Spec: /new-spec.md', '1. new crit')
 
+    with case('fences: an open fence above the first heading does not pair with a block that is added later'):
+        tree, ctx, base = branch('feat/stray')
+        ctx.write_text('```\nstray\n\n## Intent\n\ndecision\n\n' + kept)
+        (tmp / 'notes.md').write_text('## Notes\n\n```\ncode\n```\n')
+        orch(tree, 'context', base, '--add', str(tmp / 'notes.md'))
+        text, intent = refreshed(tree, ctx, base)
+        has(intent, 'decision')
+        has(text, '\n' + kept.strip())
+
+    with case('a second --spec keeps what an older Intent says below its own Spec line'):
+        tree, ctx, _ = branch('feat/respec')
+        ctx.write_text(f'## Intent\n\nSpec: {tmp / "late.md"}\n\nold goals\n\nDecision by the user\n')
+        for goal in ('one', 'two'):
+            (tmp / 'late.md').write_text(f'## Goals\n\n- {goal}\n')
+            orch(tree, 'start', '--here', '--spec', str(tmp / 'late.md'), '--keep-session')
+        has(ctx.read_text(), 'old goals', 'Decision by the user', '- two')
+        assert '- one' not in ctx.read_text(), ctx.read_text()
+
+    with case('an intent whose words stand inside an older sentence is added, the same one is not'):
+        tree, ctx, base = branch('feat/words')
+        ctx.write_text('## Intent\n\nWe do not cache the reply.\n')
+        (tmp / 'words.md').write_text('cache the reply.\n')
+        for _ in range(2):
+            orch(tree, 'start', '--here', '--intent', str(tmp / 'words.md'))
+        assert ctx.read_text().splitlines().count('cache the reply.') == 1, ctx.read_text()
+
+    with case('a spec whose code block has a line that ends in a marker, and a heading'):
+        tree, ctx, _ = branch('feat/wrap')
+        (tmp / 'wrap.md').write_text('## Acceptance criteria\n\n```md\nwrap it in ```\n## Usage\nx\n```\n\n2. second crit\n')
+        orch(tree, 'start', '--here', '--spec', str(tmp / 'wrap.md'), '--keep-session')
+        has(ctx.read_text(), '2. second crit')
+
     with case('--correct: a rename of an unprotected file to a protected name'):
         tree, ctx, _ = pinned('feat/mv')
         sh('git mv app/calc.py app/test_moved.py; git commit -qm mv', tree)

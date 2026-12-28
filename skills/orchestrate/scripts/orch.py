@@ -138,16 +138,13 @@ def context_file(branch):
 
 def fences(text):
     """(line, whether a code fence is open after it, the marker when it opens one that never closes).
-    A bare marker in the same section closes a fence, else one that ends a line of text there, else a bare one further down."""
+    A bare marker closes a fence, or one glued to the last line of git diff --stat: old context files have those."""
     lines, end = text.splitlines(), -1
     for i, line in enumerate(lines):
         mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line) if i > end else None
         if mark:
-            rest = range(i + 1, len(lines))
-            bare = [n for n in rest if lines[n].strip().startswith(mark[1]) and set(lines[n].strip()) == {mark[1][0]}]
-            heading = next((n for n in rest if lines[n].startswith('## ')), len(lines))
-            near = [n for n in bare if n < heading] or [n for n in range(i + 1, heading) if lines[n].rstrip().endswith(mark[1])]
-            end = next(iter(near or bare), -1)
+            closer = re.compile(rf'(\d+ files? changed, .*\))?{mark[1]}{mark[1][0]}*')
+            end = next((n for n in range(i + 1, len(lines)) if closer.fullmatch(lines[n].strip())), -1)
         yield line, i < end, mark[1] if mark and end < i else ''
 
 
@@ -216,10 +213,10 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     intent = old.pop('Intent', '')
     if spec:
         lines = spec.split('\n')
-        block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
+        block = re.compile(rf'^{re.escape(lines[0])}\n(?:(?!{re.escape(lines[0])}$).*\n)*?{re.escape(lines[-1])}$', re.MULTILINE)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
     for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
-        if x and closed(x) not in intent:
+        if x and f'\n\n{closed(x)}\n\n' not in f'\n\n{intent}\n\n':
             intent = f'{closed(intent)}\n\n{closed(x)}'
     intent = intent.strip().removeprefix('none given').strip()
     body = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
