@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -368,24 +369,43 @@ def flags(*span, allow=()):
 
 
 LIVE = set()  # process groups of the commands that run now
-COPIES = set()  # scratch folders of mutate
+COPIES = set()  # the scratch folder of mutate
 STOPPED = []
+STARTING = threading.Lock()  # held until a new command is in LIVE
 
 
-def stop(signum, _frame):
+def on_signals(do):
+    """Call do with the first signal, in a thread of its own: Python runs a handler in the main thread, and only when that is not waiting for a lock."""
+    out, into = os.pipe()
+    os.set_blocking(into, False)
+    signal.set_wakeup_fd(into)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *_: None)
+    threading.Thread(target=lambda: do(os.read(out, 1)[0]), daemon=True).start()
+
+
+def stop(signum):
     """The commands have their own process groups, so a signal to this script does not reach them."""
-    STOPPED.append(signum)
-    with contextlib.suppress(Exception):  # it can come in the middle of a print
-        sys.stdout.flush()
-    for _ in range(50):  # what was killed can still be writing
+    with STARTING:
+        STOPPED.append(signum)
         for group in list(LIVE):
             kill(group)
+    for _ in range(50):  # what was killed can still be writing
         for copy in list(COPIES):
             shutil.rmtree(copy, ignore_errors=True)
         if not any(map(os.path.exists, list(COPIES))):
             break
         time.sleep(0.02)
-    os._exit(128 + signum)  # sys.exit would wait for the threads, which can hold a lock that this one has
+    flush = threading.Thread(target=sys.stdout.flush, daemon=True)  # it waits as long as nobody reads a full pipe
+    flush.start()
+    flush.join(2)
+    os._exit(128 + signum)  # sys.exit would only end this thread
+
+
+def park():
+    """After a signal nothing goes on: stop() ends the program."""
+    while STOPPED:
+        time.sleep(1)
 
 
 def kill(group):
@@ -408,17 +428,20 @@ def command_env():
 def shell(cmd, cwd=None, timeout=1800):
     """(exit code or None on a timeout, output)"""
     with tempfile.TemporaryFile('w+', errors='replace') as out:  # a file: a pipe would wait for what the command left running
-        p = subprocess.Popen(['bash', '-o', 'pipefail', '-c', cmd], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             cwd=cwd, env=command_env(), start_new_session=True)
-        LIVE.add(p.pid)
+        with STARTING:
+            park()
+            p = subprocess.Popen(['bash', '-o', 'pipefail', '-c', cmd], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 cwd=cwd, env=command_env(), start_new_session=True)
+            LIVE.add(p.pid)
         try:
-            rc = None if STOPPED else p.wait(timeout)
+            rc = p.wait(timeout)
         except subprocess.TimeoutExpired:
             return None, f'timed out after {timeout} s'
         finally:
             kill(p.pid)  # what the command started must not outlive it
             p.wait()
             LIVE.discard(p.pid)
+        park()
         out.seek(0)
         return rc, out.read().strip()
 
@@ -548,10 +571,15 @@ def mutate(a):
     if a.jobs < 1:
         sys.exit('--jobs must be at least 1')
 
+    # All copies in one folder, so that a thread can't start another after stop() has removed it.
+    with STARTING:
+        park()
+        scratch = tempfile.TemporaryDirectory(prefix='orch-mutate-', ignore_cleanup_errors=True)  # removed at exit
+        COPIES.add(scratch.name)
+
     def trial(m):
-        with tempfile.TemporaryDirectory(prefix='orch-mutate-', ignore_cleanup_errors=True) as d:
+        with tempfile.TemporaryDirectory(dir=scratch.name, ignore_cleanup_errors=True) as d:
             top = Path(d).resolve() / 'copy'
-            COPIES.add(d)
             # Not git archive: that leaves out export-ignore files.
             index = f'GIT_INDEX_FILE={shlex.quote(d)}/index git -C {shlex.quote(root)}'
             rc, out = shell(f'{index} read-tree HEAD && {index} checkout-index -a --prefix={shlex.quote(str(top))}/')
@@ -786,9 +814,10 @@ def main(argv=None):
     s.add_argument('--base')
     s.add_argument('--allow', action='append', default=[], help='text of a skipped test or leftover that is meant to be there')
     a = p.parse_args(argv)
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, stop)
-    return {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish}[a.cmd](a)
+    on_signals(stop)
+    code = {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish}[a.cmd](a)
+    park()
+    return code
 
 
 if __name__ == '__main__':

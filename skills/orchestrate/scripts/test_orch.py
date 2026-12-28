@@ -573,7 +573,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     hang = f'''import runpy, threading, time
 threading.Thread(target=time.sleep, args=(60,)).start()
 print("printed", end="")
-runpy.run_path({str(ORCH)!r})["stop"](15, None)'''
+runpy.run_path({str(ORCH)!r})["stop"](15)'''
     r = subprocess.run([sys.executable, '-c', hang], stdout=subprocess.PIPE, text=True, check=False, timeout=20)  # a thread that never ends
     assert (r.returncode, r.stdout) == (128 + 15, 'printed'), r
     lock = tmp / 'lock'
