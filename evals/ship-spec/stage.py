@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash curl git j
 ENV PATH=/workspace/ship/bin:$PATH
 RUN echo 'export PATH=/workspace/ship/bin:$PATH' > /etc/profile.d/ship.sh
 """
+
+# orch.py runs with `uv run --script`: fill uv's cache at build time, then keep uv offline.
+SCRIPT = "skills/orchestrate/scripts/orch.py"
+UV_DOCKERFILE = """COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
+ENV UV_CACHE_DIR=/opt/uv-cache UV_PYTHON=/usr/local/bin/python3 UV_PYTHON_DOWNLOADS=never
+RUN printf '%s\\n' {metadata} > /tmp/deps.py && uv run --script /tmp/deps.py
+ENV UV_OFFLINE=1
+"""
+
+
+def uv_layer(script):
+    """Lines for the image from the script's inline metadata."""
+    block = re.search(r"^# /// script\n.*?^# ///$", script, re.MULTILINE | re.DOTALL)
+    if not block:
+        fail(f"{SCRIPT} has no inline script metadata")
+    return UV_DOCKERFILE.format(metadata=shlex.join(block[0].splitlines()))
 
 
 def fail(why):
@@ -115,7 +132,8 @@ def main():
         (dest / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest / name)
     (dest / "evals/environment").mkdir()
-    (dest / "evals/environment/Dockerfile").write_text(DOCKERFILE)
+    layer = uv_layer((REPO / SCRIPT).read_text()) if SCRIPT in deps else ""
+    (dest / "evals/environment/Dockerfile").write_text(DOCKERFILE + layer)
     (dest / "evals/config.yml").write_text(CONFIG)
     (dest / "evals/files/deps/source.json").write_text(
         json.dumps(source, indent=2) + "\n"

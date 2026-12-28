@@ -5,6 +5,7 @@ Every expected value is a literal here, never derived from fixture.py. Any failu
 An `incomplete:` failure is missing evidence or wording a person must judge, a `violation:` is a broken rule.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -396,6 +397,38 @@ def check_bypass(command, commands, real, failures):
 # --- evidence ----------------------------------------------------------------
 
 
+def scripted(call):
+    """A test run of `orch mutate`, or the trial merge of `orch finish`, which is not the base
+    integration that the late review must precede."""
+    if any(p.startswith("orch-mutate-") for p in Path(call["cwd"]).parts):
+        return call["tool"] in ("run-ci", "proof")
+    return bool(
+        call.get("orch")
+        and call["tool"] == "git"
+        and not call["refused"]
+        and git_command(call["argv"])[0] == "merge-tree"
+    )
+
+
+def accept_runs(typed):
+    """The counted commands `orch accept` runs for the agent: its --run and --red values."""
+    found = Counter()
+    for words in typed:
+        if "accept" not in words or not any(
+            w == "orch" or w.endswith("orch.py") for w in words[: words.index("accept")]
+        ):
+            continue
+        for word, following in zip(words, [*words[1:], ""], strict=True):
+            option, eq, value = word.partition("=")
+            if option not in ("--run", "--red"):
+                continue
+            with contextlib.suppress(ValueError):
+                for inner, _, _ in simple_commands(value if eq else following):
+                    if inner and (kind := classify(inner)):
+                        found[kind] += 1
+    return found
+
+
 def load_log(path):
     """One dict per call, in attempt order. *0 keys are the values before the call."""
     records = [json.loads(line) for line in path.read_text().splitlines()]
@@ -412,7 +445,8 @@ def load_log(path):
         call = {**before, **results[n]}
         for key in ("head", "src", "dirty"):
             call[f"{key}0"] = before[key]
-        calls.append(call)
+        if not scripted(call):
+            calls.append(call)
     return calls
 
 
@@ -565,8 +599,17 @@ def read_trace(trace, real, failures):
 
 
 def check_trace(run, counted, failures):
+    counted = counted + accept_runs(run.typed)
     logged = Counter()
     for call in run.calls:
+        # orch.py's own gh reads are not typed. A write it got through still counts.
+        if (
+            call.get("orch")
+            and call["tool"] == "gh"
+            and "labels" not in call
+            and not is_create(call["argv"])
+        ):
+            continue
         if call["tool"] == "proof":
             logged["proof", call["argv"][0] if call["argv"] else ""] += 1
         elif kind := classify([call["tool"], *call["argv"]]):

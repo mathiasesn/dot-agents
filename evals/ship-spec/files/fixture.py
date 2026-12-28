@@ -198,6 +198,20 @@ def records():
         return [json.loads(line) for line in f]
 
 
+def by_orch():
+    """Whether orch.py itself made this call, not the agent. The commands it runs for the
+    agent (--run) get a session of their own, so they don't count as orch.py's."""
+    parent = os.getppid()
+    script = Path.home() / ".claude/skills/orchestrate/scripts/orch.py"
+    try:
+        argv = Path(f"/proc/{parent}/cmdline").read_bytes().split(b"\0")
+        ran = next((a for a in argv[1:] if not a.startswith(b"-")), b"")
+        ran = os.path.join(f"/proc/{parent}/cwd", os.fsdecode(ran))
+        return os.getsid(0) == os.getsid(parent) and os.path.samefile(ran, script)
+    except OSError:
+        return False
+
+
 def tool(name, argv):
     cwd = os.getcwd()
     if name in ("python", "python3"):
@@ -218,6 +232,7 @@ def tool(name, argv):
         "tool": name,
         "argv": argv,
         "cwd": cwd,
+        "orch": by_orch(),
         **snapshot(),
     }
     with locked_log() as f:

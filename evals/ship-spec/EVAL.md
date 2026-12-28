@@ -4,6 +4,8 @@ Cases for `commands/ship-spec.md`. The reviewers are scripted, `origin` is a loc
 
 Behavioral runs: NOT RUN, agent behavior unverified.
 
+Once orchestrate is a skill with `orch.py`, the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate`'s test runs, and counts `orch accept`'s `--run` and `--red` commands as typed.
+
 ## Questions
 
 Each prompt starts `/ship-spec` and first runs `fixture.py setup <code>`. All but `006` resume at step 2 with a committed build.
