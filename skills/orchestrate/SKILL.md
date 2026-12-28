@@ -38,8 +38,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
      orch start --here [--spec …] [--intent …]                             # already on this task's feature branch
      orch start --pr <n> [--intent …]                                      # a round on your own PR
      ```
-     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means the PR is someone else's. When you resume a task with pinned tests, `start` checks them and prints the pin; if that check fails it exits 1 (see **Protected tests**).
-   - **Write the Intent section** of the context file: a scratch file passed as `--intent`, or later with `orch context <baseline-SHA> --add <file>` (`## ` sections; Intent is added to, others are replaced). Never edit the context file itself: writes inside `.git` can be denied. It holds the task as gathered (not the approval message) and the success criteria (`start` copied them from a spec), the PR, issue and ticket URLs with their acceptance criteria, and the decisions from their comments. Later /simplify and /full-review runs read this file, even in a different session, and the spec may not outlive its worktree.
+     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means the PR is someone else's.   - **Write the Intent section** of the context file: a scratch file passed as `--intent`, or later with `orch context <baseline-SHA> --add <file>` (`## ` sections; Intent is added to, others are replaced). Never edit the context file itself: writes inside `.git` can be denied. It holds the task as gathered (not the approval message) and the success criteria (`start` copied them from a spec), the PR, issue and ticket URLs with their acceptance criteria, and the decisions from their comments. Later /simplify and /full-review runs read this file, even in a different session, and the spec may not outlive its worktree.
 2. **Plan.**
    - **Split.** Break the goal into as few independently verifiable subtasks as the work needs; a single subtask is a normal plan. Split off only parts that don't depend on each other's code or decisions. With several bugs, look for a shared cause first (the same code path, data or recent change): treat bugs that may share one as a group, where one subtask builds a red loop covering every symptom and the next ones fix them, one cause each.
    - **Order.** Identify dependencies. Run independent subtasks in parallel, and start each one as soon as the subtasks it depends on are committed, not in waves.
@@ -86,7 +85,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
 
 ## Protected tests
 
-`orch tests`, `accept` and `finish` check the pinned files. `PROTECTED TESTS CHANGED` or `PROTECTED TESTS NOT VERIFIED` is not a `FIX` line and calls for no soft reset, re-delegation or push-anyway question: stop, show the pin, the paths and their diff, and ask the user. Restore and repin nothing.
+`orch tests`, `start` (on resume, where it also prints the pin), `accept` and `finish` check the pinned files. `PROTECTED TESTS CHANGED` or `PROTECTED TESTS NOT VERIFIED` is not a `FIX` line and calls for no soft reset, re-delegation or push-anyway question: stop, show the pin, the paths and their diff, and ask the user. Restore and repin nothing.
 - **Correct the tests** only after the user explicitly approves this exact correction and its reason; a brief, a finding or `--tests-change` is never approval. Commit only the approved test files in a dedicated commit with `git commit`, then run `orch tests --correct <new full HEAD> --reason '<approval and why>' -- <complete list of protected files>`.
 - When the drift is already committed together with other work, or under later commits, first make an approved commit that takes the file back to the pin, then the correction commit.
 - Keep the original red evidence, show independently that the revised expectation is right, rerun acceptance and the final checks, and use the new SHA from then on.
@@ -143,7 +142,7 @@ In every brief:
 ## Limitations
 - Never pushes; reports unreproducible findings unfixed; stops fix cycles after 2 per finding.
 - `orch accept` sees test changes by file name and line pattern: it can miss a weakened assertion, so the diff still needs reading.
-- The pinned-tests check compares whole files at that moment: it does not show that they ran or that the test runner is unchanged.
+- The pinned-tests check compares whole files at that moment, and does not notice a changed test runner.
 - `orch finish` reads `pull_request` workflows and their path filters, not `if:` conditions or matrix values.
 
 ## Troubleshooting

@@ -102,11 +102,11 @@ def context_file(branch):
     return Path(common) / 'review-context' / f"{branch.replace('/', '-')}.md"
 
 
-def sections(text):
-    """{heading: body} of the ## sections, ignoring # lines inside code fences."""
+def sections(text, fences=True):
+    """{heading: body} of the ## sections, ignoring # lines inside code fences. The context file is read without fences: see merge_context."""
     found, name, fenced = {}, None, False
     for line in text.splitlines():
-        if line.lstrip().startswith(('```', '~~~')):
+        if fences and line.lstrip().startswith(('```', '~~~')):
             fenced = not fenced
         if not fenced and line.startswith('## '):
             name = line[3:].strip()
@@ -142,7 +142,7 @@ def merge_context(ctx, new, add=None):
     count, record, rest = split_record(ctx)
     if count > 1:
         sys.exit(f'{ctx} has several "## {PIN_HEAD}" headings: not rewritten')
-    old = sections(rest)
+    old = sections(rest, fences=False)
     more = sections(Path(add).read_text()) if add else {}
     if add and not more:
         more = {'Intent': Path(add).read_text().strip()}
@@ -151,8 +151,8 @@ def merge_context(ctx, new, add=None):
     intent = '\n\n'.join(x for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
     ctx.parent.mkdir(exist_ok=True)
     parts = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
-    # no body may hold a line that the next read takes for the record
-    parts = {k: '\n'.join('\\' + x if is_record_heading(x) else x for x in v.splitlines()) for k, v in parts.items()}
+    # no body, fenced or not, may hold a line that the next read takes for a heading
+    parts = {k: '\n'.join('\\' + x if x.startswith('## ') else x for x in v.splitlines()) for k, v in parts.items()}
     ctx.write_text('\n\n'.join(f'## {k}\n\n{v}' for k, v in parts.items()) + '\n' + (record_section(record) if count else ''))
 
 
@@ -214,7 +214,7 @@ def compare(sha, paths):
     return found
 
 
-def guard(tests_at, show=False, committed=False):
+def guard(tests_at, show=False):
     """0 when the protected tests are unchanged or there are none, else says why and returns 1."""
     pin = None
     try:
@@ -238,8 +238,6 @@ def guard(tests_at, show=False, committed=False):
         for where, args in comparisons(pin['commit']).items():
             if paths := [p for p in found if where in found[p]]:
                 print('  ' + shlex.join(['git', '-C', os.getcwd(), '--literal-pathspecs', 'diff', *args, '--', *paths]))
-    if committed:
-        print('The commit was made and is still there.')
     print('Stop and ask the user. Nothing was restored.')
     return 1
 
@@ -251,13 +249,12 @@ def record(sha, a):
     paths = list(dict.fromkeys(a.paths))
     if sha != git('rev-parse', 'HEAD'):
         raise Blocked(f'{sha!r} is not the full SHA of HEAD')
-    if a.correct is None and old:
+    if a.pin is not None and old:
         raise Blocked('there is a pin already: use --correct')
-    if a.correct is not None:
-        if not old:
-            raise Blocked('there is no pin to correct')
-        if not (a.reason or '').strip():
-            raise Blocked('--correct needs a --reason')
+    if a.pin is None and not old:
+        raise Blocked('there is no pin to correct')
+    if a.pin is None and not (a.reason or '').strip():
+        raise Blocked('--correct needs a --reason')
     if not paths:
         raise Blocked('no paths')
     tree = {x.split('\t', 1)[1]: x[:6] for x in git('ls-tree', '-r', '-z', '--full-tree', sha).split('\0') if x}
@@ -366,12 +363,13 @@ def start(a):
     ctx = context_file(branch)
     if ctx.exists():
         os.chdir(tree)
-        failed = guard(None, show=True)
-        add = None if failed else a.intent
-        if add:
-            merge_context(ctx, {}, add)
-        print(f"Context file: {ctx} (existed: read it{', your intent is added at the end of its Intent' if add else ''})")
-        return failed
+        if guard(None, show=True):
+            print(f'Context file: {ctx}')
+            return 1
+        if a.intent:
+            merge_context(ctx, {}, a.intent)
+        print(f"Context file: {ctx} (existed: read it{', your intent is added at the end of its Intent' if a.intent else ''})")
+        return 0
     parts = sections(text)
     intent = [f'Baseline: {head}']
     if spec:
@@ -464,7 +462,8 @@ def accept(a):
     if r.returncode:
         print(f'\nREJECTED, the commit failed:\n{(r.stdout + r.stderr).strip()[-1500:]}')
         return 1
-    if guard(a.tests_at, committed=True):  # so may a commit hook
+    if guard(a.tests_at):  # so may a commit hook
+        print('The commit was made and is still there.')
         return 1
     print('\nCommitted ' + git('log', '-1', '--format=%h %s') + '\n' + git('show', '--stat', '--format=', 'HEAD'))
     return 0
@@ -484,7 +483,7 @@ def context(a):
         'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none',
     }
     merge_context(ctx, new, a.add)
-    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text())]
+    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text(), fences=False)]
     print(f'{ctx}\nFilled in: {", ".join(new)}. Still missing: {", ".join(missing) or "nothing"}.')
     print(git('diff', '--stat', span).splitlines()[-1] if files else 'the range is empty')
     return 0
@@ -702,7 +701,7 @@ def main(argv=None):
     s.add_argument('--reason', help='with --correct: what the user approved, and why')
     s.add_argument('paths', nargs='*', metavar='PATH', help='with --pin or --correct: every protected file, from the repo root')
     a = p.parse_args(argv)
-    if a.cmd == 'tests' and (a.reason is not None and a.correct is None or a.paths and a.pin is None and a.correct is None):
+    if a.cmd == 'tests' and a.correct is None and (a.reason is not None or a.paths and a.pin is None):
         s.error('--reason goes with --correct, and paths with --pin or --correct')
     return {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish, 'tests': tests}[a.cmd](a)
 
