@@ -1620,11 +1620,36 @@ class SyncTest(unittest.TestCase):
             env = {"HOME": str(inner), "CODEX_HOME": str(inner / ".codex")}
             self.sync("--only", "codex", env=env)
             self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
-        with self.subTest("an override that names HOME, a checkout"):
-            env = {"HOME": str(other), "CODEX_HOME": str(other)}
-            errors = self.refused("--only", "codex", env=env)
-            self.assertIn(f"{other} is linked to another checkout; fix or remove that override",
-                          errors[0])
+        for value in (other, other / "instructions"):
+            with self.subTest("an override that names a checkout's own folder", value=value.name):
+                env = {"HOME": str(other), "CODEX_HOME": str(value)}
+                errors = self.refused("--only", "codex", env=env)
+                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                              errors[0])
+        for home in (inner, beside):
+            work, dots = home / "codex-work", home / "dotfiles" / "codex"
+            work.mkdir()
+            dots.mkdir(parents=True)
+            if (home / ".codex").exists():
+                (home / ".codex").rename(self.tempdir() / "aside")
+            (home / ".codex").symlink_to(dots)
+            for var in ({"CODEX_HOME": str(work)}, {}):
+                with self.subTest("HOME's own folder without a dot", home=home.name, var=var):
+                    env = {"HOME": str(home), **var}
+                    self.sync("--only", "codex", env=env)
+                    self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
+            with self.subTest("a harmless link above the one into the sources", home=home.name):
+                (dots / "skills").rename(self.tempdir() / "aside")
+                (dots / "skills").symlink_to(beside / "skills")
+                env = {"HOME": str(home)}
+                errors = self.refused("--only", "codex", env=env)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(f"{home / '.codex' / 'skills'} is linked to another checkout; "
+                              "fix or remove that link", errors[0])
+                self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
+                                 "linked to another checkout: skills; fix or remove that link first")
+                (dots / "skills").unlink()
+                self.sync("--only", "codex", env=env)
         with self.subTest("a checkout below a valid override"):
             custom = self.tempdir()
             shutil.copytree(other, custom / "skills", symlinks=True)

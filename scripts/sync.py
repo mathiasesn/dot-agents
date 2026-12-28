@@ -65,6 +65,7 @@ PRINTABLE_HOOK_EVENTS = {
     "TaskCreated", "TeammateIdle", "UserPromptExpansion", "UserPromptSubmit", "WorktreeCreate",
     "WorktreeRemove",
 }
+SOURCE_DIRS = ("agents", "commands", "instructions", "scripts", "skills", "workflows")
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 PRIVATE_FILES = (
@@ -226,6 +227,19 @@ def other_checkout(path: Path, source: str) -> Path | None:
         if os.path.isdir(root / source) and is_checkout(root):
             return None if os.path.samefile(root, REPO) else root
     return None
+
+
+def leads_into_checkout(path: Path, source: str) -> Path | None:
+    """other_checkout, except for HOME's own folders when HOME itself lies in that checkout."""
+    checkout = other_checkout(path, source)
+    if not checkout or other_checkout(HOME, source) != checkout:
+        return checkout
+    home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path))
+    if not real.is_relative_to(home):
+        return checkout
+    parts = real.relative_to(home).parts
+    own = home != checkout or (parts and parts[0] not in SOURCE_DIRS)
+    return None if own else checkout
 
 
 def is_checkout(root: Path) -> bool:
@@ -472,24 +486,18 @@ class Syncer:
                     found = (p, p, reason)
                     break
             else:
-                checkout = other_checkout(d, source)
+                checkout = leads_into_checkout(d, source)
                 if not checkout:
-                    continue
-                home = Path(os.path.realpath(HOME))
-                real = Path(os.path.realpath(d))
-                shares_home = other_checkout(HOME, source) == checkout
-                # A dot-folder of a HOME that lies in there holds none of the checkout's sources.
-                if (shares_home and real != home and real.is_relative_to(home)
-                        and real.relative_to(home).parts[0].startswith(".")):
                     continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                blame = next((p for p in links if other_checkout(p, source)), None)
+                blame = next((p for p in links if leads_into_checkout(p, source)), None)
                 if blame is None:
-                    if override and other_checkout(root, "instructions"):
+                    if override and leads_into_checkout(root, "instructions"):
                         blame = root
                     else:
-                        blame = links[-1] if shares_home and links else d
+                        around_home = other_checkout(HOME, source) == checkout
+                        blame = links[-1] if around_home and links else d
                 found = (d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
