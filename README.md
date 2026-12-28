@@ -247,7 +247,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
 | **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
 
-Run the full suite locally with `./scripts/check.sh`. For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change installs something new on purpose, update `check_install` in the same PR.
+Run the full suite locally with `./scripts/check.sh`.
 
 <details>
 <summary><b>How the blocklist works</b></summary>
@@ -267,6 +267,8 @@ Run the full suite locally with `./scripts/check.sh`. For a change to `sync.py`,
   ```
 
 </details>
+
+For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change installs something new on purpose, update `check_install` in the same PR.
 
 ---
 
