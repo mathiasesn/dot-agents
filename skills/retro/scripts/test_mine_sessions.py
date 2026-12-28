@@ -342,6 +342,8 @@ class MineSessionsTests(unittest.TestCase):
             ("````\n```\n````\nPassword:\n```\nfakevalue1\n```", "fakevalue1"),
             ("~~~\n```\n~~~\nPassword:\n```\nfakevalue1\n```", "fakevalue1"),
             ("~~~\nPassword:\n```\nfakevalue1\n```\n~~~", "fakevalue1"),
+            ("  ```npm test```\nPassword:\n```\nfakevalue1\n```", "fakevalue1"),
+            ("```\n```python\nx\n```\nPassword:\n```\nfakevalue1\n```", "fakevalue1"),
             ("````\n```\n````\nPassword:\n````\nfakevalue1\n````", "fakevalue1"),
             ("the token:\n````\n```\nfakevalue1\n````", "fakevalue1"),
             ("docker login --password-stdin <<< fakevalue1", "fakevalue1"),
@@ -495,6 +497,7 @@ class MineSessionsTests(unittest.TestCase):
     def test_a_long_separator_line_is_masked_fast(self):
         start = time.process_time()  # not the time other programs take
         m.redact("-" * 20_000)
+        m.redact("token:\n~~~x~~~\n" * 10_000)
         m.redact("secret_" * 5_000)
         m.redact("token: str[]" * 5_000)
         m.redact("password: " + "a[]|" * 5_000)

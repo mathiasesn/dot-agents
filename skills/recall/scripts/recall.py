@@ -31,6 +31,7 @@ from mine_sessions import (  # noqa: E402
     BLOCKS,
     COMMAND,
     HEADLESS,
+    SECRET_NAME,
     dialog_answers,
     is_human,
     parse_since,
@@ -232,13 +233,20 @@ def message_text(content) -> str:
     return BLOCKS.sub("", raw).strip() or ("[attachment]" if image or "<pasted_content" in raw else "")
 
 
+def answered(question: str, answer: str) -> str:
+    # Masking goes by the label before a value. Here that is the question, so an answer that looks like a password is masked.
+    if re.search(SECRET_NAME, question, re.IGNORECASE) and re.fullmatch(r"(?=\S*\d)(?=\S*[A-Za-z])\S{8,}", answer):
+        answer = "[masked]"
+    return f"{question} → {answer}"
+
+
 def human_events(row: dict, text: str, tools: dict):
     """Yield (kind, text) for what the user said in a row: dialog answers, why they rejected a tool call, and a message.
 
     tools: {tool call id: tool name}
     """
     for question, label in dialog_answers(row):
-        yield "answer", f"{question} → {label}"
+        yield "answer", answered(question, label)
     for call, (failed, said) in dialog_results([row]).items():
         why = FEEDBACK.search(said) if failed and said.startswith(REJECTED) else None
         # A dialog's comes with its question, from dialog_events.
@@ -286,7 +294,7 @@ def dialog_events(block: dict, results: dict):
     asked = [q.get("question") or "" for q in (block.get("input") or {}).get("questions") or [] if isinstance(q, dict)]
     feedback = FEEDBACK.search(said)
     if feedback and not feedback[1].startswith(NOT_FEEDBACK):
-        yield "answer", f"{' / '.join(asked)} → {feedback[1]}"
+        yield "answer", answered(" / ".join(asked), feedback[1])
     else:
         yield from (("question", question) for question in asked)
 
@@ -579,10 +587,10 @@ def collect(since: datetime, roots, slugs: set, asked: str = ""):
         session.open = [e[:3] for e in session.open if e[3] not in settled]
         if session.last and session.last[3] in settled:
             session.last = None
-        session.open = [(at, kind, asks(redact(text)) if kind == "asking" else text) for at, kind, text in session.open]
         # One line each, so a topic of several words also matches across line breaks. Masked first: a secret can span lines.
         session.title = " ".join(redact(session.title).split())
-        session.events, session.open = ([(at, kind, " ".join(redact(text).split())) for at, kind, text in part] for part in (session.events, session.open))
+        session.events = [(at, kind, " ".join(redact(text).split())) for at, kind, text in session.events]
+        session.open = [(at, kind, " ".join((asks if kind == "asking" else str)(redact(text)).split())) for at, kind, text in session.open]
     sessions = [s for s in sessions if s.open or not s.old]
     oldest = logs[0][0] if logs else None
     return sorted(sessions, key=lambda s: s.events[-1][0], reverse=True), maybe, unrelated - maybe.keys(), oldest, unread
@@ -694,17 +702,23 @@ def timeline(session: Session, topic) -> str:
             text, kind = text[pending[-1] :], "pending"
         elsewhere = ELSEWHERE if answered >= 0 and event is session.events[answered] else ""
         lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
-    kept, size = [], 0
-    for line in reversed(lines):
-        size += len(line)
-        if size > TIMELINE_CHARS:
-            kept.append(f"({len(lines) - len(kept)} earlier entries left out; {'use a narrower' if topic else 'narrow with'} --topic)")
-            break
-        kept.append(line)
+    # The newest entries fit first, with most of the room for the user's: many finished background tasks can bury those.
+    theirs = [i for i, event in enumerate(shown.values()) if event[1] in ("user", "answer", "question")]
+    kept, size = set(), 0
+    for part, room in ((theirs, TIMELINE_CHARS * 2 // 3), (range(len(lines)), TIMELINE_CHARS)):
+        for i in reversed(part):
+            if i in kept:
+                continue
+            if size + len(lines[i]) > room:
+                break
+            kept.add(i)
+            size += len(lines[i])
     head = [f"### {session.id} ({session.agent})  {fit(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
     if topic and not lines:
         head.append("no entries match --topic")
-    return "\n".join([*head, *reversed(kept)])
+    if left := len(lines) - len(kept):
+        head.append(f"({left} entries left out, agent messages first; {'use a narrower' if topic else 'narrow with'} --topic)")
+    return "\n".join([*head, *(lines[i] for i in sorted(kept))])
 
 
 def unpushed(ref: str, branch: str, heads: set, lookups: list, cwd=None) -> tuple[int | None, bool]:
@@ -876,7 +890,14 @@ def main(argv=None) -> int:
     now = datetime.now(timezone.utc)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-    ap.add_argument("--since", type=lambda v: epoch if v == "all" else parse_since(v, now), default="7d")
+
+    def window(value: str) -> datetime:
+        try:
+            return epoch if value == "all" else parse_since(value, now)
+        except argparse.ArgumentTypeError as e:
+            raise argparse.ArgumentTypeError(f"{e} (or all)") from None
+
+    ap.add_argument("--since", type=window, default="7d")
     ap.add_argument("--topic", default="", help="case-insensitive regex; join other names with |")
     ap.add_argument("--session", default="", help="a session id, or the start of one")
     ap.add_argument("--limit", type=natural, default=10, help="sessions shown in full; the rest get one line")

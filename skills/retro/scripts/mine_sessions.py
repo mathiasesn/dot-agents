@@ -9,6 +9,7 @@ secrets are masked in the output.
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -162,16 +163,26 @@ def bare_end(text: str, start: int, limit: int) -> int:
     return (LINE if re.compile("[^\n]{0,2000}?[\"'`]").match(text, start, limit) else re.compile(r"\S+")).match(text, start, limit).end()
 
 
+@functools.lru_cache(maxsize=1)
+def closing_fences(text: str) -> set[int]:
+    """Where the fences are that close a code block. Cached: value_end asks again for every label in the text."""
+    block, closing = "", set()
+    # ```x``` on one line is inline code, and a line that closes a block holds nothing but its fence.
+    for line in re.finditer(r"^[ \t]*(`{3,}(?![^\n]*`)|~{3,})([^\n]*)", text, re.MULTILINE):
+        if not block:
+            block = line[1]
+        elif line[1].startswith(block) and not line[2].strip():
+            block = ""
+            closing.add(line.start(1))
+    return closing
+
+
 def value_end(text: str, label: re.Match) -> int:
     """Where the value of a label ends. When code joins it to something (or "x", + "x"), that is the end of the line."""
     start = label.end()
     if fence := FENCE.match(text, start):
         # After "Password:" on the last line of a code block, the fence closes that block.
-        block = ""
-        for mark in re.findall(r"^[ \t]*(`{3,}|~{3,})", text[:start], re.MULTILINE):
-            block = ("" if mark.startswith(block) else block) if block else mark
-        inside = block and fence[1].startswith(block) and "\n" in text[label.start() : start]
-        return start if inside else fence.end()
+        return start if start in closing_fences(text) else fence.end()
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     # In "x?token=abc" -H "y", the value ends with the string it is in.

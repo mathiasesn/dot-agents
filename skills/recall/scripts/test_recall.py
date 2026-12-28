@@ -230,6 +230,8 @@ class RecallTests(unittest.TestCase):
         self.assertRegex(self.recall("--session", "a")[1], r"USER: add the export\n.* agent: Merge it.*\n.* agent: The tests passed\.\n")
         self.log("a", self.row("add the export"), asked, done, {**after, "message": {"content": "Passed. Push?"}})
         self.assertEqual(self.recall("--limit", "0")[1].count("may be asking"), 2)
+        self.log("a", self.row("add the export"), asked, done)
+        self.assertEqual(self.recall("--limit", "0")[1].count("may be asking"), 1)
         # Answered in a fork.
         self.log("a", self.row("add the export"), asked, done, after)
         self.log("fork", asked, done, after, self.row("yes, merge", timestamp="2026-06-02T10:03:00.000Z"))
@@ -242,6 +244,7 @@ class RecallTests(unittest.TestCase):
         for text, shown in [
             ("The csv is done. " + "So. " * 200 + "Merge it into main? Or wait for review.", r"asking: ….*Merge it into main\? Or wait for review\.\n"),
             ('password: "' + "horse " * 60 + '" Keep it?', r"asking: .*Keep it\?\n"),
+            ('I set token = os.getenv("GH_TOKEN")\nor should I hardcode a default?', r"asking: I set token = os\.getenv.* or should I hardcode a default\?\n"),
             # Masking hides the rest of this line, its question too.
             ('Set token = a + "b". Merge it? I would. Bye', None),
         ]:
@@ -507,13 +510,52 @@ class RecallTests(unittest.TestCase):
     def test_timeline_topic_and_size_cap(self):
         self.log("abc", *(self.row(f"message {i} {'x' * 400}") for i in range(60)), self.row(f"{'y ' * 500}the cache is broken"))
         _, out = self.recall("--session", "abc")
-        self.assertIn("earlier entries left out; narrow with --topic)", out)
+        self.assertIn("entries left out, agent messages first; narrow with --topic)", out)
         self.assertLess(len(out), r.TIMELINE_CHARS + 1000)
         for args in (("--topic", "cache", "--session", "abc"), ("--topic", "cache")):
             with self.subTest(args):
                 self.assertIn("the cache is broken", self.recall(*args)[1])
         self.assertNotIn("message 5", self.recall("--topic", "cache", "--session", "abc")[1])
-        self.assertIn("entries left out; use a narrower --topic)", self.recall("--topic", "message", "--session", "abc")[1])
+        self.assertIn("entries left out, agent messages first; use a narrower --topic)", self.recall("--topic", "message", "--session", "abc")[1])
+
+    def test_background_tasks_do_not_crowd_out_the_users_messages(self):
+        done = self.row("<task-notification>done</task-notification>", origin={"kind": "task-notification"})
+        turns = [r for i in range(30) for r in (done, self.row(f"task {i} {'x' * 600}", kind="assistant"))]
+        self.log("a", self.row("add the CSV export"), *turns)
+        out = self.recall("--session", "a")[1]
+        self.assertRegex(out, r"\(8 entries left out, agent messages first; narrow with --topic\)\n.* USER: add the CSV export\n.* agent: ")
+        self.assertIn("task 29 ", out)
+        self.assertNotIn("task 1 ", out)
+        # Nor do many messages of the user hide where the work stopped.
+        self.log("b", *(self.row(f"ask {i} {'x' * 480}") for i in range(60)), self.row(f"{'x' * 600} All merged.", kind="assistant"))
+        out = self.recall("--session", "b")[1]
+        self.assertIn("ask 59 ", out)
+        self.assertIn("x All merged.", out)
+        self.assertGreater(out.count(" USER: ask"), 22)
+        self.assertLess(len(out), r.TIMELINE_CHARS + 1000)
+
+    def test_a_password_given_in_a_dialog_is_masked(self):
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "What is the DB password?"}]}}
+        for question, answer, shown in [
+            ("What is the DB password?", "hunter2zz", "[masked]"),
+            ("What is the DB password?", "ask Bob in room 12", "ask Bob in room 12"),
+            ("What is the DB Password?", "option2b with rotation", "option2b with rotation"),
+            ("What is the DB Password?", "hunter2zz", "[masked]"),
+            ("What is the DB password?", "Rotate-it", "Rotate-it"),
+            ("Which branch?", "feature12", "feature12"),
+        ]:
+            with self.subTest(question, answer=answer):
+                self.log("a", self.row("go"), self.row("", toolUseResult={"answers": {question: answer}}))
+                self.assertIn(f"ANSWER: {question} → {shown}\n", self.recall()[1])
+        said = "The user doesn't want to proceed. To tell you how to proceed, the user said:\nhunter2zz"
+        result = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": said}
+        self.log("a", self.row("go"), self.row("", kind="assistant", message={"content": [ask]}), self.row("", message={"content": [result]}))
+        self.assertIn("ANSWER: What is the DB password? → [masked]\n", self.recall()[1])
+
+    def test_a_bad_window_names_every_form(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            r.main(["--since", "2w"])
+        self.assertIn("use Nd or YYYY-MM-DD, not '2w' (or all)", err.getvalue())
 
     def test_says_how_far_back_the_logs_reach(self):
         self.assertIn("NO CLAUDE LOGS FOUND", self.recall()[1])
