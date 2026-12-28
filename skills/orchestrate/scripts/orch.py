@@ -404,11 +404,9 @@ class Output(io.TextIOBase):
         self.out = out
 
     def write(self, text):
-        try:
+        with contextlib.suppress(BrokenPipeError):
             self.out.write(text)
             self.out.flush()
-        except BrokenPipeError:
-            os.dup2(os.open(os.devnull, os.O_WRONLY), self.out.fileno())
         return len(text)
 
 
