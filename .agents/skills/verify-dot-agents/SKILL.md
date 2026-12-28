@@ -19,7 +19,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
-With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
+The helper copies the whole source. With Git, it refuses uncommitted or untracked changes, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
 
 ```bash
 copy=$(mktemp -d) &&
@@ -28,9 +28,9 @@ cd "$copy" &&
 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-`tar: ...: Cannot stat` lines are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete.
+`tar: ...: Cannot stat` lines, and the closing `tar: Exiting with failure status`, are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete.
 
-If the source lacks `sync.sh`, `mcp.json` or one of the copied directories, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
+If the source lacks `sync.sh`, `mcp.json` or one of the directories that `sync.py` installs from, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
 
 ## Doctor
 
@@ -38,7 +38,7 @@ Part of the same command, before anything is driven. First the prerequisites: th
 
 ## Drive
 
-The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server (after checking that the real one parses and that its servers have the types the sync relies on), gives every child an environment built from nothing and drives the [install journey](features/install.md).
+The helper takes no options. It copies the source files into a private run directory, replaces `mcp.json` with a fake server (after checking that the real one parses and that its servers have the types the sync relies on), gives every child an environment built from nothing and drives the [install journey](features/install.md).
 
 | Exit | Meaning |
 | --- | --- |
@@ -81,7 +81,7 @@ git -c core.hooksPath=/dev/null fetch origin refs/pull/<number>/head && echo "ca
 git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh pr view <number> --json baseRefName -q .baseRefName)" && echo "base=$(git rev-parse FETCH_HEAD)"
 ```
 
-Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
+Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. The container starts in `/`, not in the export, so `uv` can't pick up a `.venv` or `.python-version` from the PR. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA>
@@ -90,13 +90,13 @@ export=$work/export out=$work/out index=$work/index none=$(git hash-object -t tr
 if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" && mkdir "$export" "$out" &&
   tree=$(git -c core.hooksPath=/dev/null --attr-source="$none" merge-tree --write-tree "$base" "$candidate") &&
   GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null read-tree "$tree" &&
-  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
+  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null ls-files -z -- . ':(exclude,icase).agents' ':(exclude,icase).claude' |
     GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$none" checkout-index -z --stdin --prefix="$export/" &&
   git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
   docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
-    -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
-    timeout -k 30 900 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+    -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w / full-review-runner:py3.12 \
+    timeout -k 30 900 uv run --offline --no-config --no-project python -I /w/.agents/skills/verify-dot-agents/verify.py
   code=$?
   if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
   elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
@@ -109,6 +109,6 @@ Take the verdict only from the recipe's exit status, which the last line also pr
 
 The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
 
-To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --no-config --no-project python scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
+To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --no-config --no-project python /w/scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
 
 The printed `/out/...` evidence path is the same path under `$out` on the host. The recipe leaves its `mktemp` directory in place, which also holds a copy of the PR's code: remove it when you are done.

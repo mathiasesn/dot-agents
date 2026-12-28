@@ -26,7 +26,6 @@ SKILL = ".agents/skills/verify-dot-agents"
 ALIAS = ".claude/skills/verify-dot-agents"
 ROOT = HELPER.parents[min(3, len(HELPER.parents) - 1)]
 DIRS = [".githooks", "agents", "commands", "instructions", "scripts", "skills", "workflows"]
-INPUTS = ["sync.sh", "mcp.json", *DIRS, SKILL, ALIAS]
 SKIP = {".git", "__pycache__", ".env", ".env.local", "test_accounts.json", "release-test.config.json"}
 TIMEOUT = 120
 PROBE = {"command": "false", "args": ["local"]}
@@ -249,10 +248,9 @@ def verdict(ident):
 
 def source_files(env):
     if (ROOT / ".git").exists():
-        names = git(env, ROOT, "ls-files", "-z", "--", *INPUTS).split("\0")
+        names = git(env, ROOT, "ls-files", "-z").split("\0")
     else:
-        names = [p.relative_to(ROOT).as_posix() for d in INPUTS for p in walk(ROOT / d)
-                 if p.is_symlink() or not p.is_dir()]
+        names = [p.relative_to(ROOT).as_posix() for p in walk(ROOT) if p.is_symlink() or not p.is_dir()]
     return [n for n in names if n and not SKIP & set(n.split("/"))]
 
 
@@ -282,7 +280,7 @@ def git_wiring(env):
 def identify(env):
     commit = "unknown (export)"
     if (ROOT / ".git").exists():
-        dirty = git(env, ROOT, "status", "--porcelain", "--untracked-files=all", "--", *INPUTS)
+        dirty = git(env, ROOT, "status", "--porcelain", "--untracked-files=all")
         if dirty:
             paths = ", ".join(line[3:] for line in dirty.splitlines()[:10])
             raise Blocked(f"uncommitted or untracked changes, commit or export them first: {paths}")
@@ -389,6 +387,11 @@ def agent_name(path):
     return (name and name[1].strip().strip("\"'")) or path.stem
 
 
+def generated_body(source):
+    body = front_and_body(source)[1].lstrip()
+    return body.replace("$ARGUMENTS", "what the user asked for") if source.parent.name == "commands" else body
+
+
 def snapshot(base):
     return inventory(base), git(child_env(base), base / "repo", "config", "--local", "--list").splitlines()
 
@@ -433,8 +436,7 @@ def check_install(base, rec, start, seeded):
                   for p in (repo / "agents" / n for n in src["agents"])}
     check(rec, "generated Antigravity files missing, or without their name or source text", [],
           [logical(f) for f, (name, source) in generated.items()
-           if f"\nname: {name}\n" not in text(base / f) or not text(base / f).endswith(
-               front_and_body(source)[1].replace("$ARGUMENTS", "what the user asked for").lstrip())])
+           if f"\nname: {name}\n" not in text(base / f) or not text(base / f).endswith(generated_body(source))])
     rule = text(plugin / "rules/AGENTS.md")
     body = text(repo / "instructions/AGENTS.md").strip().replace(
         "use the Bash tool with `run_in_background: true`", "run it as a background task")
@@ -583,7 +585,7 @@ def scenario(drive, idents, base, canaries):
     except StopScenario:
         pass
     except Exception as e:
-        done = [r["feature"] for r in STEPS if r["feature"] in idents]
+        done = [r["feature"] for r in STEPS if r["feature"] in idents and r.get("state") == base.name]
         check(record(done[-1] if done else idents[0], state=base.name), "helper could not read the result", "no error", type(e).__name__)
 
 

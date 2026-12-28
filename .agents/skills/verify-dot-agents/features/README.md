@@ -72,6 +72,8 @@ No harness client is run: a link does not mean a client loaded the skill.
 
 ## Not mapped yet
 
+- The default config paths, used when `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` or `DOT_AGENTS_BLOCKLIST` is unset: the helper always sets all four (`SyncTest` covers the defaults).
+- A config file that is valid JSON but not an object: `preflight` only tries `{`.
 - `./sync.sh --only`, with or without `--dry-run`.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
