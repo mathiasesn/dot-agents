@@ -32,6 +32,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 MAX_WORKFLOW = 8000  # characters
@@ -195,6 +196,9 @@ def merge_context(ctx, new, add=None, only_intent=False, spec='', fresh=False):
     more = sections(whole_intent(read(add))) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
+    if ignored := [k for k in more if k in new or k == 'Baselines']:
+        print(f'Ignored in {add}, as this script fills them in: {", ".join(ignored)}')
+        more = {k: v for k, v in more.items() if k not in ignored}
     top = old.pop('', '')
     intent = old.pop('Intent', '')
     if spec:
@@ -332,14 +336,15 @@ def start(a):
                 what = ['-b', branch, str(tree), f'origin/{branch}']
             git('worktree', 'add', '-q', *what)
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
-        print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20]))
+        print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20])
+              + ('\nThe branch is made: go on there with --here --new-task' if a.branch else ''))
         return 1
     if a.pr and try_git('rev-parse', '-q', '--verify', f'origin/{branch}') and (r := run('git', 'merge', '-q', '--ff-only', f'origin/{branch}', cwd=tree)).returncode:
         sys.exit(f'{tree} and origin/{branch} have different commits, so nothing was started. Merge or rebase first: {r.stderr.strip()[:300]}')
     head = git('rev-parse', 'HEAD', cwd=tree)
     print(f'Worktree: {tree}\nBranch: {branch}\nBaseline: {head}')
     print(f"Base: {base}, {git('rev-list', '--count', f'{head}..{base}')} commits ahead of the baseline"
-          + (' (FETCH FAILED, may be old)' if fetched.returncode else ''))
+          + (' (FETCH FAILED, may be old)' if fetched.returncode else '') + ('' if base in trunks()[:1] else f'. Pass --base {base} to finish'))
     ctx = context_file(branch)
     existed = ctx.exists()
     parts = sections(text)
@@ -347,14 +352,19 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    fresh = a.new_task or a.branch  # --branch made the branch just now: an old file is of another one with the same name
+    # --branch made the branch just now: an old file is of another one with the same name, or of feat/x when this is feat-x.
+    others = [x for x in git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n') if x != branch]
+    fresh = a.new_task or (a.branch and branch.replace('/', '-') not in [x.replace('/', '-') for x in others])
     # Not worked out here which one counts: after a rebase, a merge or a push to the base only the reader can tell.
     starts = sections(whole_intent(ctx.read_text(), generated=True)).get('Baselines', '').split() if existed and not fresh else []
-    if [x for x in starts if x != head]:
-        own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
-        print('Earlier runs on this branch started at:\n' + '\n'.join(f'  {x}' for x in starts) + f'\nIts commits that are not in {base}, newest first:\n{own or "  none"}\n'
-              f"If you go on with the task of an earlier run, HEAD is not the baseline. When all these commits are of that task, it is {try_git('merge-base', base, head)}, which leaves out what came from {base}. "
-              'Else it is the commit before the first one of that task: a base that was merged in after it is then in the diff too. For another task, run this again with --here --new-task in the worktree')
+    own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
+    if own or [x for x in starts if x != head]:
+        print(''.join(f'{x}\n' for x in ['Earlier runs on this branch started at:', *(f'  {x}' for x in starts)] if starts)
+              + f'Commits of the branch that are not in {base}, newest first:\n{own or "  none"}\n'
+              'Which baseline to use:\n  a new task, or a new round on a PR: HEAD, as above\n  a task you go on with: '
+              + (f"{try_git('merge-base', base, head)} if all these commits are of that task, which leaves out what came from {base}. Else " if own else '')
+              + 'the commit before its first one, which can be in the base already\n'
+              'If the context file is about another task, run this again with --here --new-task in the worktree')
     merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block, fresh=fresh)
     print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if fresh else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
@@ -540,7 +550,7 @@ def accept(a):
     # Named one by one: a file that a command wrote looks just like one that belongs in the commit.
     listed = {repo_path(p) for p in a.new}
     bad += [f'--new {p}: not a new file in the scope (is it ignored?)' for p in sorted(listed - {p for s, p in files if (s == '??' or 'A' in s) and p in mine})]
-    bad += [f'new file: {p}: remove or ignore it, or add --new {shlex.quote(p)} if it belongs in the commit'
+    bad += [f'nested git repo: {p}: remove or ignore it' if p.endswith('/') else f'new file: {p}: remove or ignore it, or add --new {shlex.quote(p)} if it belongs in the commit'
             for s, p in files if (s == '??' or 'A' in s) and p in mine and p not in listed and not LOCKS.search(p)]
     if not mine:
         bad.append('no changes inside the scope')
@@ -556,7 +566,7 @@ def accept(a):
         code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
         bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
         unstage()  # git checkout empties a file that is only announced
-        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff, or git show HEAD once it is committed]' if len(code) > a.max_diff else ''))
+        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff (open new files yourself), or git show HEAD once it is committed]' if len(code) > a.max_diff else ''))
     if bad:
         print('\nREJECTED, nothing committed:\n' + '\n'.join(f'- {b}' for b in bad))
         return 1
@@ -786,6 +796,25 @@ def overlaps(files, here):
     return found
 
 
+def version(ref, f):
+    """The version of the package itself in a manifest, not that of a dependency."""
+    text = try_git('show', f'{ref}:{f}')
+    if f.endswith('.yaml'):
+        found = re.search(r'''^version:\s*["']?([^"'\s]+)''', text, re.MULTILINE)
+        return found and found[1]
+    try:
+        data = (tomllib if f.endswith('.toml') else json).loads(text)
+    except ValueError:
+        return None
+    for path in ((), ('project',), ('package',), ('workspace', 'package'), ('tool', 'poetry')):
+        at = data
+        for key in (*path, 'version'):
+            at = at.get(key) if isinstance(at, dict) else None
+        if isinstance(at, str):
+            return at
+    return None
+
+
 def finish(a):
     os.chdir(git('rev-parse', '--show-toplevel'))
     bad = []
@@ -818,10 +847,9 @@ def finish(a):
     bad += [x for x in flags(f'{fork}..HEAD', allow=a.allow) if not x.startswith('test changed')]
     for f in files:
         if (MANIFEST.search(f) and f.endswith(('.toml', '.json'))) or f.endswith(('Chart.yaml', 'plugin.json')):
-            rx = r'''^version:\s*["']?([^"'\s]+)''' if f.endswith('.yaml') else r'''^\s*"?version"?\s*[=:]\s*["']([^"']+)'''
-            now, was, tip = (re.search(rx, try_git('show', f'{r}:{f}'), re.MULTILINE) for r in ('HEAD', fork, base))
-            if now and was and tip and now[1] != was[1] and now[1] == tip[1]:
-                bad.append(f'{f}: version {now[1]} is already on the base, so the bump releases nothing')
+            now, was, tip = (version(r, f) for r in ('HEAD', fork, base))
+            if now and was and tip and now != was and now == tip:
+                bad.append(f'{f}: version {now} is already on the base, so the bump releases nothing')
 
     same = overlaps(files, git('branch', '--show-current'))
     if same is not None:

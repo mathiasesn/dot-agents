@@ -372,18 +372,18 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     kept = yctx.read_text()
     runs = [sh('git rev-parse HEAD', box)]
     has(kept, f'## Baselines\n\n{runs[0]}\n\n## Intent\n')
-    assert 'Earlier runs' not in orch(box, 'start', '--here')
     note.write_text(f'Baseline: 120ms\n## Baselines\n{first}\n')  # text of the user is not the record
     for name in ('next', 'after', 'rebased'):  # every one stays, also when a rebase has removed it from the branch
         sh(f"git commit -q {'--amend' if name == 'rebased' else ''} --allow-empty -m {name}", box)
         runs.append(sh('git rev-parse HEAD', box))
         out = orch(box, 'start', '--here', '--intent', str(note))
-        has(out, f'Baseline: {runs[-1]}', 'Earlier runs on this branch started at:\n  ' + '\n  '.join(runs[:-1]) + '\nIts commits', f' {name}\n', 'existed: read it')
+        has(out, f'Baseline: {runs[-1]}', 'Earlier runs on this branch started at:\n  ' + '\n  '.join(runs[:-1]) + '\nCommits of', f' {name}\n', 'existed: read it')
         has(yctx.read_text(), '## Baselines\n\n' + '\n'.join(runs) + '\n\n## Intent\n', 'TASK: top line', 'Baseline: 120ms\n', f'### Baselines\n\n{first}')
     note.write_text('OTHER task\n')
     sh('git commit -q --allow-empty -m other', box)
     out = orch(box, 'start', '--here', '--intent', str(note), '--new-task')
     assert 'Earlier runs' not in out and 'started anew' in out, out
+    has(out, ' other\n', 'a new task, or a new round on a PR: HEAD')  # the commits are listed without a record too
     text = yctx.read_text()
     has(text, f"## Baselines\n\n{sh('git rev-parse HEAD', box)}\n\n## Intent\n\nOTHER task\n")
     assert 'TASK: top line' not in text and '## Callers' not in text and '# My title' not in text, text
@@ -393,21 +393,38 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     # start: the list leaves out what a merge brought in from the base, or from the base of the PR
     trunk = tmp / 'trunk'
     sh('git clone -q --bare b.git c.git; git clone -q c.git trunk; git -C trunk switch -q -c work origin/main', tmp)
-    orch(trunk, 'start', '--here')
+    for _ in range(2):  # nothing to choose from yet
+        assert 'Which baseline' not in orch(trunk, 'start', '--here')
     sh('git commit -q --allow-empty -m task; git switch -q -c stack origin/main; git commit -q --allow-empty -m colleague; git push -q origin stack; git switch -q work; git merge -q stack', trunk)
     stacked = {'number': 7, 'state': 'OPEN', 'author': {'login': 'me'}, 'headRefName': 'work', 'baseRefName': 'stack'}
     out = orch(trunk, 'start', '--here', STUB_VIEW=json.dumps(stacked))
-    has(out, 'Base: origin/stack', ' task\n', f"When all these commits are of that task, it is {sh('git rev-parse stack', trunk)}, which leaves")
+    has(out, 'Base: origin/stack', ' task\n', f"go on with: {sh('git rev-parse stack', trunk)} if all these commits are of that task", 'Pass --base origin/stack to finish')
     assert ' colleague\n' not in out and 'Merge' not in out, out
     has(orch(trunk, 'start', '--here', '--base', 'main', STUB_VIEW=json.dumps(stacked)), 'Base: origin/main', ' colleague\n')
     for other in ({'state': 'MERGED'}, {'baseRefName': 'gone'}):
         has(orch(trunk, 'start', '--here', STUB_VIEW=json.dumps(stacked | other)), 'Base: origin/main')
     sh('git push -q origin work:main', trunk)
-    has(orch(trunk, 'start', '--here'), 'not in origin/main, newest first:\n  none\n')
+    out = orch(trunk, 'start', '--here')
+    has(out, 'not in origin/main, newest first:\n  none\n', 'go on with: the commit before its first one, which can be in the base already')
+    assert 'to finish' not in out, out
+    # start --pr: from another checkout than the one of the branch
+    sh('git switch -q --detach; git worktree add -q pr-tree stack; git -C pr-tree commit -q --allow-empty -m from-there; git -C pr-tree push -q origin stack', trunk)
+    has(orch(trunk, 'start', '--pr', '7', STUB_PR=json.dumps(stacked | {'headRefName': 'stack', 'baseRefName': 'main', 'isCrossRepository': False})), 'newest first:\n  ', ' from-there\n')
+    sh('git switch -q work', trunk)
     # start: a new branch with the name of an old one
     (trunk / '.git/review-context/again.md').write_text('## Intent\n\nold task\n')
     has(orch(trunk, 'start', '--branch', 'again'), 'started anew')
     assert 'old task' not in (trunk / '.git/review-context/again.md').read_text()
+    # start: a branch that shares the file with a living one, and a hook that leaves a file
+    sh('git branch live/x', trunk)
+    (trunk / '.git/review-context/live-x.md').write_text('## Intent\n\nliving task\n')
+    has(orch(trunk, 'start', '--branch', 'live-x'), 'existed: read it')
+    has((trunk / '.git/review-context/live-x.md').read_text(), 'living task')
+    (trunk / '.git/hooks').mkdir(exist_ok=True)
+    (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\necho x > made-by-hook\n')
+    (trunk / '.git/hooks/post-checkout').chmod(0o755)
+    has(orch(trunk, 'start', '--branch', 'hooked', rc=1), 'STOP: uncommitted changes', 'go on there with --here --new-task')
+    (trunk / '.git/hooks/post-checkout').unlink()
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
@@ -459,7 +476,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept('--run', 'echo x > made.txt', '-m', 'x', rc=1), 'outside the scope: ?? made.txt')
     (box / 'made.txt').unlink()
     assert '+lock-text' not in accept('--run', 'echo lock-text > app/uv.lock')
-    has(accept('--max-diff', '10'), 'diff cut at 10', 'or git show HEAD once it is committed')
+    has(accept('--max-diff', '10'), 'diff cut at 10', '(open new files yourself), or git show HEAD once it is committed')
+    sh('git init -q app/nested; git -C app/nested commit -q --allow-empty -m x', box)
+    has(accept(new=[], rc=1), 'nested git repo: app/nested/: remove or ignore it')
+    shutil.rmtree(box / 'app/nested')
     accept('-m', 'lock')
     assert committed() == ['app/a.py', 'app/uv.lock'], committed()
     hook = box / '.git/hooks/pre-commit'
@@ -857,10 +877,15 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
 
     # finish: other manifests, each with a version that the base has too
     chart = 'dependencies:\n  - name: x\n    version: 9.9.9\nversion: {}\n'
-    files = {'Chart.yaml': chart, 'app/Chart.yaml': 'version: "{}"\n', 'plugin.json': '{{\n  "version": "{}"\n}}\n'}
+    files = {'Chart.yaml': chart, 'app/Chart.yaml': 'version: "{}"\n', 'plugin.json': '{{\n  "version": "{}"\n}}\n',
+             'pyproject.toml': '[project]\nversion = "{}"\n', 'Cargo.toml': '[package]\nversion = "{}"\n', 'app/pyproject.toml': '[tool.poetry]\nversion = "{}"\n',
+             'specs/Cargo.toml': '[workspace.package]\nversion = "{}"\n'}
+    # these are not versions of the package
+    others = {'app/Cargo.toml': '[package]\nversion.workspace = true\n[dependencies.serde]\nversion = "{}"\n', 'app/package.json': '{{\n"engine": {{\n"version": "{}"\n}}\n}}\n',
+              'app/composer.json': '["{}"]\n', 'specs/pyproject.toml': 'broken = \nversion = "{}"\n'}
 
     def bump(version):
-        for name, text in files.items():
+        for name, text in (files | others).items():
             (box / name).write_text(text.format(version))
         sh('git add -A; git commit -qm charts', box)
     bump('1.0.0')
@@ -870,6 +895,7 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     bump('1.0.1')
     out = orch(box, 'finish', first, '--base', 'rel', '--allow', MARK, rc=1)
     has(out, *[f'- {name}: version 1.0.1 is already on the base' for name in files])
+    assert not [x for x in others if f'- {x}: version' in out], out
 
     # context: a PR body with headings of its own in Intent
     kept = yctx.read_text()
@@ -892,6 +918,12 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
         has(yctx.read_text(), folded + '\n## Range', '\n## Commits', *([] if old else ['\n## Callers\n\nc2\n']))
     (box / 'app/body.md').unlink()
     yctx.write_text(kept)
+
+    # context: sections that the script fills in itself
+    add.write_text('## Baselines\n\nmine\n\n## Dependency changes\n\nfoo 1 -> 2\n\n## Callers\n\nkept.py:1\n')
+    has(orch(box, 'context', first, '--add', str(add)), f'Ignored in {add}, as this script fills them in: Baselines, Dependency changes')
+    has(yctx.read_text(), 'kept.py:1')
+    assert '\nmine\n' not in yctx.read_text()
 
     # context: a path from the current folder
     (box / 'app/here.md').write_text('## Callers\n\nfrom-app\n')
