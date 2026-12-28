@@ -224,6 +224,21 @@ class RecallTests(unittest.TestCase):
         self.assertIn("agent's last words: Merge it", self.recall()[1])
         self.log("a", self.row("add the export", timestamp="2026-05-02T10:00:00.000Z"), {**asked, "timestamp": "2026-05-02T10:01:00.000Z"}, done, after)
         self.assertNotIn("may be asking", self.recall()[1])
+        # Other starts of a turn. A summary is written during one.
+        for start, shown in [
+            ({"turnOrigin": "scheduled", "isMeta": True}, True),
+            ({"turnOrigin": "auto_continuation"}, True),
+            ({"origin": {"kind": "auto-continuation"}, "isMeta": True}, True),
+            ({"origin": {"kind": "peer"}, "isMeta": True}, True),
+            ({"turnOrigin": "human", "isMeta": True}, False),
+            ({"isMeta": True}, False),
+            ({"turnOrigin": "task_notification", "isCompactSummary": True}, False),
+        ]:
+            with self.subTest(start):
+                row = self.row("go on", timestamp="2026-06-02T10:01:30.000Z", promptSource="system", **start)
+                self.log("a", self.row("add the export", timestamp="2026-06-02T10:00:00.000Z"), asked, row, after)
+                self.assertEqual(line in self.recall()[1], shown)
+                self.assertIn("agent: The tests passed.", self.recall("--session", "a")[1])
         # In order, and both when the last message asks too.
         self.log("a", self.row("add the export"), asked, done, after)
         self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "into main")[1])
@@ -371,7 +386,7 @@ class RecallTests(unittest.TestCase):
         ended = self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"})
         # Nor does approving a blocked command.
         approved = self.row("go on", origin={"kind": "auto-continuation"}, promptSource="system", isMeta=True)
-        for between in (ended, approved):
+        for between in (ended, approved, self.row("go on", turnOrigin="auto_continuation", promptSource="sdk")):
             with self.subTest(between):
                 self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), between, self.row("Brief two.", kind="assistant"))
                 self.assertIn("agent's last words: Should I push it?", self.recall()[1])
@@ -572,6 +587,28 @@ class RecallTests(unittest.TestCase):
         summary = "7. Pending Tasks:\n - ship it\n\nIf you need specific details from before compaction (code), read the log"
         self.log("a", self.row("go"), self.row(summary, isCompactSummary=True))
         self.assertRegex(self.recall("--session", "a")[1], r"SUMMARY: 7\. Pending Tasks: - ship it(\n|$)")
+
+    def test_a_summary_that_quotes_the_end_text_is_kept(self):
+        end = "If you need specific details from before compaction"
+        self.log("a", self.row("go"), self.row(f"3. Files: END = '{end}'\n7. Pending Tasks:\n - ship it\n\n{end}, read the log", isCompactSummary=True))
+        self.assertRegex(self.recall("--session", "a")[1], r"SUMMARY: 7\. Pending Tasks: - ship it(\n|$)")
+
+    def test_a_question_after_a_dismissed_dialog_is_listed(self):
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
+        dialog = self.row("", kind="assistant", timestamp="2026-06-02T10:01:00.000Z", message={"content": [ask]})
+        for stamp, shown in (("2026-06-02T10:02:00.000Z", True), ("2026-06-02T10:01:00.000Z", False), ("2026-06-02T10:00:30.000Z", False)):
+            with self.subTest(stamp):
+                said = self.row("Delete the backups?", kind="assistant", timestamp=stamp)
+                self.log("a", self.row("migrate it", timestamp="2026-06-02T10:00:00.000Z"), said, dialog)
+                out = self.recall("--limit", "0")[1]
+                self.assertIn("ASKED, NOT ANSWERED: Drop the old table?", out)
+                self.assertEqual("may be asking: Delete the backups?" in out, shown)
+
+    def test_a_note_on_a_dialog_answer_is_shown(self):
+        for note, shown in (("but migrate later", "but migrate later"), ("hunter2zz", "[masked]")):
+            result = {"answers": {"Which password store?": "SQLite"}, "annotations": {"Which password store?": {"notes": note}}}
+            self.log("a", self.row("go"), self.row("", toolUseResult=result))
+            self.assertIn(f"ANSWER: Which password store? → SQLite ({shown})\n", self.recall()[1])
 
     def test_the_header_says_when_the_window_starts(self):
         self.assertRegex(self.recall("--since", "1d")[1], r", since \d{4}-\d\d-\d\d \d\d:\d\d \(times are UTC\)")

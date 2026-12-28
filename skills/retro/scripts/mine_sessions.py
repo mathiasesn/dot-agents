@@ -48,7 +48,7 @@ QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-FENCE = re.compile(r"(?:>[ \t]*)*(`{3,}|~{3,}).*?(?:(?P<closed>\1)|\Z)", re.DOTALL)
+FENCE = re.compile(r"(?:>[ \t]*)*(`{3,}|~{3,}).*?(?:\1|\Z)", re.DOTALL)
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
 # What joins a value to the next one in code. Prose after "password: x or" is masked with it.
 JOINED = re.compile(
@@ -166,9 +166,9 @@ def value_end(text: str, label: re.Match) -> int:
     """Where the value of a label ends. When code joins it to something (or "x", + "x"), that is the end of the line."""
     start = label.end()
     if fence := FENCE.match(text, start):
-        # After "Password:" on the last line of a code block, the fence closes that block: one came before it, and none follows.
-        closes = not fence["closed"] and "\n" in label[0] and text.find(fence[1][:3], 0, label.start()) >= 0
-        return start if closes else fence.end()
+        # After "Password:" on the last line of a code block, the fence closes that block: a sentence follows it, not a value.
+        sentence = "\n" in label[0] and re.compile(r"\s*\n\s*(?:[^\s`~]+[ \t]+){2}\S").match(text, fence.end(1))
+        return start if sentence and text.count(fence[1][:3], 0, start) % 2 else fence.end()
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     # In "x?token=abc" -H "y", the value ends with the string it is in.

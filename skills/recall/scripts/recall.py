@@ -58,7 +58,7 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 # A question mark at the end of a word, quotes and emphasis included. A URL's is not.
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
-HIDDEN = ("aside", "copied", "elsewhere", "notice", "unsure")
+HIDDEN = ("aside", "copied", "elsewhere", "notice", "resumed", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "step": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
 # How Claude Code ends every summary. It only says where the log is.
@@ -235,11 +235,10 @@ def message_text(content) -> str:
     return BLOCKS.sub("", raw).strip() or ("[attachment]" if image or "<pasted_content" in raw else "")
 
 
-def answered(question: str, answer: str) -> str:
+def typed_answer(question: str, answer: str) -> str:
     # Masking goes by the label before a value. Here that is the question, so an answer that looks like a password is masked.
-    if re.search(SECRET_NAME, question, re.IGNORECASE) and re.fullmatch(r"(?=\S*\d)(?=\S*[A-Za-z])\S{8,}", answer):
-        answer = "[masked]"
-    return f"{question} → {answer}"
+    secret = re.search(SECRET_NAME, question, re.IGNORECASE) and re.fullmatch(r"(?=\S*\d)(?=\S*[A-Za-z])\S{8,}", answer)
+    return "[masked]" if secret else answer
 
 
 def human_events(row: dict, text: str, tools: dict):
@@ -247,12 +246,14 @@ def human_events(row: dict, text: str, tools: dict):
 
     tools: {tool call id: tool name}
     """
-    result = row.get("toolUseResult")
-    asked = (result.get("questions") if isinstance(result, dict) else None) or []
+    result = row.get("toolUseResult") if isinstance(row.get("toolUseResult"), dict) else {}
+    asked, remarks = result.get("questions") or [], result.get("annotations") or {}
     offered = {o.get("label") for q in asked if isinstance(q, dict) for o in q.get("options") or [] if isinstance(o, dict)}
     for question, label in dialog_answers(row):
         # An option of the dialog is no secret.
-        yield "answer", f"{question} → {label}" if label in offered else answered(question, label)
+        label = label if label in offered else typed_answer(question, label)
+        note = (remarks.get(question) or {}).get("notes")
+        yield "answer", f"{question} → {label}" + (f" ({typed_answer(question, note)})" if note else "")
     for call, (failed, said) in dialog_results([row]).items():
         why = FEEDBACK.search(said) if failed and said.startswith(REJECTED) else None
         # A dialog's comes with its question, from dialog_events.
@@ -300,7 +301,7 @@ def dialog_events(block: dict, results: dict):
     asked = [q.get("question") or "" for q in (block.get("input") or {}).get("questions") or [] if isinstance(q, dict)]
     feedback = FEEDBACK.search(said)
     if feedback and not feedback[1].startswith(NOT_FEEDBACK):
-        yield "answer", answered(" / ".join(asked), feedback[1])
+        yield "answer", f"{' / '.join(asked)} → {typed_answer(' / '.join(asked), feedback[1])}"
     else:
         yield from (("question", question) for question in asked)
 
@@ -405,10 +406,12 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             custom = row.get("customTitle") or custom
         elif kind == "pr-link":
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
-        # A finished task or another agent's message starts a new turn. One that arrives during a turn is an attachment,
-        # and what follows can still be the brief.
-        if (row.get("origin") or {}).get("kind") in ("task-notification", "peer"):
-            events.append((stamp, "notice", "", None))  # what the agent says next is about its own work again
+        # A finished task, another agent's message or a scheduled wakeup starts a new turn. One that arrives during a turn
+        # is an attachment, and what follows can still be the brief. Older rows name only their origin.
+        began = ((row.get("origin") or {}).get("kind") or row.get("turnOrigin") or "human").replace("_", "-")
+        if kind == "user" and began != "human" and not row.get("isCompactSummary"):
+            # After a notice, the agent speaks of its own work again. Once a blocked command is approved, it goes on with what it was doing.
+            events.append((stamp, "resumed" if began == "auto-continuation" else "notice", "", None))
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
@@ -460,7 +463,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
                     if name := repo_path(target, roots, ours):
                         part.files[name] += 1
         elif row.get("isCompactSummary"):
-            events.append((stamp, "summary", text.split(SUMMARY_END)[0], uid))
+            events.append((stamp, "summary", text.rsplit(SUMMARY_END, 1)[0], uid))
         elif is_human(row):
             for what, said in human_events(row, text, tools):
                 events.append((stamp, what, said, uid))
@@ -485,8 +488,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         waiting = {e[2] for e in events[replied + 1 :] if e[1] == "unsure"}
         maybe, unrelated = maybe & waiting, unrelated & waiting
     # When a background task ends, the agent's next message can bury a question.
-    said = [e for e in events[replied + 1 :] if e[1] in ("agent", "notice")]
-    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] == "notice" and e is not session.last and e[0] >= since and asks(e[2]) and asks(redact(e[2]))]
+    said = [e for e in events[replied + 1 :] if e[1] in ("agent", "notice", "resumed")]
+    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] != "agent" and e is not session.last and e[0] >= since and asks(e[2]) and asks(redact(e[2]))]
     session.open += [(at, "asking", text, uid) for at, _, text, uid in buried]
     everything = [e[:3] for e in with_steps(events) if e[1] not in HIDDEN]
     session.events = [e for e in everything if e[0] >= since]
@@ -644,7 +647,8 @@ def title_line(session: Session, slug: str) -> str:
     # Codex gives its sessions no title.
     head = f"- {session.id} {session.events[-1][0][:10]} {fit(session.title or request(session), 100)} {pr_names(session, slug)}".rstrip()
     asked = open_questions(session)
-    if not any(e[1] == "question" for e in session.open) and (words := may_ask(session)):
+    # What it says before a question dialog leads up to that.
+    if not any(e[1] == "question" and e[0] >= session.last[0] for e in session.open if session.last) and (words := may_ask(session)):
         asked += [f"- {session.last[0][5:16]} agent may be asking: {words}"]
     return "\n".join([head, *(f"  {line}" for line in asked)])
 
