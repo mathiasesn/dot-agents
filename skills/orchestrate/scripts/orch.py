@@ -198,7 +198,7 @@ def merge_context(ctx, new, add=None, only_intent=False, spec='', new_task=False
     top = old.pop('', '')
     intent = old.pop('Intent', '')
     if 'Baseline: ' in new.get('Intent', ''):
-        intent = re.sub(r'^Baseline: [0-9a-f]{40,64}$\n*', '', intent, flags=re.MULTILINE)
+        intent = re.sub(r'\n*^Baseline: [0-9a-f]{40,64}$\n*', '\n\n', intent, flags=re.MULTILINE)
     if spec:
         lines = spec.split('\n')
         block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
@@ -346,10 +346,14 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    if existed and not a.new_task and (was := [x for x in re.findall(r'^Baseline: (\w+)$', ctx.read_text(), re.MULTILINE) if x != head]):
-        print(f'The baseline was {was[-1]}. If you go on with the same task, use that one for context, code-review and finish')
-    merge_context(ctx, {'Intent': f'Baseline: {head}'}, a.intent, only_intent=True, spec=block, new_task=a.new_task)
-    print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
+    was = re.findall(r'^Baseline: (\w+)$', ctx.read_text(), re.MULTILINE)[:1] if existed and not a.new_task else []
+    began = was[0] if was and run('git', 'merge-base', '--is-ancestor', was[0], head, cwd=tree).returncode == 0 else head
+    if began != head:
+        print(f'The task in the context file began at {began}. If you go on with it, that is the baseline, for context, code-review and finish. Else run this again with --new-task')
+    elif was and was[0] != head:
+        print(f'The task in the context file began at {was[0]}, which is no longer in this branch (a rebase?). It is now {head}: check that no commit of the task is before it')
+    merge_context(ctx, {'Intent': f'Baseline: {began}'}, a.intent, only_intent=True, spec=block, new_task=a.new_task)
+    print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if a.new_task else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
         print('WARNING: the spec has no "Acceptance criteria" section')
     return 0
@@ -529,6 +533,7 @@ def accept(a):
         files = [(s, p) for s, p in files if p not in specs]
     mine = [p for _, p in files if inside(p, scope)]
     bad += [f'outside the scope: {s.strip()} {p}' for s, p in files if not inside(p, scope) and not inside(p, pending)]
+    bad += [f'in both --scope and --pending: {p}: name a narrower scope' for p in mine if inside(p, pending)]
     # Named one by one: a file that a command wrote looks just like one that belongs in the commit.
     listed = {repo_path(p) for p in a.new}
     bad += [f'--new {p}: not a new file in the scope (is it ignored?)' for p in sorted(listed - {p for s, p in files if (s == '??' or 'A' in s) and p in mine})]
@@ -588,16 +593,11 @@ def context(a):
     return 0
 
 
-def without_own_code(env, trees):
-    """env without a virtualenv in which this repo is installed as editable: its Python would not see the mutations."""
-    def own(folder):
-        files = [f for x in ('*.pth', '__editable__*.py', '*.egg-link') for f in Path(folder).parent.glob(f'lib*/python*/site-packages/{x}')]
-        return (Path(folder).parent / 'pyvenv.cfg').exists() and any(str(t) in f.read_text(errors='replace') for f in files for t in trees)
-    path = env['PATH'].split(os.pathsep)
-    if not (bad := [x for x in path if own(x)]):
-        return env
-    print(f"WARNING: the commands run without {bad[0]}: this repo's own code is installed there, so mutations would not be seen. Use uv run, which makes a virtualenv in the copy")
-    return {k: v for k, v in env.items() if k != 'VIRTUAL_ENV'} | {'PATH': os.pathsep.join(x for x in path if x not in bad)}
+def plain_env():
+    """The environment of the caller without an active virtualenv, conda environment or PYTHONPATH: they can hold the code of the checkout, and then no mutation is seen."""
+    env = {k: v for k, v in command_env().items() if k not in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONPATH')}
+    path = [x for x in env['PATH'].split(os.pathsep) if not any(os.path.exists(os.path.join(x, '..', y)) for y in ('pyvenv.cfg', 'conda-meta'))]
+    return env | {'PATH': os.pathsep.join(path)}
 
 
 def mutate(a):
@@ -634,7 +634,7 @@ def mutate(a):
     if a.jobs < 1:
         sys.exit('--jobs must be at least 1')
 
-    env = without_own_code(command_env(), trees)
+    env = plain_env()
     # All copies in one folder, so that a thread can't start another after stop() has removed it.
     with STARTING:
         park()
@@ -677,7 +677,8 @@ def mutate(a):
     failed = [last for state, last in plain if state != 'SURVIVED']
     print(f'unmodified: {"FAILS" if failed else "passes"} | {(failed or [plain[0][1]])[0]}')
     if failed:
-        print('The command fails without any mutation, so it proves nothing. Fix it first (does the copy need --link node_modules?).'
+        print('The command fails without any mutation, so it proves nothing. Fix it first (does the copy need --link node_modules?). '
+              'It runs without your active virtualenv, conda environment and PYTHONPATH, as they can hold the real code: uv run makes a virtualenv in the copy.'
               + (f' {len(failed)} of {len(plain)} copies failed when run at once: if they share a port, a database or a file, use --jobs 1.' if len(plain) > 1 else ''))
         return 1
     alive = 0
@@ -804,7 +805,7 @@ def finish(a):
         if not is_new_spec(s, p):
             bad.append(f'uncommitted: {s.strip()} {p}')
         elif tracks_specs():
-            bad.append(f"new in specs/: {p}: commit it if it belongs to this change, else leave it and tell the user. Don't remove it")
+            print(f"NOTE: new in specs/: {p}: commit it if it belongs to this change, else leave it and tell the user. Don't remove it")
     bad += [f'spec committed: {f}' for f in files if f.startswith('specs/') and not tracks_specs(fork)]
     bad += [x for x in flags(f'{fork}..HEAD', allow=a.allow) if not x.startswith('test changed')]
     for f in files:

@@ -277,6 +277,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(whose(rc=1, STUB_ME=''), 'could not read your GitHub login', 'can be you')
     has(whose(rc=1, STUB_ME='!'), 'could not read your GitHub login', 'can be you')
     has(whose(rc=3, STUB_ME='m'), web)
+    sh(f'git reset -q --hard {tip}; ' + by.format('Eve@x', 'theirs'), box)
+    has(whose(rc=3, STUB_ME='!'), 'Eve@x: ')
+    sh(f'git reset -q --hard {tip}; ' + by.format(web, 'web'), box)
     orch(box, 'start', '--here', '--trust', 'ME', STUB_ME='else')
     sh(f'git reset -q --hard {tip}; git config log.showSignature true; git config user.email T@T; git commit -q --allow-empty --author "t <>" -m none', box)
     has(whose(rc=3), '--trust unknown')
@@ -367,19 +370,25 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     yctx.write_text(yctx.read_text() + '\n## Callers\n\nold.py:1\n')
     kept = yctx.read_text()
     assert kept.count('Baseline: ') == 1, kept
-    assert 'The baseline was' not in orch(box, 'start', '--here')
-    was = sh('git rev-parse HEAD', box)
-    sh('git commit -q --allow-empty -m next', box)
-    has(orch(box, 'start', '--here'), f'The baseline was {was}. ')
-    text = yctx.read_text()
-    assert text.count('Baseline: ') == 1 and f"Baseline: {sh('git rev-parse HEAD', box)}\n" in text and 'TASK: top line' in text, text
+    assert 'The task in' not in orch(box, 'start', '--here')
+    began = sh('git rev-parse HEAD', box)
+    for name in ('next', 'after'):  # the first one stays, however often the task is taken up again
+        sh(f'git commit -q --allow-empty -m {name}', box)
+        has(orch(box, 'start', '--here'), f'The task in the context file began at {began}. ', 'existed: read it')
+        text = yctx.read_text()
+        assert text.count('Baseline: ') == 1 and f'Baseline: {began}\n' in text and 'TASK: top line' in text, text
+    sh(f'git reset -q --hard {began}; git commit -q --amend --allow-empty -m rebased', box)
+    has(orch(box, 'start', '--here'), f'began at {began}, which is no longer in this branch')
+    assert f"Baseline: {sh('git rev-parse HEAD', box)}\n" in yctx.read_text()
     note.write_text('OTHER task\n')
     sh('git commit -q --allow-empty -m other', box)
-    assert 'The baseline was' not in orch(box, 'start', '--here', '--intent', str(note), '--new-task')
+    out = orch(box, 'start', '--here', '--intent', str(note), '--new-task')
+    assert 'The task in' not in out and 'started anew' in out, out
     text = yctx.read_text()
+    assert f"Baseline: {sh('git rev-parse HEAD', box)}\n" in text, text
     assert 'OTHER task' in text and 'TASK: top line' not in text and '## Callers' not in text and '# My title' not in text, text
     yctx.write_text(kept)
-    sh('git reset -q --hard HEAD~2', box)
+    sh(f'git reset -q --hard {began}', box)
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
@@ -415,6 +424,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/m2').unlink()
     accept('--pending', 'other.txt', '--run', 'echo x > other.txt')  # another implementer's file, written meanwhile
     accept('--pending', 'app/a.py', scope='other.txt')
+    has(accept('--pending', 'app/a.py', '-m', 'x', rc=1), 'in both --scope and --pending: app/a.py')
     (box / 'other.txt').unlink()
     has(accept('--red', 'echo "no tests ran in 0.01s"; exit 5', 'total(2, 2)', rc=1), "does not have 'total(2, 2)'")
     has(accept('--red', 'false', '', rc=1), 'does not have')
@@ -581,7 +591,14 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept(), 'All checks pass')
     (box / 'app/doc.md').write_text('<' * 7 + ' HEAD\n')
     has(accept(rc=1), 'leftover: app/doc.md')
+    (box / 'app/doc.md').write_text('>' * 7 + ' branch\n')
+    has(accept(rc=1), 'leftover: app/doc.md')
     reset()
+    # accept: a renamed test keeps the skip it had
+    test.write_text(test.read_text() + skip + 'x = 1\n' * 9)
+    sh('git commit -qam old-skip; git mv app/test_a.py app/test_z.py', box)
+    assert 'test skipped' not in accept('--tests-change')
+    sh('git reset -q --hard HEAD~1', box)
     # accept: a longer test whose last line had no newline
     for end in ('\n', '\r\n'):
         (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + b'ip(2)')
@@ -652,19 +669,16 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(mutate([m], *check, '--link', 'app', rc=1), 'git tracks it')
     has(mutate([m | {'file': 'app/nope.py'}], *check, rc=1), 'no such file in HEAD')
     sh('rm venv/pyvenv.cfg; rmdir venv', box)
-    # mutate: an active virtualenv in which this repo is installed as editable
-    env_dir = tmp / 'editable'
-    (env_dir / 'bin').mkdir(parents=True)
-    (env_dir / 'lib/python3/site-packages').mkdir(parents=True)
-    (env_dir / 'pyvenv.cfg').write_text('')
-    active = {'VIRTUAL_ENV': str(env_dir), 'PATH': f"{env_dir / 'bin'}:{os.environ['PATH']}"}
-    for text, venv, kept_env in (('/elsewhere\n', True, True), (f'{box}/app\n', True, False), (f'{box}/app\n', False, True)):
-        if not venv:  # a system Python: its folder holds more than Python
-            (env_dir / 'pyvenv.cfg').unlink()
-        (env_dir / 'lib/python3/site-packages/x.pth').write_text(text)
-        out = mutate([m], '--run', f'echo "[$VIRTUAL_ENV]$PATH" > {tmp}/seen; {check[1]}', **active)
-        assert ("this repo's own code is installed there" in out) != kept_env, out
-        assert (str(env_dir) in (tmp / 'seen').read_text()) == kept_env
+    # mutate: nothing that can hold the real code is active, and a folder that can't be read is no problem
+    for name, mark in (('v', 'pyvenv.cfg'), ('conda', 'conda-meta'), ('plain', 'x'), ('locked', 'x')):
+        (tmp / f'envs/{name}/bin').mkdir(parents=True)
+        (tmp / f'envs/{name}' / mark).write_text('')
+    (tmp / 'envs/locked').chmod(0)
+    active = {'VIRTUAL_ENV': '/gone', 'CONDA_PREFIX': '/gone', 'PYTHONPATH': str(box),
+              'PATH': ':'.join([*(f'{tmp}/envs/{x}/bin' for x in ('v', 'conda', 'plain', 'locked')), os.environ['PATH']])}
+    has(mutate([m], '--run', f'echo "[$VIRTUAL_ENV$CONDA_PREFIX$PYTHONPATH]$PATH" > {tmp}/seen; {check[1]}', **active), '1 of 1 killed')
+    assert (tmp / 'seen').read_text().startswith(f'[]{tmp}/envs/plain/bin:{tmp}/envs/locked/bin:'), (tmp / 'seen').read_text()
+    (tmp / 'envs/locked').chmod(0o755)
     (box / 'linked/pkg').symlink_to(box / 'app')
     has(mutate([m], *check, '--link', 'linked', rc=1), "this repo's own code")
     (box / 'linked/pkg').unlink()
@@ -790,11 +804,15 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     sh('git add -A; git commit -qm deps', box)
     orch(box, 'context', first)
     has(yctx.read_text(), 'package.json: +{"version": "1"}', 'yarn.lock changed', '## Deploy and config changes\n\n.github/workflows/broken.yml\n')
+    sh('git commit -q --allow-empty -m nothing', box)
+    orch(box, 'context', 'HEAD~1')
+    has(yctx.read_text(), '## Dependency changes\n\nnone found by file name\n', '## Deploy and config changes\n\nnone found by file name\n')
+    sh('git reset -q --hard HEAD~1', box)
 
     # finish: a new file in a specs/ folder that the repo uses itself, and a version that did not change
     (box / 'specs/late.yaml').write_text('x')
-    out = orch(box, 'finish', first, '--allow', MARK, rc=1)
-    has(out, 'new in specs/: specs/late.yaml')
+    out = orch(box, 'finish', first, '--allow', MARK)
+    has(out, 'NOTE: new in specs/: specs/late.yaml')
     assert 'is already on the base' not in out, out
     (box / 'specs/late.yaml').unlink()
     (box / 'package.json').write_text('{\n"version": "1"\n}\n')
@@ -897,4 +915,6 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
         *looked, ran = calls.read_text().splitlines()
         assert ran == f"{box}:/venv/conda:1: run --no-config --python {python} --script {ORCH} x y", ran
         assert all(x.startswith('/::0: ') and '--no-config' in x for x in looked) and len(looked) == 1 + bool(none), looked
+    # orch.sh: a relative folder in PATH
+    subprocess.run([ORCH.with_name('orch.sh')], cwd=tmp, check=True, env=os.environ | {'PATH': f"stub:{os.environ['PATH']}", 'CALLS': str(calls), 'NONE': ''})
 print('ok')
