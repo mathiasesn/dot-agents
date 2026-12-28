@@ -42,10 +42,10 @@ What it adds to the helper's run:
 - Moving the repo and keeping what you own, for Pi only: `test_pi_repairs_links_after_repo_moves`, `test_pi_preserves_custom_paths`.
 - Preflight and wiring: `test_bad_json_aborts_before_any_write`, `test_git_config_failure_aborts_before_harness_writes`, `test_git_config_hooks_path_idempotent_and_mirrors_blocklist`, `test_hooks_wired_once`, `test_missing_hook_script_blocks_nothing`.
 
-Hook changes (`scripts/git_identity_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`):
+Hook changes (`scripts/git_identity_hook.py`, `scripts/address_review_post_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`):
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest HookTest SyncTest.test_secret_mention_hook
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest AddressReviewPostHookTest HookTest SyncTest.test_secret_mention_hook
 ```
 
 Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks one direction of the source flags (a manual-only skill has the Codex setting), not what a client does, and it does not look at this local skill.
@@ -61,7 +61,7 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
 | Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with its name and source text | that the plugin loads or the rule applies |
-| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; user keys, servers and hooks unchanged | that a hook runs or enforces anything |
+| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash, the address-review post hook on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; user keys, servers and hooks unchanged | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
 | OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |

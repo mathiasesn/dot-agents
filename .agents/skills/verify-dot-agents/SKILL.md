@@ -46,7 +46,7 @@ The helper takes no options. It copies the source files into a private run direc
 | 1 | `broken`: a mismatch, an unexpected exit or a timeout, also from `./sync.sh --help`, scratch files it could not remove, or a report that could not be written safely. A `BROKEN:` line says why a run stopped early. |
 | 2 | `blocked, not tested`: unsafe or unmet setup, or interrupted. The `BLOCKED:` line says why. |
 
-The install check accounts for every new or changed file, so a change that installs something new on purpose is also `broken` until `check_install` in `verify.py` expects it. The same goes for renaming or removing the `full-review` skill, which `check_install` reads by name. Update it in the same change. When you review such a change with an older helper, say which `FAIL` lines are the intended ones instead of reporting a plain `broken`.
+The install check accounts for every new or changed file, so a change that installs something new on purpose is also `broken` until `check_install` in `verify.py` expects it. The same goes for renaming or removing the `full-review` skill, one of the four instruction files or a managed hook, which `check_install` expects by name. Update it in the same change. When you review such a change with an older helper, say which `FAIL` lines are the intended ones instead of reporting a plain `broken`.
 
 On failure, keep the first evidence directory and run the command once more to rule out a fluke. Report both runs: a passing retry never erases a failure. After exit 2, fix the setup, never the check.
 

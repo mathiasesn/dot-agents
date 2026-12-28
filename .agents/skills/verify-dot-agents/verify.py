@@ -58,6 +58,7 @@ CLAUDE_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "RTK.md"]
 HOOKS = [
     ("git_identity_hook.py", "SessionStart", ""),
     ("git_identity_hook.py", "PreToolUse", "Bash"),
+    ("address_review_post_hook.py", "PreToolUse", "Bash"),
     ("secret_mention_hook.py", "UserPromptSubmit", ""),
 ]
 LOGICAL = {
@@ -325,6 +326,7 @@ def seed(base, canaries):
             (base / d / name).write_text(canaries["file"])
         (base / d / "user-link").symlink_to(base / "outside/kept")
         (base / d / "user-dangling").symlink_to(base / "outside/missing")
+        (base / d / "user-sibling").symlink_to(base / "repo-old/missing")
     for rel in STALE:
         (base / rel).symlink_to(base / "repo" / Path(rel).parent.name / "zz-stale")
     for rel, target in LINKED.items():
