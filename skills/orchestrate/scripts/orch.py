@@ -216,7 +216,7 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     intent = old.pop('Intent', '')
     if spec:
         lines = spec.split('\n')
-        block = re.compile(rf'^{re.escape(lines[0])}\n.*?^{re.escape(lines[-1])}$', re.MULTILINE | re.DOTALL)
+        block = re.compile(rf'^{re.escape(lines[0])}\n(?:(?!{re.escape(lines[0])}$).*\n)*?{re.escape(lines[-1])}$', re.MULTILINE)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
     for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
         if x and f'\n\n{closed(x)}\n\n' not in f'\n\n{intent}\n\n':
@@ -645,8 +645,6 @@ def accept(a):
         print(f"$ {cmd}\n{tail}\n-> exit {rc}, {'NOT as expected' if wrong else 'as expected'}{' (red)' if red else ''}\n")
         if wrong:
             bad.append(f'{wrong}: {cmd}')
-    if guard(a.tests_at):
-        return 1
     files = changed()
     own_specs = tracks_specs()
     if specs := [p for s, p in files if is_new_spec(s, p) and not (own_specs and inside(p, scope))]:
@@ -657,6 +655,8 @@ def accept(a):
     # Only in this scope: another implementer can be writing files in this worktree at the same time.
     written = {p for s, p in files if s == '??' and (p in written or (p in mine and p not in before)) and not LOCKS.search(p)}
     memory.write_text('\0'.join(written))
+    if guard(a.tests_at):
+        return 1
     bad += [f'written by a command: {p}: remove or ignore it, or pass --allow {p} if it belongs in the commit'
             for p in sorted(written) if p in mine and p not in a.allow]
     if not mine:

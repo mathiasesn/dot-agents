@@ -760,6 +760,21 @@ def review_findings(tmp):
             sh(f'git update-index --no-{flag} app/test_calc.py', tree)
             has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS CHANGED')
 
+    with case('a stray start marker of a spec does not take what stands below it'):
+        tree, ctx, _ = branch('feat/marker')
+        spec = tmp / 'late.md'
+        ctx.write_text(f'## Intent\n\n<!-- spec: {spec} -->\n\nDecision by the user\n')
+        for _ in range(2):
+            orch(tree, 'start', '--here', '--spec', str(spec), '--keep-session')
+        has(ctx.read_text(), 'Decision by the user')
+
+    with case('a file that a command wrote is remembered when the pinned tests stop the call'):
+        tree, _, base = pinned('feat/junk')
+        orch(tree, 'accept', '--scope', 'app', '--run', "echo junk > app/junk.txt; echo '# weak' >> app/test_calc.py", '-m', 'one', rc=1)
+        sh('git checkout -q app/test_calc.py', tree)
+        has(orch(tree, 'accept', '--scope', 'app', '--run', 'true', '-m', 'two', rc=1), 'written by a command: app/junk.txt')
+        assert sh('git rev-parse HEAD', tree) == base
+
     with case('an intent whose words stand inside an older sentence is added, the same one is not'):
         tree, ctx, base = branch('feat/words')
         ctx.write_text('## Intent\n\nWe do not cache the reply.\n')
