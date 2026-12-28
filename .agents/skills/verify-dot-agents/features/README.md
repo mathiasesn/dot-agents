@@ -60,7 +60,7 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
-| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with its name and source text | that the plugin loads or the rule applies |
+| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with closed frontmatter, its name and source text, and the agents marked as subagents | that the plugin loads or the rule applies |
 | Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash, the address-review post hook on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; user keys, servers and hooks unchanged | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
@@ -85,5 +85,5 @@ No harness client is run: a link does not mean a client loaded the skill.
 - Unusual homes and sources (some in `SyncTest`): unreadable directories, linked parent directories, a Pi `AGENTS.md` or `prompts` of your own, an agent with an invalid name, no blocklist, a failing `git config`.
 - The wording of what `./sync.sh` prints: the warnings, the skip and `Backed up` lines and the error for a failing `git config`.
 - Legacy migrations: Antigravity `skills.json`, Pi's bare-root `mcp.json`, OpenCode's direct `mcp` entries.
-- How the real `mcp.json` servers are converted, and what a client accepts in them: the run checks the types of their fields and installs a fake server.
+- How the real `mcp.json` servers are converted, and what a client accepts in them: the run rejects any top-level key but `mcpServers`, checks the types of the known server fields, lets unknown server fields pass and installs a fake server.
 - Running the installed hooks, skill scripts, workflow or commands.

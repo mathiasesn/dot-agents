@@ -424,6 +424,13 @@ def generated_body(source):
     return body.replace("$ARGUMENTS", "what the user asked for") if source.parent.name == "commands" else body
 
 
+def generated_right(path, name, source):
+    body = generated_body(source)
+    front = re.fullmatch(r"---\n((?:(?!---\n).*\n)+)---\n+", text(path).removesuffix(body))
+    want = {f"name: {name}"} | ({"subagent: true", "mainAgent: false"} if source.parent.name == "agents" else set())
+    return bool(front) and text(path).endswith(body) and want <= set(front[1].splitlines())
+
+
 def snapshot(base):
     return inventory(base), git(child_env(base), base / "repo", "config", "--local", "--list").splitlines()
 
@@ -467,9 +474,8 @@ def check_install(base, rec, start, seeded, updated=False):
                  for n in src["commands"]}
     generated |= {f"{plugin_rel}/agents/{agent_name(p)}.md": (agent_name(p), p)
                   for p in (repo / "agents" / n for n in src["agents"])}
-    check(rec, "generated Antigravity files missing, or without their name or source text", [],
-          [logical(f) for f, (name, source) in generated.items()
-           if f"\nname: {name}\n" not in text(base / f) or not text(base / f).endswith(generated_body(source))])
+    check(rec, "generated Antigravity files missing, or with the wrong frontmatter or source text", [],
+          [logical(f) for f, (name, source) in generated.items() if not generated_right(base / f, name, source)])
     rule = text(plugin / "rules/AGENTS.md")
     body = text(repo / "instructions/AGENTS.md").strip().replace(
         "use the Bash tool with `run_in_background: true`", "run it as a background task")
@@ -641,8 +647,8 @@ def verify(state, canaries):
     files = identify(env)
     source = load(ROOT / "mcp.json")
     servers = source.get("mcpServers", {}) if isinstance(source, dict) else None
-    if not isinstance(servers, dict) or not all(map(valid_server, servers.values())):
-        raise Broken("mcp.json is not valid JSON, or an entry of its mcpServers has a wrong shape")
+    if not isinstance(servers, dict) or source.keys() - {"mcpServers"} or not all(map(valid_server, servers.values())):
+        raise Broken("mcp.json is not valid JSON, has a key other than mcpServers, or a server has a wrong shape")
     wiring = git_wiring(env)
     bases = [state / "positive", state / "negative", state / "fresh", state / "bare"]
     for base in bases:
