@@ -146,13 +146,13 @@ def context_file(branch):
 def fences(text, old=False):
     """(line, whether a code fence is open after it, the marker when it opens one that never closes). A bare marker closes a fence.
     With old, for a context file that is already there: hand-written ones have closing markers glued to a line of text. Such a one
-    counts when the next bare marker is below a heading and all fences after it still pair up."""
+    counts behind the last line of git diff --stat, or when the next bare marker is below a heading and all fences after it still pair up."""
     lines = text.splitlines()
     heading, end, paired = len(lines), {}, [True] * (len(lines) + 1)  # paired[i]: every fence from line i on is closed
     for i in range(len(lines) - 1, -1, -1):
         paired[i] = paired[i + 1]
         if mark := re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', lines[i]):
-            closer = re.compile(rf'{mark[1]}{mark[1][0]}*')
+            closer = re.compile((r'(\d+ files? changed, .*\))?' if old else '') + rf'{mark[1]}{mark[1][0]}*')
             bare = next((n for n in range(i + 1, len(lines)) if closer.fullmatch(lines[n].strip())), None)
             if old and (bare is None or bare > heading):
                 glued = next((n for n in range(i + 1, heading) if lines[n].rstrip().endswith(mark[1])), None)

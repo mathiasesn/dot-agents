@@ -659,6 +659,8 @@ def review_findings(tmp):
             '## Intent\n\ndecision\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'none, but two closing fences end a line of text':
             '## Intent\n\ndecision\n\n```\nx.py:1: a```\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```sh\ncode\n```\n',
+        'in a later section, and git diff --stat with the closing fence glued on':
+            '## Intent\n\ndecision\n\n## Range\n\n```\n 1 file changed, 2 insertions(+)```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n\n## Extra\n\n```\nopen\n',
         'none, but a block holds a line that ends in a marker, and a heading':
             '## Intent\n\n```md\nwrap it in ```\n## Usage\nx\n```\n\ndecision\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'none, but the closing marker is longer': '## Intent\n\ndecision\n\n## Range\n\n```\ncode\n`````\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
@@ -738,6 +740,12 @@ def review_findings(tmp):
         (tmp / 'block.md').write_text('## Callers\n\n```md\nwrap it in ```\n## Commits\nimportant text\n`````\n\n```sh\nls\n```\n')
         orch(tree, 'context', base, '--add', str(tmp / 'block.md'))
         has(refreshed(tree, ctx, base)[0], 'important text\n`````\n\n```sh\nls\n```\n')
+
+    with case('fences: a longer marker closes a block in a file that is added'):
+        tree, ctx, base = branch('feat/longer')
+        (tmp / 'long.md').write_text('## Callers\n\n```\nx\n`````\n\n## Sibling files\n\n```\ny\n```\n')
+        orch(tree, 'context', base, '--add', str(tmp / 'long.md'))
+        has(ctx.read_text(), '\n## Sibling files\n')
 
     with case('fences: an open fence is closed on write, also when a line in it ends in the marker'):
         tree, ctx, base = branch('feat/inline')
