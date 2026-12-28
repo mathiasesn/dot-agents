@@ -655,7 +655,7 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn("Done.", out)
         # A wakeup after that work buries nothing.
         woken = self.row("check", isMeta=True, turnOrigin="scheduled")
-        for rows in ([away, woken, away], [away, woken, self.row("All done.", kind="assistant")]):
+        for rows in ([away, woken, away], [woken, away], [away, woken, self.row("All done.", kind="assistant")]):
             self.log("a", self.row("export it"), asked, *rows)
             self.assertNotIn("may be asking", self.recall()[1])
 
@@ -681,6 +681,23 @@ class RecallTests(unittest.TestCase):
                 out = self.recall("--session", "a")[1]
                 self.assertEqual(out.count("Delete the bucket?"), 1)
                 self.assertEqual("agent may be asking: Delete the bucket?" in out, shown)
+        # Only the message that asks it gets the line, not one that quotes it.
+        asked = self.row("Delete the bucket? " + "x" * 900, kind="assistant")
+        quoted = self.row("Delete the bucket? " + "x" * 900 + " It said that.", timestamp="2026-06-02T09:00:00.000Z")
+        self.log("a", quoted, self.row("Delete the bucket? " + "x" * 900 + " Done.", kind="assistant", timestamp="2026-06-02T09:01:00.000Z"), self.row("ok", timestamp="2026-06-02T09:02:00.000Z"), asked, woken, self.row("Fine.", kind="assistant"))
+        self.assertEqual(self.recall("--session", "a")[1].count("may be asking"), 1)
+        self.log("a", self.row("Delete the bucket? " + "x" * 900), asked, woken, self.row("Fine.", kind="assistant"))
+        self.assertEqual(self.recall("--session", "a")[1].count("may be asking"), 1)
+        # A long dialog question keeps its own label.
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which one? " + "x" * 900}]}}
+        self.log("a", self.row("go"), self.row("", kind="assistant", message={"content": [ask]}))
+        self.assertNotIn("may be asking", self.recall("--session", "a")[1])
+        # The same with lines and code around it, and on a topic.
+        long = "Checked the bucket.\n\n" * 20 + "```\nls\n```\n\nDelete the bucket?\n\n" + "- a file\n" * 200
+        self.log("a", self.row("watch it"), self.row(long, kind="assistant"), woken, self.row("All fine.", kind="assistant"))
+        for args in ((), ("--topic", "Checked")):
+            with self.subTest(args):
+                self.assertRegex(self.recall("--session", "a", *args)[1], r"agent may be asking: [^\n]*Delete the bucket\?")
         # One that was answered, or that the agent moved on from, is not open.
         for rows in ([woken, self.row("yes")], [self.row("yes")]):
             self.log("a", self.row("watch it"), self.row("Delete the bucket? " + "x" * 900, kind="assistant"), *rows)

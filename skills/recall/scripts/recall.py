@@ -501,8 +501,10 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         waiting = {e[2] for e in events[replied + 1 :] if e[1] == "unsure"}
         maybe, unrelated = maybe & waiting, unrelated & waiting
     # When a background task ends, the agent's next message can bury a question.
-    said = [e for e in events[replied + 1 :] if e[1] in ("agent", "away", "notice", "resumed")]
-    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] in ("notice", "resumed") and e is not session.last and e[0] >= since and asks(e[2]) and asks(redact(e[2]))]
+    # What the agent asked before it went on in another folder is settled.
+    moved = max((i for i, e in enumerate(events) if e[1] == "away"), default=-1)
+    said = [e for e in events[max(replied, moved) + 1 :] if e[1] in ("agent", "notice", "resumed")]
+    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] != "agent" and e is not session.last and e[0] >= since and asks(e[2]) and asks(redact(e[2]))]
     session.open += [(at, "asking", text, uid) for at, _, text, uid in buried]
     everything = [e[:3] for e in with_steps(events) if e[1] not in HIDDEN]
     session.events = [e for e in everything if e[0] >= since]
@@ -723,7 +725,6 @@ def timeline(session: Session, topic) -> str:
             shown[turn] = event
         turn += event[1] != "step"
     answered = replied_elsewhere(session)
-    asking = {text for _, kind, text in session.open if kind == "asking"}
     for event in shown.values():
         at, kind, text = event
         # On a topic, these are cut around it: short, to leave room for what the user said.
@@ -735,8 +736,9 @@ def timeline(session: Session, topic) -> str:
         elsewhere = ELSEWHERE if answered >= 0 and event is session.events[answered] else ""
         lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
         # The digest names this command for the questions it leaves out, so one too far from the end to be seen gets its own line.
-        if not topic and (words := asks(text, width)) in asking:
-            lines[-1] += f"\n- {at[5:16]} {WHO['asking']}: {fit(words, 500)}"
+        for asked, what, words in session.open:
+            if (asked, what) == (at, "asking") and words.strip("…") in text and words.strip("…") not in lines[-1]:
+                lines[-1] += f"\n- {at[5:16]} {WHO['asking']}: {words}"
     # What fits: where the agent stopped, then what the user said, then the rest, each from the newest back.
     kinds = [event[1] for event in shown.values()]
     stopped = max((i for i, kind in enumerate(kinds) if kind == "agent"), default=-1)
