@@ -1751,6 +1751,22 @@ class SyncTest(unittest.TestCase):
                               "fix or remove that link", errors[0])
                 (home / ".config").unlink()
                 self.sync("--only", "opencode", env=env)
+        for in_worktree in (False, True):
+            with self.subTest("a harmless link over one into the sources", in_worktree=in_worktree):
+                clone = self.tempdir() / "clone"
+                shutil.copytree(self.repo, clone, symlinks=True)
+                home, above = clone, self.tempdir() / "above"
+                above.symlink_to(clone)
+                if in_worktree:
+                    home = clone / ".worktrees" / "inner"
+                    shutil.copytree(self.repo, home, symlinks=True)
+                work = above / home.relative_to(clone) / "work"
+                env = {"HOME": str(home), "CODEX_HOME": str(work)}
+                self.sync("--only", "codex", env=env)
+                work.rename(self.tempdir() / "aside")
+                work.symlink_to(home / "skills")
+                errors = self.refused("--only", "codex", env=env)
+                self.assertIn(f"{work} is linked to another checkout; fix or remove that link", errors[0])
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"
             shutil.copytree(self.repo, checkout, symlinks=True)

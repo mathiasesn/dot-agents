@@ -236,10 +236,8 @@ def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path |
     below is the rest of a longer path, judged as if it held no links of its own.
     """
     checkout = other_checkout(path, source)
-    if not checkout or other_checkout(HOME, source) != checkout:
-        return checkout
     home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path)) / below
-    if not real.is_relative_to(home):
+    if not checkout or not home.is_relative_to(checkout) or not real.is_relative_to(home):
         return checkout
     in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
     if in_home and in_home[0].startswith("."):
@@ -250,7 +248,8 @@ def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path |
     top = checkout / in_checkout[0]
     sources = (checkout / name for name in SOURCE_DIRS)
     same = (os.path.exists(p) and os.path.samefile(p, top) for p in sources)
-    return checkout if os.path.exists(top) and any(same) else None
+    real_folder = os.path.exists(top) and not os.path.islink(top)
+    return checkout if real_folder and any(same) else None
 
 
 def is_checkout(root: Path) -> bool:
@@ -507,7 +506,7 @@ class Syncer:
                 if blame is None and override and leads_into_checkout(root, "instructions"):
                     blame = root
                 elif blame is None:
-                    around_home = other_checkout(HOME, source) == checkout
+                    around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
                     blame = links[-1] if around_home and links else d
                 found = (d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
