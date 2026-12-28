@@ -1306,7 +1306,8 @@ class SyncTest(unittest.TestCase):
 
             with self.subTest(conditional=event):
                 lines = self.doctor_with_settings(conditional)
-                self.assert_line(lines, "WARN", "claude", role, "not verified", event)
+                self.assert_line(lines, "WARN", "claude", role, "not verified", event,
+                                 "limits when it runs" if event == "PreToolUse" else "never runs")
                 self.assertEqual(self.found(lines, "PASS", "claude", role), [])
                 self.assert_line(lines, "PASS", "claude", other)
                 self.assertNotIn("foo", "".join(lines))
@@ -1347,11 +1348,12 @@ class SyncTest(unittest.TestCase):
                 {"hooks": [{"type": "command", "command": command}]}), rc=rc)
             return [x for x in lines if "user hook" in x]
 
-        for command in (f"{binary} /nonexistent/hook.sh", f"{binary} 5", f"{empty} --flag"):
+        for command in (f"{binary} /nonexistent/hook.sh", f"{binary} 5", f"{empty} --flag",
+                        f"{script} tsx /nonexistent/hook.sh"):
             with self.subTest(launcher=command):
                 (line,) = verdict(command)
                 self.assertRegex(line, "^WARN .*not verified")
-        for command in (str(binary), f"{script} /nonexistent/hook.sh", str(script)):
+        for command in (str(binary), f"{script} --flag", str(script)):
             with self.subTest(silent=command):
                 self.assertEqual(verdict(command), [])
         for command in (f"{plain} x", f"{tools}/absent x", f"{tools} x"):
@@ -1372,8 +1374,10 @@ class SyncTest(unittest.TestCase):
         *(("claude", f".claude/{d}", d, d) for d in ("skills", "commands", "agents", "workflows")),
         ("codex", ".codex", "~/.codex", "~/.codex"),
         ("codex", ".codex/skills", "skills", "skills"),
+        ("pi", ".pi", "~/.pi", None),  # above the root: only a broken link matters
         ("pi", ".pi/agent", "~/.pi/agent", "~/.pi/agent"),
         ("pi", ".pi/agent/skills", "skills", "skills"),
+        ("opencode", ".config", "~/.config", None),
         ("opencode", ".config/opencode", "~/.config/opencode", "~/.config/opencode"),
         *(("opencode", f".config/opencode/{d}", d, d) for d in ("skills", "commands")),
         ("antigravity", ".agents", "~/.agents", "~/.agents"),
@@ -1425,6 +1429,8 @@ class SyncTest(unittest.TestCase):
         for harness, path, broken_label, other_label in self.BLOCKABLE:
             for kind, reason in (("dangling", "dangling"), ("looping", "looping"),
                                  ("other", "linked to another checkout")):
+                if kind == "other" and other_label is None:
+                    continue
                 with self.subTest(path=path, kind=kind):
                     self.fresh_home()
                     shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
@@ -1496,10 +1502,13 @@ class SyncTest(unittest.TestCase):
         inside = other / "instructions"  # named directly, no link
         dangling = self.home / "dangling"
         dangling.symlink_to("nowhere")
+        parent = self.tempdir() / "parent"  # outside HOME, above the directory the override names
+        parent.symlink_to("nowhere")
         foreign = self.home / "foreign"
         foreign.symlink_to(os.path.relpath(other, self.home))
         for var, value, reason, noun in (
             ("CODEX_HOME", dangling, "dangling", "link"),
+            ("CODEX_HOME", parent / "codex", "dangling", "link"),
             ("CODEX_HOME", foreign, "linked to another checkout", "link"),
             ("CODEX_HOME", inside, "linked to another checkout", "override"),
             ("CODEX_HOME", nested, "linked to another checkout", "override"),
@@ -1507,13 +1516,14 @@ class SyncTest(unittest.TestCase):
             with self.subTest(value=value.name):
                 env = {var: str(value)}
                 errors = self.refused("--only", "codex", env=env)
-                self.assertIn(f"{value} is {reason}", errors[0])
+                link = parent if value.parent == parent else value
+                self.assertIn(f"{link} is {reason}", errors[0])
                 lines = self.doctor("--only", "codex", env=env, rc=1)
                 self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: $CODEX_HOME;",
                                  f"remove that {noun} first")
                 self.assertNotIn(str(value), "".join(lines))
                 if noun == "link":  # the doctor's step
-                    value.unlink()
+                    link.unlink()
                 else:
                     env = {}
                 self.sync("--only", "codex", env=env)
@@ -1530,13 +1540,14 @@ class SyncTest(unittest.TestCase):
         codex = self.home / ".codex"
         codex.mkdir()
         (codex / "skills").symlink_to(self.repo / "skills")  # this checkout
-        plain = self.tempdir()  # a scripts/sync.py without the matching source folder
+        plain = self.tempdir()  # its own unrelated scripts/sync.py beside matching folders
         for name in ("skills", "scripts"):
             (plain / name).mkdir()
         (plain / "scripts" / "sync.py").write_text("# mine\n")
+        (plain / "commands").mkdir()
         opencode = self.home / ".config" / "opencode"
         opencode.mkdir(parents=True)
-        (opencode / "commands").symlink_to(plain / "skills")
+        (opencode / "commands").symlink_to(plain / "commands")
         for args in (("--dry-run",), ()):
             self.assertNotIn(" is ", self.sync(*args).stderr)
         self.assertEqual(self.errors(self.doctor()), [])

@@ -166,6 +166,11 @@ def matcher_covers(matcher: object, names: tuple[str, ...]) -> bool | None:
         signal.signal(signal.SIGALRM, previous)
 
 
+def may_launch(path: str, args: list[str]) -> bool:
+    """Whether a directly run program may run one of its arguments, as nice, perl or npx do."""
+    return bool(args) and (not has_shebang(path) or any("/" in arg for arg in args))
+
+
 def has_shebang(path: str) -> bool:
     """For a regular file; False when it cannot be read."""
     try:
@@ -175,10 +180,10 @@ def has_shebang(path: str) -> bool:
         return False
 
 
-def hook_target(command: str) -> tuple[str, int, bool] | None:
+def hook_target(command: str) -> tuple[str, int, list[str]] | None:
     """What a simple hook command runs, if it can be told statically.
 
-    (path, access mode, whether it is run directly with arguments).
+    (path, access mode, the arguments when it is run directly).
     """
     words = shell_words(command)
     if not words:
@@ -193,7 +198,7 @@ def hook_target(command: str) -> tuple[str, int, bool] | None:
             and words[6]
             and words[6].startswith("/")
         ):
-            return words[6], os.R_OK, False
+            return words[6], os.R_OK, []
         return None
     env = words[0] == "/usr/bin/env"
     if env:
@@ -205,10 +210,10 @@ def hook_target(command: str) -> tuple[str, int, bool] | None:
         program.startswith("/") or "/" not in program
     ):
         if len(words) > 1 and words[1].startswith("/"):
-            return words[1], os.R_OK, False
+            return words[1], os.R_OK, []
         return None
     if not env and program.startswith("/"):
-        return program, os.X_OK, len(words) > 1
+        return program, os.X_OK, words[1:]
     return None
 
 
@@ -231,9 +236,21 @@ def in_other_checkout(path: Path, source: str) -> bool:
     """path resolves into a dot-agents checkout other than this one."""
     real = Path(os.path.realpath(path))
     for root in (real, *real.parents):
-        if os.path.isfile(root / "scripts" / "sync.py") and os.path.isdir(root / source):
+        if os.path.isdir(root / source) and is_checkout(root):
             return not os.path.samefile(root, REPO)
     return False
+
+
+def is_checkout(root: Path) -> bool:
+    """By the first lines of its sync.py: other repos have a scripts/sync.py too."""
+    script = root / "scripts" / "sync.py"
+    try:
+        if not stat.S_ISREG(os.stat(script).st_mode):
+            return False
+        with open(script, "rb") as f:
+            return b"multi-harness sync for dot-agents" in f.read(500)
+    except OSError:
+        return False
 
 
 class Syncer:
@@ -465,9 +482,8 @@ class Syncer:
             ]
         blocked: list[tuple[Path, Path, str]] = []
         for d, source in dirs:
-            top = root if d.is_relative_to(root) else HOME / ".gemini"
             for p in (*reversed(d.parents), d):
-                if p.is_relative_to(top) and (reason := broken_link(p)):
+                if reason := broken_link(p):
                     found = (p, p, reason)
                     break
             else:
@@ -1107,9 +1123,9 @@ class Doctor:
         if d != root and d.is_relative_to(root):
             return d.relative_to(root).as_posix()
         var = OVERRIDES.get(h)
-        if d == root and var and os.environ.get(var):
+        if var and os.environ.get(var) and root.is_relative_to(d):
             return f"${var}"
-        return f"~/{d.relative_to(HOME).as_posix()}"
+        return f"~/{d.relative_to(HOME).as_posix()}" if d.is_relative_to(HOME) else "~"
 
     def config_error(self, h: str, label: str, problem: str, step: str | None = None):
         if step is None:
@@ -1283,9 +1299,12 @@ class Doctor:
                 elif (True, False) in usable:
                     continue
                 elif any(covers is True for covers, _ in usable):
-                    unverified.append(
-                        f"not verified ({event}): an if condition limits when it runs; check it by hand"
+                    # Claude Code evaluates "if" on tool events only and skips the hook elsewhere.
+                    effect = (
+                        "an if condition limits when it runs; check it by hand" if matcher
+                        else f"it never runs with an if condition here; remove the if in {label}"
                     )
+                    unverified.append(f"not verified ({event}): {effect}")
                 elif any(covers is None for covers, _ in usable):
                     unverified.append(f"not verified ({event}): check its matcher by hand")
                 else:
@@ -1317,7 +1336,7 @@ class Doctor:
                     if target is None:
                         self.add("WARN", "claude", f"{where} — not verified; check it by hand")
                         continue
-                    path, access, has_args = target
+                    path, access, args = target
                     try:
                         ok = stat.S_ISREG(os.stat(path).st_mode) and os.access(path, access)
                     except (OSError, ValueError):
@@ -1328,8 +1347,7 @@ class Doctor:
                             "ERROR", "claude",
                             f"{where} — target missing or unreadable; restore it{need} or edit that entry",
                         )
-                    elif has_args and not has_shebang(path):
-                        # A binary such as nice or perl may be launching one of its arguments.
+                    elif may_launch(path, args):
                         self.add("WARN", "claude", f"{where} — not verified; check what it launches by hand")
 
     def check_private(self):
