@@ -43,11 +43,13 @@ def global_email(cwd, env=None):
         if r.returncode == 1:  # --global skips the XDG file when ~/.gitconfig exists
             xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
             r = config("--file", os.path.join(xdg, "git", "config"))
-        return r.stdout.strip()
-    out = r.stdout.split(b"\0")
-    # -z output is scope, NUL, value, NUL: the last global value wins
-    values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
-    return values[-1].strip() if values else b""
+        values = [r.stdout]
+    else:
+        out = r.stdout.split(b"\0")
+        # -z output is scope, NUL, value, NUL: the last global value wins
+        values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
+    # git drops brackets around the email when it authors a commit
+    return values[-1].strip(b" \t\r\n<>") if values else b""
 
 
 def foreign(rows, me):
@@ -97,9 +99,9 @@ def pre_push():
         if local != zero:
             if local not in found:
                 fail("a pushed object is missing; check the repo with `git fsck`, then push again")
-            # a plain fetch keeps a local tag of the same name, so an unknown old tag is not subtracted
-            if old != zero and old not in found and not ref.startswith(b"refs/tags/"):
-                fail("a remote tip is not in this repo; run `git fetch`, then push again")
+            # a fetch may not get other refs (a tag that differs, notes): their unknown old tip is not subtracted
+            if old != zero and old not in found and ref.startswith(b"refs/heads/"):
+                fail("a remote branch tip is not in this repo; run `git fetch <remote> <branch>`, then push again")
             if found[local][1] == b"commit":
                 tips.append(found[local][0])
         if old in found and found[old][1] == b"commit":

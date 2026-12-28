@@ -276,6 +276,10 @@ Run the full suite locally with `./scripts/check.sh`.
 - It checks pushes from this checkout only. It compares the author email of each commit you send
   with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
   commits is blocked.
+- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count. To see the value
+  used, take the last `global` line of `git config --show-scope --get-all user.email` (Git 2.26+).
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on.
 - Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
   can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
 - Check that it is active. The first command shows where `core.hooksPath` is set, the second
@@ -286,11 +290,16 @@ Run the full suite locally with `./scripts/check.sh`.
   git rev-parse --git-path hooks/pre-push
   ```
 
-- If you keep your own hooks, call `.githooks/pre-push` from your `pre-push`, for this repo
-  only. Pass on the same arguments, replay the same stdin to both checks and fail if either fails.
+- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
+  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
+  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
+  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
 - It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
   locally, a matching email is not proof of identity, and it does not see prompt attachments, API
   writes or server-side merges.
+- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
+  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
+  or from a subdirectory of a checkout with `core.bare=true`.
 - Test it:
 
   ```bash

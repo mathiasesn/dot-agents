@@ -468,7 +468,8 @@ class SyncTest(unittest.TestCase):
         (self.assertIn if warned else self.assertNotIn)(HOOK_WARNING, r.stderr)
         self.assertIn("Done.", r.stdout)
         self.assertTrue((c.home / ".codex" / "AGENTS.md").is_symlink())
-        mirror = c.main / ".git" / "info" / "blocked-patterns"
+        common = c.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        mirror = Path(common) / "info" / "blocked-patterns"
         self.assertTrue(mirror.is_file(), "blocklist not mirrored into this checkout")
         self.assertEqual(mirror.read_text(), "secret-host-[0-9]+\n")
 
@@ -582,6 +583,30 @@ class SyncTest(unittest.TestCase):
                 c.git("config", "core.bare", "true")
                 self.assert_synced(c, warned=False)
                 self.assertEqual(c.git("config", "--local", "--get", "core.hooksPath"), ".githooks")
+
+        def git_file(c):
+            c.git("init", "-q", "--separate-git-dir", str(c.base / "gitdir"))
+
+        def git_symlink(c):
+            (c.main / ".git").rename(c.base / "gitdir")
+            (c.main / ".git").symlink_to(c.base / "gitdir", target_is_directory=True)
+
+        for relocate in (git_file, git_symlink):
+            for bare in ("false", "true"):
+                with self.subTest("relocated git dir", layout=relocate.__name__, bare=bare):
+                    c = self.checkout(f"{relocate.__name__}-{bare}")
+                    relocate(c)
+                    c.git("config", "core.bare", bare)
+                    self.assert_synced(c, warned=False)
+                    self.assertEqual(c.git("config", "--local", "--get", "core.hooksPath"), ".githooks")
+
+        with self.subTest("main checkout's .githooks from a linked worktree"):
+            c = self.checkout("main-hooks", linked=True)
+            write_hook(c.main / ".githooks" / "pre-commit")
+            c.git("config", "core.hooksPath", str(c.main / ".githooks"))
+            before = git_state(c.base)
+            self.assert_synced(c, warned=False)
+            self.assertEqual(git_state(c.base), before)
 
         with self.subTest("empty .git nested in a core.bare repository"):
             c = self.checkout("nested-bare")
@@ -905,6 +930,8 @@ class GitIdentityHookTest(unittest.TestCase):
         bad = self.commit("secretsubject", OTHER)
         gone = "3" * 40
         self.assertEqual(self.pre_push(), "")
+        # a rename on the remote: the deleted ref's old tip is shared history
+        self.pre_push(self.line(bad), self.line(ZERO, bad, "(delete)"))
         for email in (ME, None):
             self.set_global(email)
             self.pre_push(self.line(ZERO, self.base, "(delete)"))
@@ -1168,6 +1195,7 @@ class GitIdentityHookTest(unittest.TestCase):
             ("xdg beside gitconfig", {".gitconfig": "[init]\n\tdefaultBranch = main\n",
                                       ".config/git/config": user}),
             ("includeIf", self.work_identity()),
+            ("brackets", {".gitconfig": f"[user]\n\temail = <{ME}>\n"}),
         ):
             with self.subTest(case):
                 self.home_config(files)
@@ -1207,7 +1235,11 @@ class GitIdentityHookTest(unittest.TestCase):
         self.commit("mine")
         cmd = f"cd '{self.work}' && git push"
         self.assertEqual(self.run_hook("PreToolUse", cmd, cwd=session), "")
+        self.assertEqual(self.run_hook("PreToolUse", f"git --git-dir='{self.work}/.git' push", cwd=session), "")
         self.commit("foreign", OTHER)
+        self.commit("foreign there", ME, cwd=session)
+        out = self.run_hook("PreToolUse", f"git push; {cmd}", cwd=session)
+        self.assertIn(f"not authored as {OTHER} or {ME}:\\n", out)
         out = self.run_hook("PreToolUse", cmd, cwd=session)
         self.assertIn(f"Unpushed commits are not authored as {ME}:\\n", out)
         self.assertEqual(self.run_hook("SessionStart", cwd=self.dir), "")
@@ -1237,6 +1269,25 @@ class GitIdentityHookTest(unittest.TestCase):
         bad = self.commit("secretsubject", OTHER)
         self.g("tag", "-f", "-a", "-m", "mine", "v1")
         self.assert_push_rejected(bare, bad, "--force", "refs/tags/v1")
+
+    def test_pre_push_ref_outside_the_fetch_refspec(self):
+        self.fixture()
+        bare = self.add_origin()
+        other = self.dir / "other clone"
+        self.g("clone", "-q", str(bare), str(other))
+        self.g("checkout", "-q", "-b", "side", cwd=other)
+        self.commit("theirs", cwd=other)
+        self.g("push", "-q", "origin", "side", "side:refs/notes/commits", cwd=other)
+        self.g("config", "core.hooksPath", ".githooks")
+        self.g("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+        good = self.commit("mine")
+        self.g("push", "-q", "--force", "origin", "HEAD:refs/notes/commits")
+        self.assertEqual(self.bare_refs(bare)["refs/notes/commits"], good)
+        r = self.g("push", "--force", "origin", "HEAD:side", check=False)
+        self.assertIn("git fetch <remote> <branch>", r.stderr)
+        self.g("fetch", "-q", "origin", "side")
+        self.g("push", "-q", "--force", "origin", "HEAD:side")
+        self.assertEqual(self.bare_refs(bare)["refs/heads/side"], good)
 
 
 class AddressReviewPostHookTest(unittest.TestCase):

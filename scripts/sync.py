@@ -627,16 +627,13 @@ def git_path(env: dict[str, str], *args: str) -> Path:
 
 def activate_git_hooks(env: dict[str, str]):
     """Point core.hooksPath at .githooks unless that would replace hooks the user already has."""
-    # An invalid .git makes git fall through to an enclosing repository. A bare repo has no top level.
-    if git(env, "rev-parse", "--is-bare-repository").stdout.strip() == "true":
-        top = git_path(env, "--absolute-git-dir").parent
-    else:
-        top = git_path(env, "--show-toplevel")
-    if top.resolve() != REPO:
-        raise OSError(f"{REPO} is not the top of a Git checkout, git uses {top}")
+    # Fails on an invalid .git, where git would fall through to an enclosing repository.
+    git(env, "rev-parse", "--resolve-git-dir", ".git")
     # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
     hooks = git_path(env, "--git-path", "hooks")
-    if hooks.resolve() == (REPO / ".githooks").resolve():
+    # From a linked worktree, the main checkout's .githooks work too.
+    checkouts = REPO, git_path(env, "--git-common-dir").parent
+    if hooks.resolve() in [(c / ".githooks").resolve() for c in checkouts]:
         return
     configured = git(env, "config", "--get", "core.hooksPath", check=False)
     if configured.returncode not in (0, 1):
