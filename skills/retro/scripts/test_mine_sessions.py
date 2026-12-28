@@ -209,6 +209,14 @@ class MineSessionsTests(unittest.TestCase):
             ("API_KEY_PROD=fakevalue1", "API_KEY_PROD [masked]"),
             ("password = " + " + ".join(["'part'"] * 150) + "\nuser: bob", "password [masked]\nuser: bob"),
             ("\"say 'x' token=aB3\" -H \"a b\"", "\"say 'x' token [masked]\" -H \"a b\""),
+            ("a `Cookie: a=b` is sent; go on", "a `[masked]` is sent; go on"),
+            ("run `f --token abc` or `g h`", "run `f --token [masked]` or `g h`"),
+            ('password = a or "' + "a word " * 100 + '"', "password [masked]"),
+            ('password = f("' + "a word " * 100 + '", "a b")', "password [masked]"),
+            ('password = "x" or "y"\nuser = "bob"', 'password [masked]\nuser = "bob"'),
+            ('f(token=a or "x")\ng()', "f(token [masked])\ng()"),
+            ("password: hunter2 or ask Bob", "password [masked] or ask Bob"),
+            ("TOKEN=abc && git push", "TOKEN [masked] && git push"),
             ('f(token="x"); g("a b")', 'f(token [masked]); g("a b")'),
             ("password: x if it's y that's all", "password [masked] if it's y that's all"),
             ('if (token == x) { f("a b") }', 'if (token [masked] { f("a b") }'),
@@ -292,6 +300,34 @@ class MineSessionsTests(unittest.TestCase):
             ("the password is no-fakevalue1", "fakevalue1"),
             ("password: |\n  a b\n\n  fakevalue1", "fakevalue1"),
             ('password: str | None="my fakevalue1"', "fakevalue1"),
+            ('token = getenv("T") or "-----BEGIN ' + "PRIVATE KEY-----\nabc\nfakevalue1", "fakevalue1"),
+            ('password = env.P ||\n  "my fakevalue1"', "fakevalue1"),
+            ('password = env.P\n  || "my fakevalue1"', "fakevalue1"),
+            ('password = env.P\n  ?? a\n  ?? "my fakevalue1"', "fakevalue1"),
+            ('password = f("P") or\n  "my fakevalue1"', "fakevalue1"),
+            ('password = "a" +\n  "my fakevalue1"', "fakevalue1"),
+            ('password = "a"\n  + b\n  + "my fakevalue1"', "fakevalue1"),
+            ('password = a ? "x"\n  : "my fakevalue1"', "fakevalue1"),
+            ('password = "a".concat("my fakevalue1")', "fakevalue1"),
+            ('password = "a%s" % "my fakevalue1"', "fakevalue1"),
+            ('password = "a" "my fakevalue1"', "fakevalue1"),
+            ('password = a and "my fakevalue1"', "fakevalue1"),
+            ('password = a && "my fakevalue1"', "fakevalue1"),
+            ('password = "a" & "my fakevalue1"', "fakevalue1"),
+            ('password = a or "my\nfakevalue1"', "fakevalue1"),
+            ('password = "x" if a is b else "my fakevalue1"', "fakevalue1"),
+            ('password = a or new Secret("my fakevalue1")', "fakevalue1"),
+            ('password = "x" + f(my key, "a") + "my fakevalue1"', "fakevalue1"),
+            ('password = a! || "my fakevalue1"', "fakevalue1"),
+            ("password = a || `my fakevalue1`", "fakevalue1"),
+            ("password = `my fakevalue1`", "fakevalue1"),
+            ('url = "?password=" + "my fakevalue1"', "fakevalue1"),
+            ("clone https://me:p@fakevalue1@host/x", "fakevalue1"),
+            ("aws configure set aws_secret_access_key fakevalue1fakevalue1", "fakevalue1"),
+            ("aws configure set aws_session_token fakevalue1fakevalue1", "fakevalue1"),
+            ("PRIVATE_KEY=fakevalue1", "fakevalue1"),
+            ("Cookie: a=b; session=fakevalue1", "fakevalue1"),
+            ('["mysql", "--password", "fakevalue1"]', "fakevalue1"),
             ('a " pipe\npassword = x or "my fakevalue1"', "fakevalue1"),
             ('token != "my fakevalue1"', "fakevalue1"),
             ('token !== "my fakevalue1"', "fakevalue1"),
@@ -390,6 +426,8 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token: a+" * 5_000)
         m.redact("token: a if " * 5_000)
         m.redact("token=a or " * 5_000)
+        m.redact("token: a if b else " * 5_000)
+        m.redact("token: a `" * 5_000)
         m.redact(r'token: \"a ' * 5_000)
         m.redact('token: "a" ' * 5_000)
         m.redact("token: " + '"a"' * 10_000)

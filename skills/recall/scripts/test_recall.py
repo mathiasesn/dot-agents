@@ -209,6 +209,22 @@ class RecallTests(unittest.TestCase):
         self.assertIn("agent's last words: Should I push it?", out)
         self.assertNotIn("Brief", out)
         self.assertNotIn("### only", out)
+        # What follows a reply or a background task is about the session's own work again.
+        replies = (
+            self.row("yes", cwd=self.other),
+            self.row("", toolUseResult={"answers": {"Which?": "SQLite"}}),
+            self.row("done", origin={"kind": "task-notification"}, promptSource="system"),
+            self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"}),
+        )
+        for reply in replies:
+            with self.subTest(reply):
+                self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), brief, reply, self.row("Did it.", kind="assistant"))
+                self.assertIn("Did it.", self.recall()[1])
+        for typed in ("$recall", "[$recall](/x/SKILL.md) the export", "/recall"):
+            with self.subTest(typed):
+                self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), self.event("agent_message", message="Drop it?"),
+                           self.event("user_message", message=typed), self.event("agent_message", message="Codex brief."))
+                self.assertIn("agent's last words: Drop it?", self.recall()[1])
         self.log("a", self.row("add the export"), asked, self.row(skill("/recall"), cwd=self.other))
         self.assertIn("agent's last words: Should I push it?", self.recall()[1])
         self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), brief, self.row("push"), self.row("Pushed.", kind="assistant"))
@@ -233,9 +249,18 @@ class RecallTests(unittest.TestCase):
         link = {"type": "pr-link", "timestamp": STAMP, "prNumber": 7, "prRepository": "me/app", "prUrl": "https://github.com/me/app/pull/7"}
         self.log("a", self.row("rename the logger"), link, self.row("then the csv"))
         with mock.patch.object(r, "fetch_prs", return_value=[self.pr(7)]):
-            for args, listed in (((), True), (("--topic", "csv"), False), (("--topic", "#7"), True)):
+            for args, listed in (((), True), (("--topic", "csv"), False), (("--topic", "#7"), True), (("--topic", "change"), True)):
                 with self.subTest(args):
-                    self.assertEqual("- #7 " in self.recall(*args, live=True)[1], listed)
+                    out = self.recall(*args, live=True)[1]
+                    self.assertEqual("- #7 " in out, listed)
+                    self.assertEqual("without the topic in their title or branch: #7" in out, not listed)
+            # The only PR of a session about the topic is on it too. One of many may not be.
+            for links, listed in (([link], True), ([link, {**link, "prNumber": 8}], False)):
+                with self.subTest(links=len(links)):
+                    self.log("a", self.row("go", gitBranch="csv"), *links)
+                    self.assertEqual("- #7 " in self.recall("--topic", "csv", live=True)[1], listed)
+        self.log("a", self.row("go", gitBranch="HEAD"))
+        self.assertNotIn("branches:", self.recall()[1])
 
     def test_a_topic_can_be_the_name_of_a_secret(self):
         self.log("a", self.row("the login token is expired after an hour, send it as --api-key abc"))

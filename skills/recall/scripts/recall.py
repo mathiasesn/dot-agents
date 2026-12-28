@@ -44,7 +44,8 @@ SMALL_TALK = re.compile(r"(?!/)\W*\w{1,3}\W*")
 # The app logs its own commands (/model, /diff) with the name first, and a skill's with its message first. Of its own, these ask for work.
 APP_REQUEST = re.compile(r"/(?:fork|goal|plan)\s+(?!clear\b)\S")
 # These skills only steer the tool, this one included: they ask for nothing and answer nothing.
-STEERING = re.compile(r"/(?:[\w-]+:)?(?:doctor|recall|statusline)(?!\S)")
+# Codex writes a skill as $recall or [$recall](its path).
+STEERING = re.compile(r"(?:/|\[?\$)(?:[\w-]+:)?(?:doctor|recall|statusline)(?:\]\(\S*\))?(?!\S)")
 # The feedback typed when dismissing a question dialog.
 FEEDBACK = re.compile(r"the user said:\s*(.+?)(?:\n\nNote:.*)?$", re.DOTALL)
 # The app's own words in that place, for "Chat about this" and for a message sent meanwhile: no answer yet.
@@ -54,7 +55,7 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 # A question mark at the end of a word, quotes and emphasis included. A URL's is not.
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
-HIDDEN = ("aside", "copied", "elsewhere", "unsure")
+HIDDEN = ("aside", "copied", "elsewhere", "notice", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
@@ -305,6 +306,17 @@ def last_words(events):
     return next((e for e in reversed(events[last_reply(events) + 1 :]) if e[1] == "agent"), None)
 
 
+def without_asides(events) -> list:
+    """Leave out the answers to /recall: they are about other work, and what the agent said before still stands."""
+    aside, kept = False, []
+    for event in events:
+        if event[1] in ("aside", "user", "answer", "elsewhere", "notice"):
+            aside = event[1] == "aside"
+        if not (aside and event[1] == "agent"):
+            kept.append(event)
+    return kept
+
+
 def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: dict, asked: str = "", old: bool = False):
     """Return (session or None, its gone folders that may be ours, its gone folders with no link to us).
 
@@ -345,6 +357,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             custom = row.get("customTitle") or custom
         elif kind == "pr-link":
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
+        note = row.get("attachment") or {}
+        if "task-notification" in ((row.get("origin") or {}).get("kind"), note.get("commandMode")):
+            events.append((stamp, "notice", "", None))  # what the agent says next is about its own work again
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
             continue
@@ -375,7 +390,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         if uid:
             seen[uid] = session.id
         part = session if stamp >= since else before
-        if row.get("gitBranch"):
+        if row.get("gitBranch") not in (None, "", "HEAD"):
             part.branches[row["gitBranch"]] += 1
         if typed:
             queued += ((stamp, what, said) for what, said in human_events(row, text))
@@ -410,14 +425,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         elif event[2]:
             events.append((*event, None))
     events.sort(key=lambda e: e[0])
-    # The answer to /recall is about other work: what the agent said before it are still its last words.
-    aside, kept = False, []
-    for event in events:
-        if event[1] in ("aside", "user", "answer", "elsewhere"):
-            aside = event[1] == "aside"
-        if not (aside and event[1] == "agent"):
-            kept.append(event)
-    events = kept
+    events = without_asides(events)
     replied = last_reply(events)
     session.open = [e for e in events[replied + 1 :] if e[1] == "question"]
     session.last = last_words(events)
@@ -470,6 +478,8 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         text = BLOCKS.sub("", payload.get("message") or "").strip() if kind else ""
         if kind == "user" and not text and (payload.get("images") or payload.get("local_images")):
             text = "[attachment]"
+        if kind == "user" and STEERING.match(text):
+            kind = "aside"
         if not ours:
             # Work done elsewhere is not shown, but a reply typed there still answers.
             if text and kind == "user":
@@ -480,6 +490,7 @@ def read_codex(path: Path, roots, slugs: set, since: str):
         elif payload.get("type") == "patch_apply_end" and payload.get("success"):
             names = (repo_path(os.path.join(cwd, target), roots, [cwd]) for target in payload.get("changes") or {})
             session.files.update(filter(None, names))
+    session.events = without_asides(session.events)
     if last := last_words(session.events):
         session.last = (*last, None)
     session.events = [e for e in session.events if e[1] not in HIDDEN]
@@ -669,11 +680,12 @@ def unpushed(ref: str, branch: str, heads: set, lookups: list, cwd=None) -> tupl
     allowed = bool(commits and lookups and lookups.pop())
     # By branch: an older PR, or an earlier one from a branch name used twice. By the oldest commit: a PR
     # checked out without a branch or under another name. The commits API would miss PRs from forks.
+    # Each PR costs a point of GitHub's hourly 5,000.
     for option in ("--head", "--search"):
         value = branch if option == "--head" else (commits or [""])[-1]
         if not commits or not value:
             continue
-        prs = gh("pr", "list", option, value, "--state", "all", "--limit", "20", "--json", "headRefOid,commits") if allowed else None
+        prs = gh("pr", "list", option, value, "--state", "all", "--limit", "5", "--json", "headRefOid,commits") if allowed else None
         if prs is None:
             lookups.clear()  # after one failure, don't wait for the next
             return len(commits), False
@@ -785,19 +797,19 @@ def fetch_prs(numbers=frozenset()) -> list | None:
     return sorted(prs.values(), key=lambda pr: pr["number"], reverse=True)
 
 
-def live_prs(fetched, numbers: set, topic, since: str, elsewhere=()) -> list[str]:
-    """elsewhere: the names of linked PRs in other repos, which are not read."""
+def live_prs(fetched, numbers: set, topic, since: str, elsewhere=(), about=()) -> list[str]:
+    """elsewhere: the names of linked PRs in other repos, which are not read. about: numbers known to be on the topic."""
     if fetched is None:
         return ["- gh failed: PR state NOT checked"]
 
     def wanted(pr):
-        if pr["number"] in numbers:
-            return True
         if topic:
-            return bool(topic.search(f"{pr['title']} {pr['headRefName']}"))
-        return pr["state"] == "OPEN" or pr["updatedAt"] >= since
+            return pr["number"] in about or bool(topic.search(f"#{pr['number']} {pr['title']} {pr['headRefName']}"))
+        return pr["number"] in numbers or pr["state"] == "OPEN" or pr["updatedAt"] >= since
 
     out = [pr_line(pr) for pr in fetched if wanted(pr)] or ["- none"]
+    if off := sorted(pr["number"] for pr in fetched if pr["number"] in numbers and not wanted(pr)):
+        out.append(f"- linked by these sessions, but without the topic in their title or branch: {', '.join(f'#{n}' for n in off)}")
     if missing := [*(f"#{n}" for n in sorted(numbers - {pr["number"] for pr in fetched})), *sorted(elsewhere)]:
         out.append(f"- not read, check by hand: {', '.join(missing)}")
     if sum("author" not in pr for pr in fetched) >= PR_LIMIT:
@@ -876,14 +888,14 @@ def main(argv=None) -> int:
         if alike := sorted(f for f in unrelated if re.search(rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])", f, re.IGNORECASE)):
             print(f"{len(alike)} of them have its name in their path: {', '.join(clean(f, 200) for f in alike[:5])}{', …' if len(alike) > 5 else ''}")
     if not args.no_live:
-        # One message on the topic does not put all PRs of its session on the topic.
-        about = [s for s in (*shown, *waiting) if not topic or s.hits(topic)[0]]
-        linked = {pr for s in about for pr in s.prs if isinstance(pr[1], int)}
+        linked = {pr for s in (*shown, *waiting) for pr in s.prs if isinstance(pr[1], int)}
         numbers = {n for repo, n in linked if repo == slug}
         elsewhere = {f"{repo}#{n}" for repo, n in linked if repo != slug}
+        # A session about the topic can link many PRs. Only when it links one is that sure to be on the topic too.
+        about = {n for s in (*shown, *waiting) if topic and len(s.prs) == 1 and s.hits(topic)[0] for repo, n in s.prs if repo == slug}
         prs = fetch_prs(numbers)
         print("\n## Live now: worktrees and branches", *live_worktrees(trees, prs), sep="\n")
-        print("\n## Live now: PRs (yours, and those the sessions linked)", *live_prs(prs, numbers, topic, args.since.strftime("%Y-%m-%d"), elsewhere), sep="\n")
+        print("\n## Live now: PRs (yours, and those the sessions linked)", *live_prs(prs, numbers, topic, args.since.strftime("%Y-%m-%d"), elsewhere, about), sep="\n")
     return 0
 
 
