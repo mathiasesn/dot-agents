@@ -37,7 +37,7 @@ from pathlib import Path
 
 BIG_SESSION = 100_000  # tokens; every later turn reads them again
 SPEC_PARTS = ('Goals', 'Non-goals', 'Constraints', 'Acceptance criteria', 'Test seams', 'Defaults')
-PIN_HEAD = 'Protected tests'  # the context file section only `tests` writes, one JSON record per line
+PIN_HEAD = 'Protected tests'
 LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum)$')
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
@@ -106,21 +106,18 @@ def context_file(branch):
 
 
 def fence_after(fence, line):
-    """The marker of the code fence that is open after this line, or ''. The same marker at the end of a line closes it."""
-    mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
+    mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line)
     if not fence:
         return mark[1] if mark else ''
     return '' if line.rstrip().endswith(fence) else fence
 
 
 def closed(body):
-    """The body with its open code fence closed, so that it cannot swallow what follows."""
     fence = functools.reduce(fence_after, body.splitlines(), '')
     return f'{body}\n{fence}' if fence else body
 
 
 def sections(text):
-    """{heading: body} of the ## sections, ignoring # lines inside code fences. A fence that is never closed is plain text."""
     found, name, fence, lines = {}, None, '', text.splitlines()
     for i, line in enumerate(lines):
         after = fence_after(fence, line)
@@ -139,7 +136,6 @@ def is_record_heading(line):
 
 
 def split_record(ctx):
-    """(number of record headings, the record lines, the rest of the context file). Code fences do not count."""
     count, mine, record, rest = 0, False, [], []
     for line in ctx.read_text().splitlines() if ctx.exists() else []:
         if line.startswith('## '):
@@ -153,6 +149,10 @@ def split_record(ctx):
 
 def record_section(lines):
     return f'\n## {PIN_HEAD}\n\n' + ''.join(f'{x}\n' for x in lines)
+
+
+def without_headings(body):
+    return '\n'.join('\\' + x if x.startswith('## ') else x for x in closed(body).splitlines())
 
 
 def merge_context(ctx, new, add=None):
@@ -170,17 +170,15 @@ def merge_context(ctx, new, add=None):
     intent = '\n\n'.join(x for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
     ctx.parent.mkdir(exist_ok=True)
     parts = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
-    # no body, fenced or not, may hold a line that the next read takes for a heading
-    parts = {k: '\n'.join('\\' + x if x.startswith('## ') else x for x in closed(v).splitlines()) for k, v in parts.items()}
+    parts = {k: without_headings(v) for k, v in parts.items()}
     ctx.write_text('\n\n'.join(f'## {k}\n\n{v}' for k, v in parts.items()) + '\n' + (record_section(record) if count else ''))
 
 
 class Blocked(Exception):
-    """Why the protected tests cannot be verified, or recorded."""
+    pass
 
 
 def load_pins():
-    """(branch, context file, the active pin or None) of the checked out branch."""
     branch = git('branch', '--show-current')
     if not branch:
         raise Blocked('detached HEAD')
@@ -199,7 +197,6 @@ def load_pins():
     for line in lines:
         try:
             r = json.loads(line)
-            # with a reason and removed paths: a correction or, with no paths, a release of the pin. Without both: a new pin.
             ok = (isinstance(r['branch'], str) and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', r['commit']) and strings(r['paths'])
                   and (pin and r['reason'].strip() and strings(r['removed']) if 'reason' in r or 'removed' in r
                        else not pin and r['paths']))
@@ -214,7 +211,6 @@ def load_pins():
 
 
 def comparisons(sha):
-    """The git diff arguments for each place a protected file can differ."""
     return {'HEAD': [sha, 'HEAD'], 'index': ['--cached', sha], 'worktree': []}
 
 
@@ -227,7 +223,6 @@ def names(*args):
 
 
 def compare(sha, paths):
-    """{path: [where it differs from sha]}"""
     found = {}
     for where, args in comparisons(sha).items():
         for p in names(*args, '--', *paths):
@@ -236,7 +231,6 @@ def compare(sha, paths):
 
 
 def guard(tests_at, show=False):
-    """0 when the protected tests are unchanged or there are none, else says why and returns 1."""
     pin = None
     try:
         pin = load_pins()[2]
@@ -269,7 +263,6 @@ def append_record(ctx, new):
 
 
 def release(reason):
-    """Append an approved end of the pin, and name what changed since: a new pin would take that over unseen."""
     branch, ctx, old = load_pins()
     if not old:
         raise Blocked('there is no pin to release')
@@ -279,14 +272,13 @@ def release(reason):
     try:
         found = compare(old['commit'], old['paths'])
         state = 'CHANGED since that pin: ' + ', '.join(f"{p} ({', '.join(w)})" for p, w in found.items()) if found else 'No released file differs from that pin.'
-    except Blocked as e:  # the pinned commit may be gone, which is a reason to release
+    except Blocked as e:
         state = f'NOT COMPARED with that pin: {e}'
     append_record(ctx, {'branch': branch, 'commit': head, 'paths': [], 'reason': reason, 'removed': old['paths']})
     print(f"Released {old['commit']}: {', '.join(old['paths'])}\n{state}\nNothing is protected now.")
 
 
 def record(sha, a):
-    """Append a record for HEAD: a new pin (--pin), or an approved correction (--correct)."""
     branch, ctx, old = load_pins()
     paths = list(dict.fromkeys(a.paths))
     if sha != git('rev-parse', 'HEAD'):
@@ -356,7 +348,7 @@ def session_tokens():
 
 def start(a):
     spec = Path(a.spec).resolve() if a.spec else None
-    a.intent = a.intent and str(Path(a.intent).resolve())  # read after a chdir
+    a.intent = a.intent and str(Path(a.intent).resolve())
     text = spec.read_text() if spec else ''
     size = session_tokens()
     if spec and size > BIG_SESSION and not a.keep_session:
@@ -491,7 +483,7 @@ def accept(a):
         print(f"\n$ {cmd}\n{tail}\n-> exit {rc}, {'as expected' if ok else 'NOT as expected'}{' (red)' if red else ''}")
         if not ok:
             bad.append(f"{'should fail but passes' if red and rc == 0 else 'fails'}: {cmd}")
-    if guard(a.tests_at):  # a command may have edited them
+    if guard(a.tests_at):
         return 1
     if bad:
         print('\nREJECTED, nothing committed:\n' + '\n'.join(f'- {b}' for b in bad))
@@ -504,7 +496,7 @@ def accept(a):
     if r.returncode:
         print(f'\nREJECTED, the commit failed:\n{(r.stdout + r.stderr).strip()[-1500:]}')
         return 1
-    if guard(a.tests_at):  # so may a commit hook
+    if guard(a.tests_at):
         print('The commit was made and is still there.')
         return 1
     print('\nCommitted ' + git('log', '-1', '--format=%h %s') + '\n' + git('show', '--stat', '--format=', 'HEAD'))
