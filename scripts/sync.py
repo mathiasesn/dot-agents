@@ -65,7 +65,7 @@ PRINTABLE_HOOK_EVENTS = {
     "TaskCreated", "TeammateIdle", "UserPromptExpansion", "UserPromptSubmit", "WorktreeCreate",
     "WorktreeRemove",
 }
-SOURCE_DIRS = ("agents", "commands", "instructions", "scripts", "skills", "workflows")
+SOURCE_DIRS = ("agents", "assets", "commands", "evals", "instructions", "scripts", "skills", "workflows")
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 PRIVATE_FILES = (
@@ -240,7 +240,13 @@ def leads_into_checkout(path: Path, source: str) -> Path | None:
     in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
     if in_home and in_home[0].startswith("."):
         return None
-    return None if in_checkout and in_checkout[0].casefold() not in SOURCE_DIRS else checkout
+    if not in_checkout:
+        return checkout
+    # By identity: on a case-insensitive disk, Skills is skills.
+    top = checkout / in_checkout[0]
+    sources = (checkout / name for name in SOURCE_DIRS)
+    same = (os.path.exists(p) and os.path.samefile(p, top) for p in sources)
+    return checkout if os.path.exists(top) and any(same) else None
 
 
 def is_checkout(root: Path) -> bool:
@@ -492,7 +498,8 @@ class Syncer:
                     continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                blame = next((p for p in links if leads_into_checkout(p, source)), None)
+                blame = next((p for p in links if leads_into_checkout(p, source)
+                              and (p == d or os.path.realpath(p) != os.path.realpath(HOME))), None)
                 if blame is None:
                     if override and leads_into_checkout(root, "instructions"):
                         blame = root

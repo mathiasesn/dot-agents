@@ -1628,7 +1628,6 @@ class SyncTest(unittest.TestCase):
                               errors[0])
         for home in (inner, beside):
             work, dots = home / "codex-work", home / "dotfiles" / "codex"
-            work.mkdir()
             dots.mkdir(parents=True)
             if (home / ".codex").exists():
                 (home / ".codex").rename(self.tempdir() / "aside")
@@ -1660,7 +1659,14 @@ class SyncTest(unittest.TestCase):
             self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
                              "linked to another checkout: skills; move that directory first")
 
-        for inside, to in (("skills", "."), (".", "Skills")):
+        with self.subTest("a HOME that does not exist yet, beside a linked override"):
+            alias_home = self.tempdir() / "alias"
+            alias_home.symlink_to(beside)
+            env = {"HOME": str(beside / "new"), "CODEX_HOME": str(alias_home / "skills" / "handoff")}
+            errors = self.refused("--only", "codex", env=env)
+            self.assertIn(f"{alias_home} is linked to another checkout; fix or remove that link",
+                          errors[0])
+        for inside, to in (("skills", "."), (".", "Skills"), (".", "assets")):
             with self.subTest("a link into the sources of the checkout HOME is in", to=to):
                 checkout = self.tempdir() / "checkout"
                 shutil.copytree(self.repo, checkout, symlinks=True)
@@ -1671,9 +1677,29 @@ class SyncTest(unittest.TestCase):
                 self.sync("--only", "codex", env=env)
                 (home / ".codex" / "skills").rename(self.tempdir() / "aside")
                 (home / ".codex" / "skills").symlink_to(home / to)
+                if to == "Skills" and not os.path.samefile(home / to, home / "skills"):
+                    self.sync("--only", "codex", env=env)
+                    continue
                 errors = self.refused("--only", "codex", env=env)
                 self.assertIn(f"{home / '.codex' / 'skills'} is linked to another checkout; "
                               "fix or remove that link", errors[0])
+        for harness, link, d in (("opencode", ".config", "opencode"), ("codex", "alias", "work")):
+            with self.subTest("a link to HOME above one into the sources", harness=harness):
+                checkout = self.tempdir() / "checkout"
+                shutil.copytree(self.repo, checkout, symlinks=True)
+                (checkout / link).symlink_to(checkout)
+                (checkout / d).mkdir()
+                env = {"HOME": str(checkout)}
+                if harness == "codex":
+                    env["CODEX_HOME"] = str(checkout / link / d)
+                self.sync("--only", harness, env=env)
+                (checkout / d / "skills").rename(self.tempdir() / "aside")
+                (checkout / d / "skills").symlink_to(checkout / "skills")
+                errors = self.refused("--only", harness, env=env)
+                self.assertIn(f"{checkout / link / d / 'skills'} is linked to another checkout; "
+                              "fix or remove that link", errors[0])
+                self.assert_line(self.doctor("--only", harness, env=env, rc=1), "ERROR", harness,
+                                 "linked to another checkout: skills; fix or remove that link first")
 
         home_link = self.tempdir() / "home"
         home_link.symlink_to(other)
