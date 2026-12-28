@@ -14,18 +14,27 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 # A git hook sets GIT_DIR and GIT_INDEX_FILE: with them, this test changes the real repo.
-for k in [k for k in os.environ if k.startswith('GIT_')]:
+for k in [k for k in os.environ if k.startswith('GIT_') or k == 'PYTHONDONTWRITEBYTECODE']:
     del os.environ[k]
+MARK = '[DEBUG-' + 'a1b2]'  # in two parts, so that orch finish does not report this file
+HOME = os.environ.get('HOME', '')
 ORCH = Path(__file__).with_name('orch.py')
 GH = """#!/usr/bin/env python3
 import json, os, sys
 a = ' '.join(sys.argv[1:])
 if a.startswith('api user'): print('me')
+elif os.environ.get('STUB_DOWN'): sys.exit('HTTP 502')
+elif a == 'pr view --json number' or 'author,state' in a:
+    print(os.environ['STUB_VIEW']) if 'STUB_VIEW' in os.environ else sys.exit('no pull requests found for branch')
 elif a.startswith('pr view'): print(os.environ['STUB_PR'])
-elif a.startswith('pr list'): print(os.environ.get('STUB_PRS', '[]'))
+elif '/commits/' in a:
+    print(json.dumps(json.loads(os.environ.get('STUB_COMMITS', '{}')).get(a.split('/')[-2], [])))
+elif '/files' in a: print(os.environ['STUB_FILES']) if 'STUB_FILES' in os.environ else sys.exit('HTTP 502')
+elif a.startswith('pr list'): print(os.environ.get('STUB_PRS', '[]')) if 'STUB_NO_LIST' not in os.environ else sys.exit('HTTP 502')
 elif 'rules/branches' in a:
     print(json.dumps([{'type': 'required_status_checks', 'parameters': {'required_status_checks': [{'context': 'ci-global'}]}}]))
 else: sys.exit('unexpected gh call: ' + a)
@@ -645,6 +654,9 @@ def review_findings(tmp):
         **{f'none, but {mark!r} opens a block and a later section has one':
            f'## Intent\n\ndecision\n\n{mark} ```sh\n  ls\n  ```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
            for mark in ('*', '+', '1.', '1)', '10.', '- -', '1. -')},
+        **{f'none, but a line of code ends in a marker: {code!r}': f'## Intent\n\ndecision\n\n## Range\n\n```diff\n{code}\n```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
+           for code in ('+```sh\n+ls\n+```', '# wrap it in ```')},
+        'in Range, and a later section has inline code': '## Intent\n\ndecision\n\n## Range\n\n```\nopen\n\n' + kept + '\n## Notes\n\nuse ```x```\n',
         'none, but a list item opens a block and a later section has one':
             '## Intent\n\ndecision\n\n- ```sh\n  ls\n  ```\n\n## Notes\n\n```\ncode\n```\n\n' + kept,
         'none, but an indented block holds one heading': '## Intent\n\n  ```\n## Callers\n  ```\n\ndecision\n\n' + kept,
@@ -701,7 +713,10 @@ def review_findings(tmp):
         orch(tree / 'app', 'start', '--here', '--intent', 'rel.md')
         has(ctx.read_text(), 'rel intent')
         (tmp / 'late.md').write_text('## Goals\n\n- late\n')
-        has(orch(tree, 'start', '--here', '--spec', str(tmp / 'late.md'), '--keep-session'), 'WARNING: --spec was not copied')
+        has(orch(tree, 'start', '--here', '--spec', str(tmp / 'late.md'), '--keep-session'), 'spec sections copied')
+        (tmp / 'above.md').write_text('Spec: /new-spec.md\n\n## Acceptance criteria\n\n1. new crit\n')
+        orch(tree, 'start', '--here', '--intent', str(tmp / 'above.md'))
+        has(re.split(r'^## ', ctx.read_text(), flags=re.MULTILINE)[1], 'rel intent', '- late', 'Spec: /new-spec.md', '1. new crit')
 
     with case('--correct: a rename of an unprotected file to a protected name'):
         tree, ctx, _ = pinned('feat/mv')
@@ -759,13 +774,13 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(tree, 'accept', '--scope', 'app/test_calc.py', '--run', run_test, '-m', 'x', rc=1), 'REJECTED', 'fails: cd app')
     has(orch(tree, 'accept', '--scope', 'app/test_calc.py', '--red', run_test, '-m', 'test: total adds'), 'Committed', 'as expected (red)')
     calc = tree / 'app/calc.py'
-    calc.write_text('LIMIT = 10  # [DEBUG-a1b2]\n\n\ndef total(a, b):\n    return a + b\n')
+    calc.write_text(f'LIMIT = 10  # {MARK}\n\n\ndef total(a, b):\n    return a + b\n')
     test.write_text(test.read_text().replace('assert total(2, 0) == 2\n', ''))
     (tree / 'stray.txt').write_text('x')
     out = orch(tree, 'accept', '--scope', 'app', '--run', run_test, '-m', 'x', rc=1)
     has(out, 'outside the scope: ?? stray.txt', 'leftover: app/calc.py', 'check removed or changed: app/test_calc.py: assert total(2, 0) == 2')
     sh('git show HEAD:app/test_calc.py > app/test_calc.py', tree)
-    calc.write_text(calc.read_text().replace('  # [DEBUG-a1b2]', '') + '\n\ndef small(a):\n    return a < LIMIT\n')
+    calc.write_text(calc.read_text().replace(f'  # {MARK}', '') + '\n\ndef small(a):\n    return a < LIMIT\n')
     (tree / 'app/new.py').write_text('X = 1\n')
     has(orch(tree, 'accept', '--scope', 'app', '--pending', 'stray.txt', '--run', run_test, '-m', 'fix: add', '-m', 'body'), '+X = 1', 'Committed', 'app/new.py')
     assert sh('git status --porcelain', tree) == '?? stray.txt', sh('git status --porcelain', tree)
@@ -796,7 +811,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     toml.write_text(toml.read_text().replace('1.0.0', '1.0.1'))
     sh('rm stray.txt; git commit -qam bump', tree)
     out = orch(tree, 'finish', base)
-    has(out, '[ci.yml / test] in app: pytest -q', '[ci.yml / go] in app: ruff check', 'not shown: 1 steps', 'Open PRs on the same files: none', 'Required checks on main: ci-global', 't: fix: add')
+    has(out, '--- .github/workflows/ci.yml\n', 'pytest -q', '--- .github/workflows/lint.yml\n', 'working-directory: ${{ inputs.dir }}',
+        'Not started, by their branch or path filters: .github/workflows/docs.yml', 'Open PRs on the same files: none',
+        'Required checks on main: ci-global', 't: fix: add')
     assert 'mkdocs' not in out and 'FIX:' not in out, out
     sh('''git switch -qc other; sed -i s/1.0.0/1.0.1/ app/pyproject.toml; sed -i 's/a - b/b - a/' app/calc.py; git commit -qam other
           git push -q origin other:main other:refs/pull/9/head; git switch -q main''', repo)
@@ -806,6 +823,310 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     out = orch(tree, 'finish', base, rc=1, STUB_PRS=prs)
     has(out, 'conflicts with the base: app/calc.py', 'version 1.0.1 is already on the base', '#9 Other | app/calc.py | CONFLICTS in app/calc.py', 'uncommitted: ?? left.log')
     assert '#10' not in out
+
+    # A second repo, for one guard at a time.
+    box = tmp / 'box'
+    (box / 'app/sub').mkdir(parents=True)
+    (box / 'specs').mkdir()
+    (box / 'app/a.py').write_text('A = 1\n')
+    (box / 'app/old.py').write_text('\n'.join(f'V{i} = {i}' for i in range(20)) + '\n')
+    (box / 'app/test_a.py').write_text('from a import A\nassert A == 1\n')
+    (box / 'specs/api.yaml').write_text('v: 1\n')
+    sh(f'git init -q; git add .; git commit -qm init; git clone -q --bare . {tmp}/b.git; git remote add origin {tmp}/b.git; git fetch -q; '
+       'git remote set-head origin main; git switch -qc feat/y', box)
+    first = sh('git rev-parse HEAD', box)
+    yctx = box / '.git/review-context/feat-y.md'
+
+    def committed():
+        return sh('git show --name-only --no-renames --format= HEAD', box).split('\n')
+
+    def accept(*args, rc=0, scope='app', **env):
+        return orch(box, 'accept', '--scope', *([scope] if isinstance(scope, str) else scope), *args, rc=rc, **env)
+
+    def reset():
+        sh('git reset -q --hard; git clean -qfd', box)
+
+    # start --here: a dirty tree, someone else's PR, bad files, and a spec that arrives when the context file exists
+    (box / 'app/a.py').write_text('A = 2\n')
+    has(orch(box, 'start', '--here', rc=1), 'STOP: uncommitted changes', 'app/a.py')
+    sh('git commit -qam two', box)
+    tip = sh('git rev-parse HEAD', box)
+
+    def whose(rc=0, **env):
+        return orch(box, 'start', '--here', rc=rc, **env)
+
+    def pulls(*rows):
+        return json.dumps({tip: [{'number': 8, 'user': {'login': who}, 'merged_at': merged} for who, merged in rows]})
+    view = {'number': 8, 'author': {'login': 'other'}, 'state': 'OPEN'}
+    whose(STUB_DOWN='1')  # a local folder as origin: no PRs to ask for
+    sh(f'git config --global url.{tmp}/b.git.insteadOf https://github.com/x/y.git; git remote set-url origin https://github.com/x/y.git', box)
+    whose()
+    has(whose(rc=1, STUB_DOWN='1'), 'could not check whose PR')
+    has(whose(rc=3, STUB_VIEW=json.dumps(view)), 'PR #8 by other is not yours')
+    whose(STUB_VIEW=json.dumps(view | {'state': 'MERGED'}))
+    whose(STUB_VIEW=json.dumps(view | {'author': {'login': 'me'}}))
+    has(whose(rc=3, STUB_COMMITS=pulls(('other', None))), 'PR #8 by other is not yours')
+    whose(STUB_COMMITS=pulls(('other', None), ('me', None)))
+    whose(STUB_COMMITS=pulls(('other', '2026-01-01')))
+    sh(f'git remote set-url origin {tmp}/b.git', box)
+    for name in ('master', 'development'):
+        sh(f'git switch -qc {name}', box)
+        has(whose(rc=1), 'needs a feature branch')
+    sh('git switch -q feat/y; git branch -D master development', box)
+    fork = {'number': 7, 'author': {'login': 'me'}, 'headRefName': 'feat/y', 'baseRefName': 'main', 'isCrossRepository': True}
+    has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(fork)), 'gh pr checkout 7')
+    has(orch(box, 'start', '--here', '--spec', 'nope.md', rc=1), 'cannot read')
+    mine = fork | {'isCrossRepository': False}
+    sh('git push -q origin feat/y; git reset -q --hard HEAD^', box)  # behind: the baseline is the PR's head
+    has(orch(box, 'start', '--pr', '7', STUB_PR=json.dumps(mine)), f'Baseline: {tip}')
+    sh('git reset -q --hard HEAD^; git commit -q --allow-empty -m apart', box)
+    has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine)), 'have different commits')
+    sh(f'git reset -q --hard {tip}; git push -q origin :feat/y; git fetch -q -p', box)
+    (tmp / 'bin/gh').rename(tmp / 'bin/gh.off')
+    os.environ['PATH'], path = f"{tmp / 'bin'}:/usr/bin:/bin", os.environ['PATH']
+    if not shutil.which('gh'):
+        has(orch(box, 'start', '--pr', '7', rc=1), 'nothing was started')
+    os.environ['PATH'] = path
+    (tmp / 'bin/gh.off').rename(tmp / 'bin/gh')
+    spec, note = tmp / 's.md', tmp / 'i.md'
+    spec.write_text(SPEC)
+    yctx.write_text('# My title\n\n' + yctx.read_text())
+    note.write_text('TASK: top line\n\n## Success criteria\n\nfast\n\n```sh\nopen fence\n')
+    for _ in range(2):
+        orch(box, 'start', '--here', '--spec', str(spec), '--intent', str(note), '--keep-session')
+    text = yctx.read_text()
+    has(text, '# My title\n\n## Intent', f'Spec: {spec}', 'total(2, 2) is 4', 'TASK: top line', '### Success criteria\n\nfast')
+    assert text.count('total(2, 2) is 4') == text.count('TASK: top line') == 1, text
+    spec.write_text(SPEC.replace('total(2, 2) is 4', 'total(3, 3) is 6'))
+    orch(box, 'start', '--here', '--spec', str(spec), '--keep-session')
+    text = yctx.read_text()
+    assert 'total(3, 3) is 6' in text and 'total(2, 2) is 4' not in text and 'TASK: top line' in text, text
+    spec.write_text('# nothing\n')
+    has(orch(box, 'start', '--here', '--spec', str(spec), '--keep-session'), 'no "Acceptance criteria"')
+
+    # context: a lone fence in a commit body or an added file leaves the other sections alone
+    add.write_text('lead line\n\n## Callers\n\na.py:1\n')
+    sh('''git commit -q --allow-empty -m fence -m '```' -m '## Not a section' ''', box)
+    orch(box, 'context', first, '--add', str(add))
+    has(orch(box, 'context', first), 'Still missing: Wrapping control flow, Sibling files, Dependency source.')
+    assert '\n## Not a section' not in yctx.read_text()
+    has(yctx.read_text(), '# My title', 'lead line', '\n## Callers\n\na.py:1', '\n## Range\n', '\n## Deploy and config changes\n')
+
+    # accept: what the commands can hide
+    (box / 'app/a.py').write_text('A = 3\n')
+    has(accept('--run', 'false | cat', '-m', 'x', rc=1), 'fails: false | cat')
+    has(accept('--red', 'true', '-m', 'x', rc=1), 'should fail but passes')
+    for gone in ('no-such-command', 'touch not-x; ./not-x', 'echo "error: Failed to spawn: x"; exit 2'):
+        has(accept('--red', gone, '-m', 'x', rc=1), 'could not run')
+        (box / 'not-x').unlink(missing_ok=True)
+    for flag in ('--red', '--run'):
+        has(accept(flag, 'seq 1 1000000 | head -1', '-m', 'x', rc=1), 'closed its pipe early')
+    began = time.monotonic()
+    accept('--run', 'sleep 30 & true')
+    assert time.monotonic() - began < 20
+    has(accept('--run', 'echo x > app/made.txt', '-m', 'x', rc=1), 'written by a command: app/made.txt')
+    (box / 'app/made.txt').unlink()
+    accept('--run', 'cd app && python3 test_a.py || true')
+    assert not (box / 'app/__pycache__').exists()
+    has(accept('--run', 'echo x > made.txt', '-m', 'x', rc=1), 'outside the scope: ?? made.txt')
+    (box / 'made.txt').unlink()
+    assert '+lock-text' not in accept('--run', 'echo lock-text > app/uv.lock')
+    has(accept('--max-diff', '10'), 'diff cut at 10')
+    accept('-m', 'lock')
+    assert committed() == ['app/a.py', 'app/uv.lock'], committed()
+    hook = box / '.git/hooks/pre-commit'
+    hook.write_text('#!/bin/sh\necho no-way; exit 1\n')
+    hook.chmod(0o755)
+    (box / 'app/a.py').write_text('A = 4\n')
+    has(accept('-m', 'x', rc=1), 'REJECTED, the commit failed', 'no-way')
+    (box / 'app/fresh.py').write_text('F = 1\n')
+    for args, rc in ((['-m', 'x'], 1), (['--run', 'false', '-m', 'x'], 1), ([], 0)):
+        accept(*args, rc=rc)
+        assert '?? app/fresh.py' in sh('git status --porcelain', box)  # not announced to git: checkout would empty it
+    (box / 'app/fresh.py').unlink()
+    hook.unlink()
+
+    # accept: scopes
+    for good in ('.', './app/a.py', str(box / 'app/a.py'), 'app/', 'app/*.py', '**/a.py', '**/app/a.py'):
+        has(accept(scope=good), 'All checks pass')
+    (box / 'app/sub/deep.py').write_text('D = 1\n')
+    has(accept(scope='app/*.py', rc=1), 'outside the scope: ?? app/sub/deep.py')
+    reset()
+    for d in ('[id]', 'd'):
+        (box / 'app' / d).mkdir()
+        (box / 'app' / d / 'p.ts').write_text('x\n')
+    accept('--pending', 'app/d', '-m', 'one', scope='app/[id]/p.ts')
+    assert sh('git status --porcelain -uall', box) == '?? app/d/p.ts'
+    assert committed() == ['app/[id]/p.ts'], committed()
+    accept('-m', 'two')
+    for d in ('[id]', 'd'):
+        (box / 'app' / d / 'p.ts').write_text('y\n')
+    accept('--pending', 'app/d', '-m', 'three', scope='app/[id]/p.ts')
+    assert committed() == ['app/[id]/p.ts'], committed()
+    reset()
+
+    # accept: a move that was rejected once, and specs/
+    sh('mv app/old.py app/new.py', box)
+    accept('--run', 'false', '-m', 'x', rc=1)
+    accept('-m', 'move')
+    assert committed() == ['app/new.py', 'app/old.py'], committed()
+    (box / 'specs/plan.md').write_text('x')
+    (box / 'app/a.py').write_text('A = 5\n')
+    has(accept('-m', 'five'), 'Left alone, new in specs/: specs/plan.md')
+    assert committed() == ['app/a.py'], committed()
+    (box / 'specs/api.yaml').write_text('v: 2\n')
+    has(accept('-m', 'x', rc=1), 'outside the scope: M specs/api.yaml')
+    accept('-m', 'api', scope='specs')  # this repo has its own files there
+    assert committed() == ['specs/api.yaml', 'specs/plan.md'], committed()
+    (tree / 'specs').mkdir(exist_ok=True)
+    (tree / 'specs/x.md').write_text('x')
+    has(orch(tree, 'accept', '--scope', 'specs', rc=1), 'no changes inside the scope')  # that one has none
+    (tree / 'specs/x.md').unlink()
+
+    # accept: weaker tests, whatever the git settings and the file name
+    test = box / 'app/test_a.py'
+    skip = '@pytest.mark.' + 'skip\ndef test_b(): pass\n'
+    test.write_text(test.read_text() + skip)
+    for args in ([], ['--tests-change'], ['--allow', 'other text'], ['--allow', '']):
+        has(accept(*args, rc=1), 'test skipped: app/test_a.py')
+    for key, value in (('color.ui', 'always'), ('diff.external', 'true'), ('diff.noprefix', 'true')):
+        sh(f'git config {key} {value}', box)
+        has(accept(rc=1), 'test skipped: app/test_a.py')
+        sh(f'git config --unset {key}', box)
+    has(accept('--allow', '  @pytest.mark.' + 'skip  '), 'All checks pass')
+    has(accept('--allow', 'app/test_a', '--allow', 'skipped', rc=1), 'test skipped')
+    test.write_text('from a import A\n' + '@pytest.mark.skipif(not A, reason="")\ndef test_b(): pass\n')
+    has(accept('--allow', 'assert A', rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+    has(accept('--tests-change'), 'All checks pass')
+    reset()
+    (box / 'my tests').mkdir()
+    (box / 'my tests/x é.test.js').write_text('it.' + 'skip("a")\n')
+    has(accept(scope='my tests', rc=1), 'test skipped: my tests/x é.test.js')
+    reset()
+
+    # accept: a check that leaves the test files is gone, one that moves between them is not
+    test.unlink()
+    has(accept(rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+    reset()
+    sh('git mv app/test_a.py app/off_a.py', box)
+    has(accept(rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
+    sh('git mv app/off_a.py app/test_b.py', box)
+    has(accept(), 'All checks pass')
+    reset()
+    (box / 'app/notes.md').write_text(MARK)
+    (box / 'app/plain.py').write_text('# it.' + 'skip(\n')
+    has(accept(), 'All checks pass')
+    reset()
+
+    # mutate: only the copies change, and only a failing test kills
+    def mutate(muts_, *args, rc=0):
+        muts.write_text(json.dumps(muts_))
+        return orch(box, 'mutate', str(muts), *args, rc=rc)
+
+    sh("printf 'A = 1\\r\\n' > app/a.py; git commit -qam one; echo linked/ >> .git/info/exclude; mkdir linked; echo L > linked/l.py", box)
+    m = {'file': 'app/a.py', 'old': 'A = 1', 'new': 'A = 2'}
+    check = ['--run', 'cd app && python3 -B test_a.py']
+    has(mutate([m], *check), '1 of 1 killed')
+    for path in (str(box / 'app/a.py'), '../' * 30 + str(box / 'app/a.py').lstrip('/'), 'linked/l.py'):
+        has(mutate([m | {'file': path, 'old': 'L' if 'linked' in path else 'A = 1'}], *check, '--link', 'linked', rc=1), 'ERROR', 'inside the repo')
+    assert sh('git status --porcelain', box) == '' and (box / 'linked/l.py').read_text() == 'L\n'
+    has(mutate([m], '--run', 'test -f linked/l.py', '--link', 'linked', rc=1), 'SURVIVED')
+    for bad_link in ('nope', '../box', 'venv'):
+        (box / 'venv').mkdir(exist_ok=True)
+        (box / 'venv/pyvenv.cfg').write_text('')
+        has(mutate([m], *check, '--link', bad_link, rc=1), f'--link {bad_link}')
+    has(mutate([m], *check, '--link', 'app', rc=1), 'git tracks it')
+    has(mutate([m | {'file': 'app/nope.py'}], *check, rc=1), 'no such file in HEAD')
+    sh('rm venv/pyvenv.cfg; rmdir venv', box)
+    (box / 'linked/pkg').symlink_to(box / 'app')
+    has(mutate([m], *check, '--link', 'linked', rc=1), "this repo's own code")
+    (box / 'linked/pkg').unlink()
+    for bad_cwd in ('nope', str(box / 'app'), '../box/app'):
+        has(mutate([m], *check, '--cwd', bad_cwd, rc=1), '--cwd ')
+    has(mutate([m], *check, '--jobs', '0', rc=1), '--jobs must be')
+    for wrong in ([], {}, [{'file': 'app/a.py'}]):
+        has(mutate(wrong, *check, rc=1), 'must be a list')
+    pid, began = tmp / 'pid', time.monotonic()
+    has(mutate([m], '--timeout', '3', '--run', f'grep -q "A = 1" app/a.py || {{ sleep 60 & echo $! > {pid}; wait; }}', rc=1), 'TIMEOUT', '0 of 1 killed')
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
+    assert state in ('', 'Z') and time.monotonic() - began < 30, state
+    pid.unlink()
+    muts.write_text(json.dumps([m]))
+    p = subprocess.Popen([sys.executable, str(ORCH), 'mutate', str(muts), '--run', f'sleep 60 & echo $! > {pid}; wait'], cwd=box, stdout=subprocess.DEVNULL)
+    while not (pid.exists() and pid.read_text().strip()):
+        time.sleep(0.05)
+    p.terminate()  # the command runs in a thread, so only the signal handler can stop it
+    assert p.wait(20) == 128 + 15
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
+    assert state in ('', 'Z'), state
+    lock = tmp / 'lock'
+    alone = ['--run', f'mkdir {lock} && sleep 1 && rmdir {lock}']
+    has(mutate([m, m], *alone, rc=1), 'proves nothing', 'use --jobs 1')
+    has(mutate([m, m], *alone, '--jobs', '1', rc=1), '0 of 2 killed')
+
+    # finish: renames, accents and long lists in overlapping PRs, whose PR it is, leftovers
+    (box / 'app/café.py').write_text(f'C = 1  # {MARK}\n')
+    (box / 'specs/new.md').write_text('x')
+    sh('git add -A; git commit -qm more; git push -q origin HEAD:refs/pull/9/head HEAD:refs/pull/11/head', box)
+
+    def pr(number, who, path, **more):
+        return {'number': number, 'title': 'T', 'author': {'login': who}, 'headRefName': 'o', 'isCrossRepository': False, 'files': [{'path': path}]} | more
+
+    def finish(*prs, rc=0, **env):
+        return orch(box, 'finish', first, '--allow', MARK, rc=rc, STUB_PRS=json.dumps(prs), **env)
+    out = finish(pr(9, 'other', 'app/old.py'), pr(11, 'me', 'app/café.py'), pr(12, 'me', 'app/none.py'))
+    has(out, 'same files: 2', '#9 T | app/old.py | merges cleanly | NOT YOURS (by other)', '#11 T | app/café.py | merges cleanly\n')
+    assert '#12' not in out and 'spec committed' not in out, out
+    has(finish(pr(13, 'me', 'app/old.py')), 'NOT CHECKED: fetch failed')
+    moved = pr(9, 'me', 'x', files=[{'path': 'x', 'changeType': 'RENAMED'}])
+    for p in (moved, pr(9, 'me', 'x', changedFiles=150)):
+        has(finish(p, STUB_FILES='x\napp/old.py'), '#9 T | app/old.py')
+        has(finish(p), 'PARTLY READ: #9')
+    has(finish(pr(9, 'other', 'app/old.py', headRefName='feat/y', isCrossRepository=True)), '#9 T')
+    assert '#9' not in finish(pr(9, 'me', 'app/old.py', headRefName='feat/y'))
+    has(finish(STUB_NO_LIST='1'), 'NOT CHECKED: gh pr list', 'Required checks on main: ci-global')
+    has(orch(box, 'finish', first, rc=1), 'leftover: app/café.py')
+    has(orch(tree, 'finish', sh('git rev-parse HEAD', tree), rc=1), 'uncommitted: ?? left.log')
+    sh('mkdir -p specs; echo x > specs/x.md; git add specs; git commit -qm spec', tree)
+    has(orch(tree, 'finish', base, rc=1), 'spec committed: specs/x.md')
+    sh(f'git remote set-url origin {tmp}/gone.git', box)
+    has(finish(rc=1), 'git fetch failed')
+    sh(f'git remote set-url origin {tmp}/b.git', box)
+
+    # finish: which workflows start
+    flows = box / '.github/workflows'
+    flows.mkdir(parents=True)
+    for name, on in {'yes-str': 'branches: main', 'no-other': 'branches: [dev]', 'no-ign': 'branches-ignore: [main]', 'no-pign': "paths-ignore: ['**']",
+                     'yes-pign': "paths-ignore: ['app/**']", 'no-neg': "paths: ['app/**', '!app/**']", 'yes-path': 'paths: app/**', 'yes-odd': "paths: ['+x']", 'yes-deep': "paths: ['**/new.py']",
+                     'yes-class': "paths: ['app/[m-o]ew.py']", 'yes-plus': "paths: ['app/new+.py']", 'yes-opt': "paths: ['app/news?.py']",
+                     'no-one': "paths: ['app/ne?.py']", 'no-star': "paths: ['*.py']"}.items():
+        (flows / f'{name}.yml').write_text(f'on: {{pull_request: {{{on}}}}}\njobs: {{}}\n')
+    (flows / 'push.yml').write_text('on: push\n')
+    (flows / 'broken.yml').write_text('on: [\n')
+    (flows / 'called.yml').write_text('on: workflow_call\n# a comment\njobs: {go: {steps: [{run: called-run}]}}\n')
+    (flows / 'main.yml').write_text('on: [push, pull_request]\njobs:\n  c: {uses: ./.github/workflows/called.yml}\n  t:\n    steps:\n      - uses: ./.github/actions/local\n')
+    (box / '.github/actions/local').mkdir(parents=True)
+    (box / '.github/actions/local/action.yml').write_text('runs: {steps: [{run: local-run}]}\n' + 'x: ' + 'y' * 9000 + '\n')
+    out = finish(rc=1)
+    started = {x.split('/')[-1] for x in out.split('\n') if x.startswith('--- ')}
+    assert started == {x.name for x in flows.glob('yes-*')} | {'main.yml', 'called.yml', 'action.yml'}, started
+    has(out, 'called-run', 'local-run', '[... cut at', 'NOT CHECKED: .github/workflows/broken.yml', '.github/workflows/no-other.yml')
+    assert 'a comment' not in out and '.yml, .github/workflows/push.yml' not in out, out
+
+    # context: dependencies, lockfiles and deploy files
+    (box / 'package.json').write_text('{"version": "1"}\n')
+    (box / 'yarn.lock').write_text('x\n')
+    sh('git add -A; git commit -qm deps', box)
+    orch(box, 'context', first)
+    has(yctx.read_text(), 'package.json: +{"version": "1"}', 'yarn.lock changed', '## Deploy and config changes\n\n.github/workflows/broken.yml\n')
+
+    # uv puts the script's own Python first on PATH: the commands must not get it
+    if shutil.which('uv'):
+        (box / 'app/a.py').write_text('A = 9\n')
+        r = subprocess.run(['uv', 'run', '-q', '--script', str(ORCH), 'accept', '--scope', 'app', '--run', 'echo "[$VIRTUAL_ENV]"; command -v python3'],
+                           cwd=box, capture_output=True, text=True, check=False, env={k: v for k, v in os.environ.items() if k != 'VIRTUAL_ENV'} | {'HOME': HOME})
+        assert r.returncode == 0 and '[]' in r.stdout and '/orch-' not in r.stdout, r.stdout + r.stderr
+
     protected_tests(tmp)
     review_findings(tmp)
 print('ok')
