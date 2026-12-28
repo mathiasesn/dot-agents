@@ -216,6 +216,10 @@ class MineSessionsTests(unittest.TestCase):
             ('{"url":"http://host:8080","email":"a@b.com"}', '{"url":"http://host:8080","email":"a@b.com"}'),
             ("curl http://localhost:3000?next=a@b.com", "curl http://localhost:3000?next=a@b.com"),
             ("run `TOKEN=x y`s and `go`", "run `TOKEN [masked]`s and `go`"),
+            ("run `TOKEN: x`s and `b`", "run `TOKEN [masked]`s and `b`"),
+            ("curl http://localhost:$PORT/@vite/client", "curl http://localhost:$PORT/@vite/client"),
+            ("curl http://[::1]:3000/@vite/client", "curl http://[::1]:3000/@vite/client"),
+            ('echo "token=abc"$X\nDelete the "old" one?', 'echo "token [masked]"$X\nDelete the "old" one?'),
             ("curl http://localhost:3000/x@2x.png", "curl http://localhost:3000/x@2x.png"),
             ('{"url":"http://host","path":"a/b@c.com"}', '{"url":"http://host","path":"a/b@c.com"}'),
             ("https://me:s3cret@host/x?mail=a@b.com", "https[masked]host/x?mail=a@b.com"),
@@ -437,6 +441,12 @@ class MineSessionsTests(unittest.TestCase):
             ('url = "?password=" + "my fakevalue1"', "fakevalue1"),
             ("clone https://me:p@fakevalue1@host/x", "fakevalue1"),
             ("clone https://me:p/fakevalue1@host/x", "fakevalue1"),
+            ("ssh://app:2024'fakevalue1@host/x", "fakevalue1"),
+            ('ssh://app:12"fakevalue1@host/x', "fakevalue1"),
+            ('<env value="PASSWORD=my fakevalue1"/>', "fakevalue1"),
+            ("'PASSWORD=my fakevalue1'/bin", "fakevalue1"),
+            ("'PASSWORD=my fakevalue1'x", "fakevalue1"),
+            ('set "password=ab fakevalue1"… then', "fakevalue1"),
             ("the '90s token=Zq9x'fakevalue1", "fakevalue1"),
             ("the '90s token=Zq9x'-fakevalue1", "fakevalue1"),
             ("aws configure set aws_secret_access_key fakevalue1fakevalue1", "fakevalue1"),
@@ -523,6 +533,8 @@ class MineSessionsTests(unittest.TestCase):
     def test_a_long_separator_line_is_masked_fast(self):
         start = time.process_time()  # not the time other programs take
         m.redact("-" * 20_000)
+        m.redact("http://a:b/" * 60_000)
+        m.redact("http://a:" + "b/" * 60_000)
         m.redact("token:\n~~~x~~~\n" * 10_000)
         m.redact("secret_" * 5_000)
         m.redact("token: str[]" * 5_000)

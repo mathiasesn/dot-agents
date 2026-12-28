@@ -121,7 +121,7 @@ class RecallTests(unittest.TestCase):
     def pr(self, number, state="MERGED", branch="", title="", **extra):
         base = {"number": number, "title": title or f"change {number}", "state": state, "isDraft": False, "headRefName": branch or f"b{number}"}
         base |= {"headRefOid": "0" * 40, "updatedAt": "2026-05-01T00:00:00Z", "author": {"login": "me"}, "commits": []}
-        return {**base, "mergeable": "MERGEABLE", "reviewDecision": "", "statusCheckRollup": [{"conclusion": "SUCCESS"}], **extra}
+        return {**base, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "statusCheckRollup": [{"conclusion": "SUCCESS"}], **extra}
 
     def test_only_this_repos_attended_work_in_the_window(self):
         self.log(
@@ -1213,6 +1213,13 @@ class RecallTests(unittest.TestCase):
             with self.subTest(working), mock.patch.object(r, "gh", lambda *a, replies=replies: next(replies, None)):
                 self.assertIn("gh failed: PR state NOT checked", self.recall(live=True)[1])
 
+    def test_the_folder_decides_which_repo_is_read(self):
+        # A git hook sets GIT_DIR.
+        self.log("a", self.row("add it"))
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.other / ".git"), "GIT_WORK_TREE": str(self.other), "GH_REPO": "me/other"}):
+            self.assertIn("# me/app,", self.recall()[1])
+            self.assertEqual(r.run("sh", "-c", "echo $GIT_DIR$GH_REPO$GIT_CONFIG_GLOBAL"), os.devnull)
+
     def test_live_prs_are_yours_or_linked(self):
         mine = [
             self.pr(10, "OPEN", reviewDecision="CHANGES_REQUESTED", statusCheckRollup=[{"state": "FAILURE"}]),
@@ -1233,6 +1240,8 @@ class RecallTests(unittest.TestCase):
         self.assertEqual(out[-1], "- not read, check by hand: #2")
         self.assertIn("#6 merged", r.live_prs(fetched, set(), re.compile("csv"), "2026-06-01")[0])
         self.assertEqual(r.live_prs([], set(), None, "2026-06-01"), ["- none"])
+        for state, shown in (("BEHIND", "mergeable but behind;"), ("BLOCKED", "mergeable but blocked;"), ("UNSTABLE", "mergeable;"), ("DIRTY", "mergeable;")):
+            self.assertIn(shown, r.pr_line(self.pr(1, "OPEN", mergeStateStatus=state)))
         # The slow fields are only asked for where they are shown.
         self.assertNotIn("mergeable", next(c for c in calls if "all" in c)[-1])
 
@@ -1472,7 +1481,7 @@ class RecallTests(unittest.TestCase):
         for raw in (None, "\x1b[1;37m[\x1b[m]", ""):
             with self.subTest(raw), mock.patch.object(r, "run", return_value=raw):
                 self.assertIsNone(GH("pr", "list"))
-        for name in r.COLOUR:
+        for name in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
             os.environ[name] = "1"
             self.assertIsNone(r.run("printenv", name))
         self.assertEqual(r.run("printenv", "CODEX_THREAD_ID"), "codex-current")

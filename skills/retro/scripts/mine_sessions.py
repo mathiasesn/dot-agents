@@ -91,7 +91,7 @@ SECRET = re.compile(
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
     r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
     r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):\d{1,5}[?#,;)\]}])://[^/\s:@]*:(?!\d{1,5}[\"'`>])(?:[^/\s]+|(?!\d{1,5}/)[^\s\"'`<>()]{1,200})@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):\d{1,5}[?#,;)\]}])://[^/\s:@]*:(?!\d{1,5}[\"'`>](?!\w))(?:[^/\s]+|(?!\d{1,5}/)[\w.~%+/=!#*-]+)@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -174,13 +174,15 @@ def value_end(text: str, label: re.Match) -> int:
     # In "x?token=abc" -H "y", the value ends with the string it is in.
     before = text[max(0, start - VALUE_CHARS) : start].rpartition("\n")[2]
     opened = [quote for quote in QUOTED.findall(before) if len(quote) == 1] if re.search("[\"'`]", before) else []
-    # A quote with more of a word after it is part of the value: '90s token=ab'cd. A backtick there starts the next piece of code.
-    closing = re.compile(r"(?<!\\)" + opened[-1] + r"(?:(?<=`)|(?=[\s+.&,;:!?)\]}|<>*\\\"'`]|\Z))").search(text, start + 1, start + VALUE_CHARS) if opened else None
+    # Unless the string starts with the label, a quote with more of a word after it is part of the value: '90s token=ab'cd.
+    # A backtick there starts the next piece of code.
+    whole_string = re.search(r"[\"'`][\w-]*=\Z", before)
+    closing = re.compile(r"(?<!\\)" + opened[-1] + ("" if whole_string else r"(?:(?<=`)|(?![\w-]))")).search(text, start + 1, start + VALUE_CHARS) if opened else None
     limit = closing.start() if closing else len(text)
     if opened and text[start] == opened[-1] and text[start - 1] == "=" and re.compile(r"[\s+.&,;:)\]}|]|\Z").match(text, start + 1):
         # That string ends right after the label: "?token=" + "x".
         end, limit = start + 1, len(text)
-    elif closing and (text[start - 1] == "`" or re.search(r"[\"'`][\w-]*=\Z", before)):
+    elif closing and (text[start - 1] == "`" or whole_string):
         end = limit  # `x y`, "TOKEN=x y"
     elif label[0].startswith("<"):
         return text.index("</", start)

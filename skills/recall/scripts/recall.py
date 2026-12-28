@@ -74,9 +74,9 @@ LINKED_LIMIT = 30
 LOOKUP_LIMIT = 30
 PR_FIELDS = "number,title,state,isDraft,headRefName,headRefOid,updatedAt"
 # Slow to fetch, and only worth it for open PRs.
-OPEN_FIELDS = f"{PR_FIELDS},mergeable,reviewDecision,statusCheckRollup"
-# With these set, gh colours its JSON.
-COLOUR = ("CLICOLOR_FORCE", "GH_FORCE_TTY")
+OPEN_FIELDS = f"{PR_FIELDS},mergeable,mergeStateStatus,reviewDecision,statusCheckRollup"
+# With the first two set, gh colours its JSON. A git hook sets GIT_DIR and the like, which name a repo, as GH_REPO does: the folder decides here.
+UNSET = re.compile(r"CLICOLOR_FORCE|GH_FORCE_TTY|GH_REPO|GIT_(?!CONFIG_).*")
 
 
 @dataclass
@@ -105,7 +105,7 @@ class Session:
 
 
 def run(*cmd: str, cwd=None) -> str | None:
-    env = {name: value for name, value in os.environ.items() if name not in COLOUR}
+    env = {name: value for name, value in os.environ.items() if not UNSET.fullmatch(name)}
     try:
         done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
@@ -877,7 +877,9 @@ def pr_line(pr: dict) -> str:
     if author := (pr.get("author") or {}).get("login"):
         facts.insert(0, f"by {author}")
     if pr["state"] == "OPEN" and "mergeable" in pr:
-        facts += [pr["mergeable"].lower(), (pr["reviewDecision"] or "no review decision").lower().replace("_", " ")]
+        # GitHub can refuse a merge without conflicts: behind its base, or blocked by a rule.
+        state = (pr.get("mergeStateStatus") or "").lower()
+        facts += [pr["mergeable"].lower() + (f" but {state}" if state in ("behind", "blocked") else ""), (pr["reviewDecision"] or "no review decision").lower().replace("_", " ")]
         facts += [f"checks: {', '.join(f'{n} {k}' for k, n in checks.items()) or 'none'}"]
     return f"- #{pr['number']} {pr_state(pr)} [{redact(pr['headRefName'])}] {clean(pr['title'], 100)} ({'; '.join(facts)})"
 
