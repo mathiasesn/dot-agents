@@ -206,13 +206,6 @@ def hook_target(command: str) -> tuple[str, int, list[str]] | None:
     return None
 
 
-def remedy(harness: str, path: Path) -> str:
-    if os.path.islink(path):
-        return "fix or remove that link"
-    var = OVERRIDES.get(harness)
-    return "fix or remove that override" if var and os.environ.get(var) else "move that directory"
-
-
 def under(path: Path, dirs: list[Path]) -> bool:
     return any(path.is_relative_to(d) for d in dirs)
 
@@ -449,6 +442,14 @@ class Syncer:
             links.append((root / "prompts", REPO / "commands"))
         return links
 
+    def remedy(self, harness: str, path: Path) -> str:
+        if os.path.islink(path):
+            return "fix or remove that link"
+        var = OVERRIDES.get(harness)
+        if var and os.environ.get(var) and path == self.root(harness):
+            return "fix or remove that override"
+        return "move that directory"
+
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
         root = self.root(harness)
         var = OVERRIDES.get(harness)
@@ -474,13 +475,22 @@ class Syncer:
                 checkout = other_checkout(d, source)
                 if not checkout:
                     continue
-                leads = (p for p in (*reversed(d.parents), d)
-                         if os.path.islink(p) and not HOME.is_relative_to(p)
-                         and other_checkout(p, source))
-                blame = next(leads, root if override else None)
-                if blame is None and other_checkout(HOME, source) == checkout:
-                    continue  # HOME itself lies in there: a plain folder of its own is safe
-                found = (d, blame or d, "linked to another checkout")
+                home = Path(os.path.realpath(HOME))
+                real = Path(os.path.realpath(d))
+                shares_home = other_checkout(HOME, source) == checkout
+                # A dot-folder of a HOME that lies in there holds none of the checkout's sources.
+                if (shares_home and real != home and real.is_relative_to(home)
+                        and real.relative_to(home).parts[0].startswith(".")):
+                    continue
+                links = [p for p in (*reversed(d.parents), d)
+                         if os.path.islink(p) and not HOME.is_relative_to(p)]
+                blame = next((p for p in links if other_checkout(p, source)), None)
+                if blame is None:
+                    if override and other_checkout(root, "instructions"):
+                        blame = root
+                    else:
+                        blame = links[-1] if shares_home and links else d
+                found = (d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked
@@ -1012,7 +1022,7 @@ class Doctor:
             self.add(
                 "ERROR", h,
                 f"managed links — {reason}: {self.dir_label(h, path)}; "
-                f"{remedy(h, path)} first, then {self.preview(h)}",
+                f"{s.remedy(h, path)} first, then {self.preview(h)}",
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
@@ -1413,7 +1423,7 @@ def main():
     blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
-        f"{level}: {path} is {reason}; {remedy(h, path)}, then preview and sync"
+        f"{level}: {path} is {reason}; {syncer.remedy(h, path)}, then preview and sync"
         for h, _, path, reason in blocked
     ):
         print(line, file=sys.stderr)

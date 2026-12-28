@@ -1604,6 +1604,37 @@ class SyncTest(unittest.TestCase):
                                      f"linked to another checkout: ~/{path}; move that directory first")
                 self.assertEqual(self.tree(clone), before)
 
+        beside = self.tempdir() / "opencode"
+        shutil.copytree(other, beside, symlinks=True)
+        inner = beside / "home"
+        (inner / ".codex").mkdir(parents=True)
+        (inner / ".config").symlink_to(beside.parent)
+        with self.subTest("a link to the folder that holds HOME's checkout"):
+            env = {"HOME": str(inner)}
+            errors = self.refused("--only", "opencode", env=env)
+            self.assertIn(f"{inner / '.config'} is linked to another checkout; fix or remove that link",
+                          errors[0])
+            self.assert_line(self.doctor("--only", "opencode", env=env, rc=1), "ERROR", "opencode",
+                             "linked to another checkout: ~/.config; fix or remove that link first")
+        with self.subTest("an override that names the default place"):
+            env = {"HOME": str(inner), "CODEX_HOME": str(inner / ".codex")}
+            self.sync("--only", "codex", env=env)
+            self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
+        with self.subTest("an override that names HOME, a checkout"):
+            env = {"HOME": str(other), "CODEX_HOME": str(other)}
+            errors = self.refused("--only", "codex", env=env)
+            self.assertIn(f"{other} is linked to another checkout; fix or remove that override",
+                          errors[0])
+        with self.subTest("a checkout below a valid override"):
+            custom = self.tempdir()
+            shutil.copytree(other, custom / "skills", symlinks=True)
+            env = {"CODEX_HOME": str(custom)}
+            errors = self.refused("--only", "codex", env=env)
+            self.assertIn(f"{custom / 'skills'} is linked to another checkout; move that directory",
+                          errors[0])
+            self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
+                             "linked to another checkout: skills; move that directory first")
+
         home_link = self.tempdir() / "home"
         home_link.symlink_to(other)
         for home in (alias / "other", home_link):
