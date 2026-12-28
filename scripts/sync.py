@@ -628,10 +628,13 @@ def git_path(env: dict[str, str], *args: str) -> Path:
 def activate_hooks_unless_customized(env: dict[str, str]):
     # Fails on an invalid .git, where git would fall through to an enclosing repository.
     git(env, "rev-parse", "--resolve-git-dir", ".git")
+    if git(env, "rev-parse", "--is-bare-repository").stdout.strip() != "true":
+        top = git_path(env, "--show-toplevel")
+        if top.resolve() != REPO:
+            raise OSError(f"{REPO} is not the top of a Git checkout, git uses {top}")
     # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
     hooks = git_path(env, "--git-path", "hooks")
-    main_checkout = git_path(env, "--git-common-dir").parent
-    if hooks.resolve() in [(c / ".githooks").resolve() for c in (REPO, main_checkout)]:
+    if hooks.resolve() == (REPO / ".githooks").resolve():
         return
     configured = git(env, "config", "--get", "core.hooksPath", check=False)
     if configured.returncode not in (0, 1):

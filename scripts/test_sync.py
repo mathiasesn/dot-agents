@@ -53,6 +53,15 @@ def write_hook(path):
     path.chmod(0o755)
 
 
+def fake_git(directory, option, code):
+    """A git that fails with code when it is given option."""
+    directory.mkdir()
+    git = directory / "git"
+    git.write_text(f'#!/bin/sh\nfor a; do [ "$a" = {option} ] && exit {code}; done\n'
+                   f'exec "{shutil.which("git")}" "$@"\n')
+    git.chmod(0o755)
+
+
 class SyncTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
@@ -597,13 +606,24 @@ class SyncTest(unittest.TestCase):
                     self.assert_synced(c, warned=False)
                     self.assertEqual(c.git("config", "--local", "--get", "core.hooksPath"), ".githooks")
 
-        with self.subTest("main checkout's .githooks from a linked worktree"):
+        with self.subTest(".githooks beside the common git dir, not in this checkout"):
             c = self.checkout("main-hooks", linked=True)
-            write_hook(c.main / ".githooks" / "pre-commit")
             c.git("config", "core.hooksPath", str(c.main / ".githooks"))
             before = git_state(c.base)
-            self.assert_synced(c, warned=False)
+            self.assert_synced(c, warned=True)
             self.assertEqual(git_state(c.base), before)
+
+        with self.subTest("core.worktree elsewhere"):
+            c = self.checkout("moved-worktree")
+            (c.base / "other").mkdir()
+            c.git("config", "core.worktree", str(c.base / "other"))
+            self.assert_hooks_error(c)
+
+        with self.subTest("failed config lookup"):
+            c = self.checkout("bad-lookup")
+            fake_git(c.base / "bin", "--get", 3)
+            c.env["PATH"] = f"{c.base / 'bin'}{os.pathsep}{os.environ['PATH']}"
+            self.assert_hooks_error(c)
 
         with self.subTest("empty .git nested in a core.bare repository"):
             c = self.checkout("nested-bare")
@@ -1198,12 +1218,8 @@ class GitIdentityHookTest(unittest.TestCase):
     def test_global_email_before_git_2_26(self):
         self.fixture()
         good, foreign = self.commit("good"), self.commit("secretsubject", OTHER)
-        old = self.dir / "old-git" / "git"
-        old.parent.mkdir()
-        old.write_text('#!/bin/sh\nfor a; do [ "$a" = --show-scope ] && exit 129; done\n'
-                       f'exec "{shutil.which("git")}" "$@"\n')
-        old.chmod(0o755)
-        self.env["PATH"] = f"{old.parent}{os.pathsep}{self.env['PATH']}"
+        fake_git(self.dir / "old-git", "--show-scope", 129)
+        self.env["PATH"] = f"{self.dir / 'old-git'}{os.pathsep}{self.env['PATH']}"
         self.g("config", "user.email", OTHER)
         user = f"[user]\n\temail = {ME}\n"
         for case, files in (("include", {".gitconfig": "[include]\n\tpath = id\n", "id": user}),
@@ -1259,6 +1275,32 @@ class GitIdentityHookTest(unittest.TestCase):
         bad = self.commit("secretsubject", OTHER)
         self.g("tag", "-f", "-a", "-m", "mine", "v1")
         self.assert_push_rejected(bare, bad, "--force", "refs/tags/v1")
+
+    def test_pre_push_never_fetches(self):
+        self.fixture()
+        bare = self.add_origin()
+        for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            self.g("config", key, "true", cwd=bare)
+        partial = self.dir / "partial clone"
+        self.g("clone", "-q", "--filter=blob:none", f"file://{bare}", str(partial))
+        self.g("checkout", "-q", "-b", "side")
+        theirs = self.commit("theirs")
+        self.g("push", "-q", "origin", "side")
+        for f in HOOK_FILES:
+            (partial / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / f, partial / f)
+        self.work = partial
+        self.assertIn("git fetch", self.pre_push(self.line(self.commit("mine"), theirs), code=1))
+
+    def test_pre_push_without_git(self):
+        self.fixture()
+        line = self.line(self.commit("good"))
+        tools = self.dir / "tools"
+        tools.mkdir()
+        for name in ("bash", "python3", "dirname", "readlink"):
+            (tools / name).symlink_to(shutil.which(name))
+        self.env["PATH"] = str(tools)
+        self.assertIn("running git failed", self.pre_push(line, code=1))
 
     def test_pre_push_ref_outside_the_fetch_refspec(self):
         self.fixture()
