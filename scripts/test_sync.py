@@ -728,8 +728,10 @@ class HookTest(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_check_skillevaluator(self):
-        (self.repo / "scripts").mkdir()
+        for folder in ("scripts", "commands", "agents", "instructions"):
+            (self.repo / folder).mkdir()
         shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
+        (self.repo / "instructions/AGENTS.md").write_text("See ~/.claude/skills/visible/SKILL.md\n")
         for name in (".hidden", "visible", ".fixtures/nested"):
             skill = self.repo / "skills" / name
             skill.mkdir(parents=True)
