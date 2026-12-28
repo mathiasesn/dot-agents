@@ -3080,6 +3080,43 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', '--submit', state, draft, tok)
     assert code == 1 and 'Stage-only' in text and reviews[-1]['state'] == 'PENDING', text
 
+    # A stage-only round whose creation got no answer stays stage-only, also after another gather.
+    for regather in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        tok = token()
+        fail_on.append('addPullRequestReview')
+        assert 'uncertain' in exits(go, 'post', state, draft, tok)
+        if regather:
+            go('gather', url, dest)
+            tok = token()
+        code, text = go('post', '--submit', state, draft, tok)
+        assert code == 1 and 'Stage-only' in text and not writes and pr['body'] == 'Body', text
+
+    # Nor does submitting it by hand unlock it: with other text (then accepted or followed by a new review) or as approved.
+    for by_hand_body, then in (('My own words.', 'accept'), ('My own words.', 'new review'), (None, 'new review')):
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        tok = token()
+        assert go('post', state, draft, tok)[0] == 6
+        reviews[-1].update(state='COMMENTED', body=by_hand_body or rnd.load(state)['text']['review_body'])
+        go('post', state, draft, tok)
+        go('gather', url, dest)
+        if then == 'accept':
+            assert go('accept', state)[0] == 0
+            write('=== summary\n(accepted)\n=== description\nNew body\n=== log\n{"title": "a"}\n')
+        else:
+            write('=== summary\nAnother review\n=== description\nNew body\n=== log\n{"title": "a"}\n')
+        writes.clear()
+        code, text = go('post', '--submit', state, draft, token())
+        assert code == 1 and 'Stage-only' in text and not writes and pr['body'] == 'Body', (by_hand_body, then, text)
+
+    # Discarding a second review does not unlock the first one, which was submitted by hand.
+    rnd.save(state, {**rnd.load(state), 'pending': 'gone', 'by_hand': {'R1': {}}, 'stage_only': True})
+    assert go('discard', state)[0] == 0 and rnd.load(state)['stage_only'] is True
+
     # A plain rerun after a failed description update does not lock out the approved --submit.
     world(one())
     go('gather', url, dest)

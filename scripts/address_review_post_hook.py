@@ -14,7 +14,8 @@ import shlex
 import sys
 
 # ponytail: matches spelled-out text; a call assembled at runtime (base64, a script file) is not caught.
-GATED = re.compile(r"(?=.*\bround\b)(?=.*(?:--submit\b|submit\s*=|submit_review))", re.DOTALL)
+GATED = re.compile(r"(?=.*\bround\b)(?=.*--submit\b)"
+                   r"|(?=.*(?:\bround\.[a-z]|(?:from|import).*\bround\b(?!\s*\()))(?=.*(?:submit\s*=|submit_review))", re.DOTALL)
 ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 PUNCTUATION = ";&|()<>\n"

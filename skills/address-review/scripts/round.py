@@ -497,8 +497,8 @@ def checkpoints(reviews, me, others, before=None):
 
 
 def stage_only(state):
-    """A round saved before --submit existed was approved for staging only."""
-    return state.get('stage_only', True)
+    """An unfinished round that was approved for staging only, as every round was before --submit existed."""
+    return state.get('stage_only', True) and any(state.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand'))
 
 
 def say_unfinished(old, reviews, is_open=True):
@@ -686,7 +686,7 @@ def gather(arg, dest):
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
-                'stage_only': stage_only(old) and bool(old.get('pending') or old.get('creating') or old.get('submitted')),
+                'stage_only': stage_only(old),
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'by_hand')}})
     # All sessions must see the same atomic replacements, not independent copies of pending IDs.
     if os.path.realpath(path) != checkpoint:
@@ -1211,10 +1211,9 @@ def post(path, draft, approved, submit=False):
         if changed:
             print(f"Submitted replies differ in {', '.join(changed)}. The author restores them on GitHub, or, to keep what is there, run accept.")
             return 1
-    unsent = state.get('pending') or state.get('creating')
-    if submit and stage_only(state) and (unsent or already_sent(state, replies, rest)):
+    if submit and stage_only(state):
         print('NOT READY: this round was started in Stage-only mode and cannot be upgraded to --submit. Finish it without --submit'
-              + (f'; or, {WAY_OUT}, gather and check for fresh approval.' if unsent else '.'))
+              + (f'; or, {WAY_OUT}, gather and check for fresh approval.' if state.get('pending') or state.get('creating') else '.'))
         return 1
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
@@ -1382,7 +1381,7 @@ def discard(path):
     left = next((r for r in reviews if (r['node_id'] == rid if rid else r['state'] == 'PENDING')), None) or (rid and review_node(rid, state['me']))
     if left:
         sys.exit(f"the review is still on GitHub ({left['state']}): {left['html_url']}. The author discards it there first; if it is submitted, run post or accept")
-    state.update(pending=None, creating=False, text=None, round_id=None, stage_only=False)  # no round_id: an old approval must not stage it again
+    state.update(pending=None, creating=False, text=None, round_id=None, stage_only=stage_only(state) and bool(state.get('by_hand')))  # no round_id: an old approval must not stage it again
     save(path, state)
     print('Forgot the unfinished review. If the PR is still open, run gather, then check, and ask again before post.'
           + (' Or run accept to keep only the one submitted by hand.' if state.get('by_hand') else ''))

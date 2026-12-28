@@ -681,6 +681,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "python3 -I round.py post --submit 'unterminated",
             "python3 -c'import round; round.post(1, 2, 3, submit=True)'",
             "python3 -c 'import round; round.submit_review(1, 2, 3)'",
+            "python3 -c 'from round import post; post(1, 2, 3, submit=True)'",
             "python3 round.py post --sub\\mit pr-59.json draft.md tok",
             "# it's\npython3 round.py post --submit pr-59.json draft.md tok\n# don't",
             "echo `python3 round.py post --submit pr-59.json draft.md tok`",
@@ -719,6 +720,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "python3 -I skills/address-review/scripts/round.py discard pr-59.json",
             "git status",
             "python3 test_round.py --submit",
+            "python3 -c 'import x; print(round(1.5)); form(submit=True)'",
         ):
             self.assertEqual(self.run_hook(cmd), "", cmd)
         for raw in ("", "{}", '{"tool_input": null}', '{"tool_input": {"command": null}}', "not json"):
