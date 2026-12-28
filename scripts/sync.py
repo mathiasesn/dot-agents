@@ -51,16 +51,13 @@ CLAUDE_TOOL_MAP = {
     "WebFetch": ["search_web"],
 }
 
-# (script, event, matcher, role)
 CLAUDE_HOOKS = (
     ("git_identity_hook.py", "SessionStart", None, "Git identity hook"),
     ("git_identity_hook.py", "PreToolUse", "Bash", "Git identity hook"),
     ("secret_mention_hook.py", "UserPromptSubmit", None, "Secret mention hook"),
 )
-# What a SessionStart matcher is tested against: how the session started.
 SESSION_SOURCES = ("startup", "resume", "clear", "compact", "fork")
-# Only these event names are printed; anything else in settings.json could be private.
-HOOK_EVENTS = {
+PRINTABLE_HOOK_EVENTS = {
     "ConfigChange", "CwdChanged", "Elicitation", "ElicitationResult", "FileChanged",
     "InstructionsLoaded", "Notification", "PermissionDenied", "PermissionRequest", "PostCompact",
     "PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart",
@@ -70,7 +67,6 @@ HOOK_EVENTS = {
 }
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
-# (file under ~/.claude, what needs it)
 PRIVATE_FILES = (
     ("TASK-CONTEXT.md", "plan-task, orchestrate, full-review, ship-spec, handoff"),
     ("hooks/pr_post_guard.py", _GUARD),
@@ -88,16 +84,14 @@ SHELL_TOKEN = re.compile(
 
 
 def hook_commands(script: str) -> tuple[str, str]:
-    """The registration sync writes for a script, and the legacy one it replaces."""
     path = shlex.quote(str(REPO / "scripts" / script))
     # A missing script must not exit 2: Claude Code reads that as "block every prompt".
     return f"test ! -f {path} || python3 {path}", f"python3 {path}"
 
 
 def shell_words(command: str) -> list[str | None] | None:
-    """Literal words of a command, with || as None; None if the shell would do more than that."""
     words: list[str | None] = []
-    word = None  # the current word, with $HOME or ~ as NUL
+    word = None
     command, pos = command.strip(), 0
     if "\0" in command:
         return None
@@ -156,8 +150,8 @@ def matcher_matches(matcher: object, names: tuple[str, ...]) -> set[str] | None:
     signal.setitimer(signal.ITIMER_REAL, 1)
     try:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # doctor keeps stderr empty
-            # ponytail: Python's re stands in for JavaScript's; the dialects differ at the edges.
+            warnings.simplefilter("ignore")
+            # Python's re stands in for JavaScript's; the dialects differ at the edges.
             return {name for name in names if re.search(matcher, name)}
     except (re.error, OverflowError, RecursionError, TimeoutError):
         return None
@@ -167,14 +161,12 @@ def matcher_matches(matcher: object, names: tuple[str, ...]) -> set[str] | None:
 
 
 def may_launch(path: str, args: list[str]) -> bool:
-    """Whether a directly run program may run one of its arguments, as nice, perl or npx do."""
     if not args:
         return False
     return not has_shebang(path) or any("/" in arg or not arg.startswith("-") for arg in args)
 
 
 def has_shebang(path: str) -> bool:
-    """For a regular file; False when it cannot be read."""
     try:
         with open(path, "rb") as f:
             return f.read(2) == b"#!"
@@ -183,15 +175,10 @@ def has_shebang(path: str) -> bool:
 
 
 def hook_target(command: str) -> tuple[str, int, list[str]] | None:
-    """What a simple hook command runs, if it can be told statically.
-
-    (path, access mode, the arguments when it is run directly).
-    """
     words = shell_words(command)
     if not words:
         return None
     if None in words:
-        # The wrapper sync writes: test ! -f P || python3 P
         if (
             len(words) == 7
             and words[:3] == ["test", "!", "-f"]
@@ -220,7 +207,6 @@ def hook_target(command: str) -> tuple[str, int, list[str]] | None:
 
 
 def remedy(harness: str, path: Path) -> str:
-    """What to do about a path that blocked_dirs blames."""
     if os.path.islink(path):
         return "fix or remove that link"
     var = OVERRIDES.get(harness)
@@ -232,7 +218,6 @@ def under(path: Path, dirs: list[Path]) -> bool:
 
 
 def broken_link(path: Path) -> str | None:
-    """Why path is a link that leads nowhere. Permissions or a file on the way are not that."""
     if not os.path.islink(path):
         return None
     try:
@@ -243,7 +228,6 @@ def broken_link(path: Path) -> str | None:
 
 
 def in_other_checkout(path: Path, source: str) -> bool:
-    """path resolves into a dot-agents checkout other than this one."""
     real = Path(os.path.realpath(path))
     for root in (real, *real.parents):
         if os.path.isdir(root / source) and is_checkout(root):
@@ -252,7 +236,6 @@ def in_other_checkout(path: Path, source: str) -> bool:
 
 
 def is_checkout(root: Path) -> bool:
-    """By the first lines of its sync.py: other repos have a scripts/sync.py too."""
     script = root / "scripts" / "sync.py"
     try:
         if not stat.S_ISREG(os.stat(script).st_mode):
@@ -266,7 +249,7 @@ def is_checkout(root: Path) -> bool:
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
-        self.foreign: list[Path] = []  # directories preview must not propose changes in
+        self.foreign: list[Path] = []
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -315,7 +298,6 @@ class Syncer:
 
     @staticmethod
     def is_stale(link: Path) -> bool:
-        """A link into this repo whose target is gone."""
         target = link.resolve()
         return target.is_relative_to(REPO) and not target.exists()
 
@@ -341,7 +323,6 @@ class Syncer:
 
     @staticmethod
     def same_entry(dst: Path, src: Path) -> bool:
-        """dst is src itself, reached through a linked parent."""
         if dst.name != src.name:
             return False
         try:
@@ -437,7 +418,6 @@ class Syncer:
         }[harness]()
 
     def root(self, harness: str) -> Path:
-        """The directory a harness's links live in."""
         return {
             "antigravity": lambda: HOME / ".agents",
             "claude": self.claude_dir,
@@ -447,7 +427,6 @@ class Syncer:
         }[harness]()
 
     def dir_links(self, harness: str) -> dict[Path, list[tuple[Path, Path]]]:
-        """(destination, source) links in each directory that sync also prunes."""
         sources = {"skills": self.list_skills()}
         if harness in ("claude", "opencode"):
             sources["commands"] = self.list_md("commands")
@@ -458,7 +437,6 @@ class Syncer:
         return {root / sub: [(root / sub / s.name, s) for s in found] for sub, found in sources.items()}
 
     def file_links(self, harness: str) -> list[tuple[Path, Path]]:
-        """(destination, source) links outside those directories."""
         if harness == "antigravity":
             return []
         root = self.root(harness)
@@ -472,15 +450,9 @@ class Syncer:
         return links
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
-        """(directory, path to fix, reason) for the directories sync must not write through.
-
-        A dangling or looping link would crash it, and one into another checkout would have it
-        replace that checkout's files.
-        """
         root = self.root(harness)
         var = OVERRIDES.get(harness)
         override = var and os.environ.get(var)
-        # (directory, the folder a checkout would fill it from), parents first
         dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
         if harness == "antigravity":
             plugin = self.agy_plugin_dir()
@@ -501,7 +473,6 @@ class Syncer:
             else:
                 if not in_other_checkout(d, source):
                     continue
-                # Blame only a link that itself leads there, not one higher up the path.
                 leads = (p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and in_other_checkout(p, source))
                 found = (d, next(leads, root if override else d), "linked to another checkout")
@@ -521,7 +492,6 @@ class Syncer:
         return link.is_symlink() and not link.exists()
 
     def pi_old_roots(self) -> set[Path]:
-        """Checkouts that broken Pi skill links still point into."""
         roots = set()
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
@@ -543,7 +513,6 @@ class Syncer:
 
     @staticmethod
     def harness_mcp(harness: str, servers: dict) -> dict:
-        """The canonical MCP servers in a harness's shape."""
         if harness == "antigravity":
             clean = {
                 name: {k: v for k, v in spec.items() if k in AGY_ALLOWED_MCP_KEYS}
@@ -570,7 +539,6 @@ class Syncer:
         return servers
 
     def agy_agent(self, path: Path) -> tuple[str, bool, dict[str, str], str]:
-        """(name, usable, frontmatter, body) of an agent for the Antigravity plugin."""
         fm, body = self.split_frontmatter(path.read_text())
         name = fm.get("name") or path.stem
         return name, bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)), fm, body
@@ -947,7 +915,6 @@ def os_reason(e: OSError) -> str:
 
 
 def file_problem(path: Path, *, directory: bool = False) -> str | None:
-    """Why path is not a readable regular file (or directory). Never opens it."""
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:
@@ -980,7 +947,6 @@ def link_problem(dst: Path, src: Path) -> str | None:
 
 
 def read_json_object(path: Path) -> tuple[dict | None, str | None]:
-    """(data, problem) without load_json's exit, and without echoing any content."""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
             return None, "not a regular file"
@@ -995,12 +961,10 @@ def read_json_object(path: Path) -> tuple[dict | None, str | None]:
 
 
 class Doctor:
-    """Read-only health report. Findings name repo items and fixed labels, never config values."""
-
     def __init__(self):
-        self.syncer = Syncer(dry_run=True)  # nothing here writes; see _is_broken_link
+        self.syncer = Syncer(dry_run=True)
         self.findings: list[str] = []
-        self.blocked: list[Path] = []  # of the harness being checked
+        self.blocked: list[Path] = []
 
     def add(self, level: str, harness: str, text: str):
         self.findings.append(f"{level} {harness}: {text}")
@@ -1027,7 +991,6 @@ class Doctor:
             elif h != "codex":
                 self.check_configs(h, installed)
         finally:
-            # It depends on nothing above, so a check that fails must not skip it.
             if h == "claude":
                 self.check_private()
 
@@ -1036,7 +999,6 @@ class Doctor:
         return f"preview ./sync.sh --dry-run --only {h}, then ./sync.sh --only {h}"
 
     def check_install(self, h: str) -> bool:
-        """Links and generated files. False when none of them is there."""
         s = self.syncer
         root = s.root(h)
         blocked = s.blocked_dirs(h)
@@ -1127,7 +1089,7 @@ class Doctor:
                 except PermissionError:
                     problems.setdefault("inaccessible", []).append(f"{d.name}/{printable(entry.name)}")
                 except (OSError, RuntimeError):
-                    continue  # a looping link that is not ours
+                    continue
 
         for reason, items in problems.items():
             step = self.preview(h)
@@ -1146,7 +1108,6 @@ class Doctor:
         return installed
 
     def hidden(self, path: Path) -> bool:
-        """Behind a link already reported, so checking it would only add noise."""
         return under(path, self.blocked)
 
     def dir_label(self, h: str, d: Path) -> str:
@@ -1156,7 +1117,6 @@ class Doctor:
         var = OVERRIDES.get(h)
         if var and os.environ.get(var) and root.is_relative_to(d):
             return f"${var}" if d == root else f"a parent of ${var}"
-        # HOME itself, or a link above it.
         return "~" if HOME.is_relative_to(d) else f"~/{d.relative_to(HOME).as_posix()}"
 
     def config_error(self, h: str, label: str, problem: str, step: str | None = None):
@@ -1188,7 +1148,6 @@ class Doctor:
         return data
 
     def canonical_mcp(self, h: str) -> dict | None:
-        """The repo's MCP servers in h's shape, or None when mcp.json is unusable."""
         data, problem = read_json_object(REPO / "mcp.json")
         if data is not None:
             servers = data.get("mcpServers", {})
@@ -1213,7 +1172,7 @@ class Doctor:
                 return
         if expected is None:
             return
-        if h == "antigravity":  # generated: presence only, not freshness
+        if h == "antigravity":
             stale = any(not isinstance(data.get(name), dict) for name in expected)
         else:
             stale = any(data.get(name) != spec for name, spec in expected.items())
@@ -1225,7 +1184,6 @@ class Doctor:
             self.add("PASS", h, "config")
 
     def check_configs(self, h: str, installed: bool):
-        """Pi, OpenCode and Antigravity."""
         before = len(self.findings)
         expected = self.canonical_mcp(h)
         (path,) = self.syncer.json_configs(h)
@@ -1235,7 +1193,7 @@ class Doctor:
             plugin = self.syncer.agy_plugin_dir()
             for name in ("plugin.json", "mcp_config.json"):
                 if self.hidden(plugin / name) or file_problem(plugin / name):
-                    continue  # reported as a generated file
+                    continue
                 label = self.config_label(h, plugin / name)
                 step = f"move it aside, then ./sync.sh --only {h}"
                 data, problem = read_json_object(plugin / name)
@@ -1268,13 +1226,13 @@ class Doctor:
         settings = self.read_config("claude", settings_path, label, required=installed)
         hooks = {} if settings is None else settings.get("hooks", {})
         managed_events = {event for _, event, _, _ in CLAUDE_HOOKS}
-        shaped: dict[str, list] = {}  # by printable event name
+        shaped: dict[str, list] = {}
         bad_events = set() if settings is not None else set(managed_events)
         if not isinstance(hooks, dict):
             self.config_error("claude", label, "wrong type")
             hooks, bad_events = {}, managed_events
         for n, (event, groups) in enumerate(hooks.items(), 1):
-            name = event if event in HOOK_EVENTS else f"event {n}"
+            name = event if event in PRINTABLE_HOOK_EVENTS else f"event {n}"
             if isinstance(groups, list) and all(
                 isinstance(group, dict)
                 and isinstance(group.get("hooks", []), list)
@@ -1315,17 +1273,14 @@ class Doctor:
                 registered = registered or bool(found)
                 if not installed:
                     continue
-                # Sync looks registrations up by command only, so it leaves a wrong one as it is.
                 edit = f"remove that hook from {label}, then ./sync.sh --only claude"
                 names = (matcher,) if matcher else SESSION_SOURCES if event == "SessionStart" else ("",)
                 no_matcher = event == "UserPromptSubmit"  # it ignores any string
-                # (the names it fires on, has an if condition)
                 usable = [
                     (matcher_matches("" if no_matcher and isinstance(m, str) else m, names), conditional)
                     for m, kind, conditional in found
                     if kind == "command"
                 ]
-                # Registrations count together: each may cover only some of the names.
                 always = set().union(*(hit for hit, conditional in usable if hit and not conditional))
                 ever = set().union(*(hit for hit, _ in usable if hit))
                 if not found:
@@ -1387,7 +1342,6 @@ class Doctor:
                         self.add("WARN", "claude", f"{where} — not verified; check what it launches by hand")
 
     def check_private(self):
-        """Files the workflows read from literal ~/.claude, which sync does not provide."""
         base = HOME / ".claude"
         complete = True
         for name, features in PRIVATE_FILES:

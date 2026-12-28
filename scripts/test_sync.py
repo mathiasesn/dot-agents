@@ -557,7 +557,6 @@ class SyncTest(unittest.TestCase):
 
     @contextlib.contextmanager
     def damaged(self, path):
-        """Move path aside so the block can replace it, then put it back."""
         aside = path.with_name(path.name + ".aside")
         path.rename(aside)
         try:
@@ -611,7 +610,6 @@ class SyncTest(unittest.TestCase):
 
         settings = claude / "settings.json"
         original = settings.read_bytes()
-        # Where an added PreToolUse group lands: after however many sync registers.
         added = f"group {len(json.loads(original)['hooks']['PreToolUse']) + 1}"
 
         def with_hooks(change, rc):
@@ -630,7 +628,6 @@ class SyncTest(unittest.TestCase):
         def command(text):
             return {"type": "command", "command": text}
 
-        # A registered private hook that is not there is broken, not merely unavailable.
         with self.subTest("registered private target is missing"):
             lines = with_hooks(add(command("python3 ~/.claude/hooks/pr_post_guard.py")), rc=1)
             self.assert_line(lines, "ERROR", "claude", "user hook", "~/.claude/settings.json",
@@ -690,9 +687,9 @@ class SyncTest(unittest.TestCase):
             f"sh '{gone}/hook.sh'",
             f'python3 "{spaced}/zz-absent.py"',
             f"/usr/bin/env python3 {gone}/a.py",
-            f'"{spaced}/there.py"',  # run directly, but not executable
-            f'python3 "{spaced}"',  # a directory
-            f"python3 {gone}/{chr(0xd800)}.py",  # a path the filesystem cannot encode
+            f'"{spaced}/there.py"',
+            f'python3 "{spaced}"',
+            f"python3 {gone}/{chr(0xd800)}.py",
         ):
             with self.subTest(missing=text):
                 lines = with_hooks(add(command(text)), rc=1)
@@ -731,7 +728,7 @@ class SyncTest(unittest.TestCase):
             command('"$HOOK_RUNNER" --check'),
             command('eval "$(cat somewhere)"'),
             command("test ! -f || || python3 ||"),
-            command(f"test ! -f {gone}/a || python3 {gone}/b"),  # not the wrapper sync writes
+            command(f"test ! -f {gone}/a || python3 {gone}/b"),
             command('python3 "/nonexistent/$OTHER/x.py"'),
             command("python3 #/nonexistent.py"),
             command("python3 \0/nonexistent.py"),
@@ -757,7 +754,6 @@ class SyncTest(unittest.TestCase):
                 self.assert_line(errors, "ERROR", h, "not installed", f"./sync.sh --only {h}")
             self.assertEqual({x.split()[1] for x in lines}, {f"{h}:" for h in harnesses})
 
-        # Selection on an empty home.
         not_installed((), every)
         for h in every:
             with self.subTest(only=h):
@@ -779,7 +775,6 @@ class SyncTest(unittest.TestCase):
         self.assert_line(lines, "ERROR", "claude", "not installed")
         self.assert_line(lines, "ERROR", "claude", "config", "~/.claude/settings.json", "invalid JSON")
 
-        # An override or config of an unselected harness is never looked at.
         self.fresh_home()
         bad = "~nosuchuser_xyz/x"
         unrelated = {"CLAUDE_CONFIG_DIR": bad, "PI_CODING_AGENT_DIR": bad}
@@ -810,7 +805,6 @@ class SyncTest(unittest.TestCase):
                 self.assert_line(lines, "PASS", "opencode", "managed links")
                 self.assertNotIn("nosuchuser", "".join(lines))
 
-        # Each broken harness is reported without hiding the healthy ones.
         for h, link, item in (
             ("antigravity", ".agents/skills/handoff", "skills/handoff"),
             ("claude", ".claude/agents/implementer.md", "agents/implementer.md"),
@@ -848,7 +842,6 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "ERROR", "claude", "managed links", "inaccessible",
                              "workflows/full-review-fanout.js")
 
-        # A second checkout is a mismatch relative to the one invoked.
         with self.subTest("second checkout"):
             other = self.tempdir()
             shutil.copytree(self.repo, other, dirs_exist_ok=True)
@@ -871,7 +864,6 @@ class SyncTest(unittest.TestCase):
                 self.assertNotIn("external-skill", "".join(self.doctor("--only", h)))
                 external.unlink()
 
-        # Generated Antigravity plugin: presence and structure, not freshness.
         plugin = self.home / ".gemini" / "config" / "plugins" / "dot-agents"
         for name, item in (
             ("rules/AGENTS.md", "AGENTS.md"),
@@ -890,7 +882,6 @@ class SyncTest(unittest.TestCase):
             (plugin / "rules" / "AGENTS.md").write_text("older text")
             self.doctor("--only", "antigravity")
 
-        # Config files: each bad shape, without hiding independent checks.
         deep = b"[" * 200_000 + b"]" * 200_000
         configs = (
             ("claude", self.home / ".claude" / "settings.json", "~/.claude/settings.json"),
@@ -975,7 +966,6 @@ class SyncTest(unittest.TestCase):
                                                     f"({event})")), 1, lines)
                 self.assertEqual(self.found(lines, "PASS", "claude", "Git identity hook"), [])
 
-        # Merged MCP entries are compared by equality; unrelated ones are not looked at.
         for h, path, keys in (
             ("claude", claude_json, ("mcpServers",)),
             ("pi", pi_json, ("mcpServers",)),
@@ -1010,14 +1000,12 @@ class SyncTest(unittest.TestCase):
             agy_mcp.write_text(json.dumps({"mcpServers": {}}))
             self.assertTrue(self.found(self.doctor("--only", "antigravity", rc=1), "ERROR", "antigravity"))
 
-        # Agent names and skips follow the generator.
         self.fresh_home()
         (self.repo / "agents" / "file-stem.md").write_text("---\nname: renamed\n---\nbody\n")
         (self.repo / "agents" / "skipped.md").write_text("---\nname: ../skipped\n---\nbody\n")
         self.sync("--only", "antigravity")
         self.doctor("--only", "antigravity")
 
-        # Overrides outside HOME, relative to the caller's directory or to ~.
         self.fresh_home()
         out = self.tempdir()
         (out / "work").mkdir()
@@ -1026,7 +1014,6 @@ class SyncTest(unittest.TestCase):
         self.sync(*only, env=env, cwd=out / "work")
         lines = self.doctor(*only, env=env, cwd=out / "work")
         self.assertEqual(self.errors(lines), [])
-        # Literal ~/.claude references are not covered by a custom root.
         self.assert_line(lines, "WARN", "claude", "ship-spec", "~/.claude/skills/full-review/SKILL.md")
         self.assert_line(lines, "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
         (out / "cc" / "TASK-CONTEXT.md").write_text("x")
@@ -1048,7 +1035,6 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "codex", env={"CODEX_HOME": "~/cx2"})
         self.doctor("--only", "codex", env={"CODEX_HOME": "~/cx2"})
 
-        # #40: parents linked to the sources are a valid installation.
         self.fresh_home()
         (self.home / ".claude").mkdir()
         for name in ("skills", "agents", "commands", "workflows"):
@@ -1056,7 +1042,6 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "claude")
         self.assert_line(self.doctor("--only", "claude"), "PASS", "claude", "managed links")
 
-        # Pi: links broken by moving the checkout are errors, the user's own paths are not.
         self.fresh_home()
         old = self.home / "old-checkout"
         shutil.copytree(self.repo, old)
@@ -1109,7 +1094,6 @@ class SyncTest(unittest.TestCase):
         (repo / ".git" / "info").mkdir(exist_ok=True)
         (repo / ".git" / "info" / "blocked-patterns").write_text("stale mirror\n")
 
-        # Running or importing a hook would leave this marker.
         ran = scratch / "hook-ran"
         inert = f"open({str(ran)!r}, 'w').close()\n"
         for path in (repo / "scripts" / "git_identity_hook.py",
@@ -1144,7 +1128,6 @@ class SyncTest(unittest.TestCase):
         change(settings, hook(f"python3 {out / 'user_hook.py'} CANARY_argument"))
         change(settings, lambda d: d["hooks"].update(CANARY_event=[]))
 
-        # sys.addaudithook sees what the real process tries, however it is spelled.
         launcher = scratch / "launcher.py"
         launcher.write_text(
             "import os, runpy, sys\n"
@@ -1234,7 +1217,6 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "PASS", "pi", "managed links")
 
     def doctor_with_settings(self, change, rc=0):
-        """The claude verdict with settings.json changed, then restored."""
         settings = self.home / ".claude" / "settings.json"
         original = settings.read_bytes()
         data = json.loads(original)
@@ -1249,7 +1231,6 @@ class SyncTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        # 3.9 cannot evaluate "str | None" while loading the file.
         self.assertEqual(module.shell_words.__annotations__["return"], "list[str | None] | None")
 
     def test_doctor_matchers(self):
@@ -1280,7 +1261,6 @@ class SyncTest(unittest.TestCase):
             with self.subTest(not_covering=matcher, event=event):
                 self.assert_line(lines_for(event, matcher, 1), "ERROR", "claude",
                                  "wrong matcher", event)
-        # Not compilable by Python, or too slow for it to decide.
         for matcher in ("(", "[", "(?<a>Bash)", "a{99999999999}", "(|)" * 40 + "x"):
             for event in ("PreToolUse", "SessionStart"):
                 with self.subTest(unverifiable=matcher[:16], event=event):
@@ -1291,7 +1271,6 @@ class SyncTest(unittest.TestCase):
         # Python warns about this one; the warning must not reach stderr.
         lines_for("PreToolUse", "[[a]|Bash", 0)
 
-        # SessionStart registrations are judged together: (matcher, keys of the hook).
         first, rest, cond = ("startup|resume", {}), "clear|compact|fork", {"if": "Bash(foo *)"}
         for registrations, rc, verdict in (
             ((first, (rest, {})), 0, None),
@@ -1325,7 +1304,7 @@ class SyncTest(unittest.TestCase):
         spec.loader.exec_module(module)
         module.matcher_matches("^Bash$", ("Bash",))
         left = signal.getitimer(signal.ITIMER_REAL)[0]
-        signal.setitimer(signal.ITIMER_REAL, 0)  # or a leftover kills the whole run
+        signal.setitimer(signal.ITIMER_REAL, 0)
         self.assertEqual(left, 0)
 
     def test_doctor_switched_off_hooks(self):
@@ -1431,14 +1410,13 @@ class SyncTest(unittest.TestCase):
             (line,) = verdict(f"{script} x")
             self.assertRegex(line, "^WARN .*not verified")
 
-    # (harness, linked path, label when broken, label when it leads into another checkout)
     AGY = ".gemini/config/plugins/dot-agents"
     BLOCKABLE = (
         ("claude", ".claude", "~/.claude", "~/.claude"),
         *(("claude", f".claude/{d}", d, d) for d in ("skills", "commands", "agents", "workflows")),
         ("codex", ".codex", "~/.codex", "~/.codex"),
         ("codex", ".codex/skills", "skills", "skills"),
-        ("pi", ".pi", "~/.pi", None),  # above the root: only a broken link matters
+        ("pi", ".pi", "~/.pi", None),
         ("pi", ".pi/agent", "~/.pi/agent", "~/.pi/agent"),
         ("pi", ".pi/agent/skills", "skills", "skills"),
         ("opencode", ".config", "~/.config", None),
@@ -1451,7 +1429,6 @@ class SyncTest(unittest.TestCase):
         *(("antigravity", p, f"~/{p}", f"~/{p}") for p in (
             AGY, f"{AGY}/rules", f"{AGY}/skills", f"{AGY}/skills/ship-spec", f"{AGY}/agents")),
     )
-    # The source folder another checkout has for a linked path; a root gets the whole checkout.
     OTHER_SOURCE = {"skills": "skills", "commands": "commands", "agents": "agents",
                     "workflows": "workflows", "rules": "instructions", "ship-spec": "skills/handoff"}
 
@@ -1489,7 +1466,6 @@ class SyncTest(unittest.TestCase):
         self.sync()
         installed = self.home
         other = self.other_checkout()
-        # Things a preview would offer to remove if it looked inside the other checkout.
         (other / "skills" / "gone").symlink_to(self.repo / "skills" / "gone")
         (other / "agents" / "theirs.txt").write_text("theirs")
         theirs = self.tree(other)
@@ -1534,9 +1510,8 @@ class SyncTest(unittest.TestCase):
                     self.assertEqual(self.tree(self.home, self.repo), before)
                     self.assertEqual(self.tree(other), theirs)
 
-                    # Removing the link leaves the same state whatever it was: repair once a path.
                     if kind == "dangling":
-                        link.unlink()  # the doctor's step
+                        link.unlink()
                         self.sync(*only)
                         self.assertEqual(self.errors(self.doctor(*only)), [])
 
@@ -1549,15 +1524,14 @@ class SyncTest(unittest.TestCase):
         codex.mkdir()
         claude = self.home / ".claude"
         claude.mkdir()
-        (codex / "skills").symlink_to("../nowhere")  # relative
+        (codex / "skills").symlink_to("../nowhere")
         (claude / "commands").symlink_to("commands")
         before = self.tree(self.home, self.repo)
         errors = self.refused(env=env)
         self.assertEqual(len(errors), 2, errors)
         self.assertEqual(self.tree(self.home, self.repo), before)
-        self.sync("--only", "pi,opencode", env=env)  # unselected harnesses are not looked at
+        self.sync("--only", "pi,opencode", env=env)
 
-        # Nothing installed yet: the blocked link is reported instead of "not installed".
         lines = self.doctor("--only", "codex", rc=1)
         self.assert_line(lines, "ERROR", "codex", "managed links — dangling: skills;")
         self.assert_line(lines, "ERROR", "codex", "managed links — missing: AGENTS.md;")
@@ -1570,13 +1544,13 @@ class SyncTest(unittest.TestCase):
         real = self.tempdir()
         shutil.copytree(other, real / "other")
         (real / "codex").symlink_to(other)
-        alias = self.tempdir() / "alias"  # an unrelated link higher up the path
+        alias = self.tempdir() / "alias"
         alias.symlink_to(real)
         theirs = self.tree(other, nested, real / "other")
-        inside = other / "instructions"  # named directly, no link
+        inside = other / "instructions"
         dangling = self.home / "dangling"
         dangling.symlink_to("nowhere")
-        parent = self.tempdir() / "parent"  # outside HOME, above the directory the override names
+        parent = self.tempdir() / "parent"
         parent.symlink_to("nowhere")
         foreign = self.home / "foreign"
         foreign.symlink_to(os.path.relpath(other, self.home))
@@ -1601,14 +1575,13 @@ class SyncTest(unittest.TestCase):
                 self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: {label};",
                                  f"remove that {noun} first")
                 self.assertNotIn(str(value), "".join(lines))
-                if noun == "link":  # the doctor's step
+                if noun == "link":
                     link.unlink()
                 else:
                     env = {}
                 self.sync("--only", "codex", env=env)
                 self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
 
-        # Without an override, the managed directory is what to move.
         with self.subTest("HOME inside another checkout"):
             env = {"HOME": str(alias / "other")}
             errors = self.refused("--only", "codex", env=env)
@@ -1618,15 +1591,15 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "ERROR", "codex", "~/.codex;", "move that directory first")
         self.assertEqual(self.tree(other, nested, real / "other"), theirs)
 
-        broken = self.tempdir() / "broken"  # the rows above removed their links
+        broken = self.tempdir() / "broken"
         broken.symlink_to("nowhere")
-        for home in (broken, broken / "home"):  # a broken HOME, or one under a broken link
+        for home in (broken, broken / "home"):
             with self.subTest(home=home.name):
                 lines = self.doctor("--only", "codex", env={"HOME": str(home)}, rc=1)
                 self.assert_line(lines, "ERROR", "codex", "managed links — dangling: ~;")
 
     def test_linked_directories_that_stay_valid(self):
-        dotfiles = self.tempdir()  # same folder names as a checkout, but it is not one
+        dotfiles = self.tempdir()
         for name in ("skills", "commands", "agents", "workflows", "instructions", "claude"):
             (dotfiles / name).mkdir()
         claude = self.home / ".claude"
@@ -1634,8 +1607,8 @@ class SyncTest(unittest.TestCase):
         (dotfiles / "claude" / "commands").symlink_to("../commands")
         codex = self.home / ".codex"
         codex.mkdir()
-        (codex / "skills").symlink_to(self.repo / "skills")  # this checkout
-        plain = self.tempdir()  # its own unrelated scripts/sync.py beside matching folders
+        (codex / "skills").symlink_to(self.repo / "skills")
+        plain = self.tempdir()
         for name in ("skills", "scripts"):
             (plain / name).mkdir()
         (plain / "scripts" / "sync.py").write_text("# mine\n")
@@ -1643,7 +1616,7 @@ class SyncTest(unittest.TestCase):
         opencode = self.home / ".config" / "opencode"
         opencode.mkdir(parents=True)
         (opencode / "commands").symlink_to(plain / "commands")
-        piped = self.tempdir()  # reading its scripts/sync.py would block forever
+        piped = self.tempdir()
         for name in ("skills", "scripts"):
             (piped / name).mkdir()
         os.mkfifo(piped / "scripts" / "sync.py")
@@ -1665,7 +1638,6 @@ class SyncTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("PermissionError", result.stderr)
 
-        # Links into a directory that cannot be searched.
         locked = self.home / "locked"
         locked.mkdir()
         for name in ("skills/handoff", "AGENTS.md"):
