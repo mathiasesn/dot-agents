@@ -132,7 +132,10 @@ def tracks_specs(ref='HEAD'):
 def changed(cwd=None):
     """[(status, path)] of uncommitted files, both sides of a rename."""
     rows = git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', cwd=cwd).split('\0')
-    return [(r[:2], r[3:]) for r in rows if r]
+    root = Path(git('rev-parse', '--show-toplevel', cwd=cwd))
+    trees = [f'worktree {root / r[3:-1]}' for r in rows if r.endswith('/')]  # the worktree of another task can be in this one
+    trees = {x for x in trees if x in git('worktree', 'list', '--porcelain').split('\n')} if trees else ()
+    return [(r[:2], r[3:]) for r in rows if r and f'worktree {root / r[3:-1]}' not in trees]
 
 
 def is_new_spec(s, p):
@@ -303,7 +306,7 @@ def start(a):
     base = pick_base(base_name)
     if a.here:
         branch = try_git('branch', '--show-current')
-        if not branch or branch in (base.removeprefix('origin/'), 'main', 'master', 'development'):
+        if not branch or branch in ('main', 'master', 'development', *(x.removeprefix('origin/') for x in (base, *trunks()))):
             sys.exit(f"--here needs a feature branch, not {branch or 'a detached HEAD'}: pass --branch")
         pr = pr_of_branch()
         if pr and pr['state'] != 'MERGED' and author(pr).lower() not in trusted:
@@ -327,8 +330,6 @@ def start(a):
     if twin := next((x for x in git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n') if x != branch and context_file(x) == ctx), None):
         sys.exit(f'the branches {twin} and {branch} would share the context file {ctx}, so nothing was started: '
                  + ('pick another name' if a.branch else 'rename one of them, or delete it if it is no longer needed'))
-    go_on = ('\nThe worktree is made: go on there with --here and the other flags of this call'
-             + (f', --base {shlex.quote(a.base)} too' if a.base else ''))
     if a.here:
         tree = here
     else:
@@ -342,21 +343,29 @@ def start(a):
         if not tree:
             main = Path(git('worktree', 'list', '--porcelain').split('\n')[0].removeprefix('worktree '))
             tree = main / branch
+            if tree.exists():
+                sys.exit(f'{tree} exists already and is not the worktree of {branch}, so nothing was started' + ('' if a.pr else ': pick another name'))
             if not a.pr:
                 if exists(f'refs/heads/{branch}'):
                     sys.exit(f'there is a branch {branch} already: pick another name, or git switch {branch} and start --here')
-                set_aside(ctx)  # first of all: a git hook can stop this run once the branch is made
+                if exists(f'origin/{branch}'):
+                    sys.exit(f'origin has a branch {branch} already: pick another name, or git switch {branch} and start --here (git fetch -p, if it is gone there)')
                 what = ['--no-track', '-b', branch, str(tree), base]
             elif exists(f'refs/heads/{branch}'):
                 what = [str(tree), branch]
             else:  # by its full name: with only the branch, git can take it from another remote
                 what = ['-b', branch, str(tree), f'origin/{branch}']
             if (r := run('git', 'worktree', 'add', '-q', *what)).returncode:
-                sys.exit(f'git worktree add failed: {(r.stderr or r.stdout).strip()}' + (go_on if tree.exists() else ''))
+                why = (r.stderr or r.stdout).strip() or f'exit {r.returncode}'
+                if not tree.is_dir() or git('branch', '--show-current', cwd=tree) != branch:
+                    sys.exit(f'git worktree add failed: {why}')
+                print(f'WARNING: the worktree is made, but a git hook failed: {why}')
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
-        print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20])
-              + (go_on if a.branch else ''))
-        return 1
+        listed = '\n'.join(f'  {s} {p}' for s, p in dirty[:20])
+        if not a.branch:
+            print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n{listed}')
+            return 1
+        print(f'WARNING: a git hook or filter changed files in the new worktree:\n{listed}')
     if a.pr and try_git('rev-parse', '-q', '--verify', f'origin/{branch}') and (r := run('git', 'merge', '-q', '--ff-only', f'origin/{branch}', cwd=tree)).returncode:
         sys.exit(f'{tree} and origin/{branch} have different commits, and this run stops here. Merge or rebase in that worktree, then start again: {r.stderr.strip()[:300]}')
     head = git('rev-parse', 'HEAD', cwd=tree)
@@ -368,7 +377,7 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    if a.new_task:
+    if a.new_task or a.branch:
         set_aside(ctx)
     existed = ctx.exists()
     # Not worked out here which one counts: after a rebase, a merge or a push to the base only the reader can tell.
@@ -379,8 +388,8 @@ def start(a):
               + f'Commits of the branch that are not in {base}, newest first:\n{own or "  none"}\n'
               'Which baseline to use:\n  a new task, or a new round on a PR: HEAD, as above\n  a task you go on with: '
               + (f"{try_git('merge-base', base, head)} if all these commits are of that task, which leaves out what came from {base}. Else " if own else '')
-              + 'the commit before its first one, which can be in the base already\n'
-              'If the context file is about another task, run this again with --here --new-task in the worktree')
+              + 'the commit before its first one, which can be in the base already'
+              + ('\nIf the context file is about another task, run this again with --here --new-task in the worktree' if existed else ''))
     merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block)
     print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
@@ -914,7 +923,7 @@ def main(argv=None):
     s.add_argument('--trust', action='append', default=[], help='email or GitHub login of someone whose code the user says is safe')
     s.add_argument('--keep-session', action='store_true', help='start even when the session is already large')
     s = sub.add_parser('accept')
-    s.add_argument('--scope', nargs='+', action='extend', required=True, help='files, folders or globs the brief allowed')
+    s.add_argument('--scope', nargs='+', action='extend', required=True, help='files, folders or globs of files (packages/*/src/**) the brief allowed')
     s.add_argument('--pending', nargs='+', action='extend', default=[], help='scope of subtasks that are still running in this worktree')
     s.add_argument('--run', action='append', default=[], help='must pass')
     s.add_argument('--red', action='append', default=[], nargs=2, metavar=('CMD', 'TEXT'), help='must fail with this text in its output: a new test before its implementation')

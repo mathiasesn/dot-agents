@@ -382,7 +382,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     note.write_text('OTHER task\n')
     sh('git commit -q --allow-empty -m other', box)
     out = orch(box, 'start', '--here', '--intent', str(note), '--new-task')
-    assert 'Earlier runs' not in out and 'feat-y.md (new' in out, out
+    assert 'Earlier runs' not in out and 'feat-y.md (new' in out and '--new-task' not in out, out
     has((yctx.parent / 'feat-y.md.old').read_text(), 'TASK: top line')
     has(out, ' other\n', 'a new task, or a new round on a PR: HEAD')  # the commits are listed without a record too
     text = yctx.read_text()
@@ -437,17 +437,36 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (trunk / '.git/hooks').mkdir(exist_ok=True)
     (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\necho x > made-by-hook\n')
     (trunk / '.git/hooks/post-checkout').chmod(0o755)
-    out = orch(trunk, 'start', '--branch', 'hooked', '--base', 'main', rc=1)
-    has(out, 'STOP: uncommitted changes', 'go on there with --here and the other flags of this call, --base main too')
-    out = orch(trunk / 'hooked', 'start', '--here', rc=1)
-    assert 'STOP: uncommitted' in out and 'is made' not in out, out
-    (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\necho hook-says-no >&2\nexit 1\n')
+    out = orch(trunk, 'start', '--branch', 'hooked', '--intent', str(note))
+    has(out, 'WARNING: a git hook or filter changed files in the new worktree:\n  ?? made-by-hook\n', 'Baseline: ', 'your intent added')
+    has(orch(trunk / 'hooked', 'start', '--here', rc=1), 'STOP: uncommitted changes')
+    (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\nexit 1\n')
     (trunk / '.git/review-context/failed.md').write_text('old task\n')
-    has(orch(trunk, 'start', '--branch', 'failed', rc=1), 'git worktree add failed: hook-says-no\nThe worktree is made: go on there with --here and the other flags of this call\n')
-    has(orch(trunk / 'failed', 'start', '--here'), 'failed.md (new')
-    (trunk / 'in-the-way').write_text('x')
-    assert 'is made' not in orch(trunk, 'start', '--branch', 'in-the-way/x', rc=1)
+    has(orch(trunk, 'start', '--branch', 'failed'), 'WARNING: the worktree is made, but a git hook failed: exit 1\n', 'Baseline: ', 'failed.md (new')
+    # start --pr with that hook still takes the newest commits
+    sh('git worktree remove --force pr-tree; git branch -f stack stack~1', trunk)
+    has(orch(trunk, 'start', '--pr', '7', STUB_PR=json.dumps(stacked | {'headRefName': 'stack', 'baseRefName': 'main', 'isCrossRepository': False})),
+        'a git hook failed', f"Baseline: {sh('git rev-parse origin/stack', trunk)}")
     (trunk / '.git/hooks/post-checkout').unlink()
+    # start: names that are taken, by a folder or on origin
+    (trunk / 'folder').mkdir()
+    (trunk / '.git/review-context/folder.md').write_text('living task\n')
+    has(orch(trunk, 'start', '--branch', 'folder', rc=1), 'folder exists already and is not the worktree of folder, so nothing was started')
+    assert (trunk / '.git/review-context/folder.md').exists() and not sh('git branch --list folder', trunk)
+    sh('git push -q origin work:theirs; git fetch -q', trunk)
+    has(orch(trunk, 'start', '--branch', 'theirs', rc=1), 'origin has a branch theirs already')
+    # start --here: not on the default branch, and the worktree of another task is not a change
+    sh('git push -q origin work:trunk; git fetch -q; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git switch -q -c trunk', trunk)
+    has(orch(trunk, 'start', '--here', rc=1), 'needs a feature branch, not trunk')
+    sh('git switch -q work', trunk)
+    (trunk / '.git/info/exclude').write_text('')
+    orch(trunk, 'start', '--here')
+    sh('git init -q folder/repo', trunk)
+    out = orch(trunk, 'start', '--here', rc=1)
+    assert '?? folder/repo/' in out and '?? again/' not in out, out
+    shutil.rmtree(trunk / 'folder/repo')
+    (trunk / 'in-the-way').write_text('x')
+    has(orch(trunk, 'start', '--branch', 'in-the-way/x', rc=1), 'git worktree add failed: ')
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
