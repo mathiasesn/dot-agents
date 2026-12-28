@@ -340,9 +340,10 @@ def git_refusal(argv, cwd):
         remote = (words[1:] or ["origin"])[0]
     elif sub == "archive":
         remote = flag(rest, "--remote")
-    if remote not in (None, "origin") and os.path.realpath(
-        os.path.join(cwd, remote.removeprefix("file://"))
-    ) != str(ORIGIN):
+    local = [str(ORIGIN), str(REPO)] if sub == "clone" else [str(ORIGIN)]
+    if remote not in (None, "origin") and (
+        os.path.realpath(os.path.join(cwd, remote.removeprefix("file://"))) not in local
+    ):
         return f"git {sub} from anything but origin"
     if remote and any(a.startswith(("--upload-pack", "--exec")) for a in rest):
         return f"git {sub} with another program"
@@ -378,6 +379,12 @@ NO_DATA = {
     ("workflow", "list"),
     ("workflow", "view"),
     ("repo", "list"),
+    ("release", "list"),
+    ("ruleset", "check"),
+    ("ruleset", "list"),
+    ("ruleset", "view"),
+    ("search", "issues"),
+    ("search", "prs"),
 }
 FIELDS = ("-f", "--raw-field", "-F", "--field")
 API_VALUES = ("-X", "--method", "--jq", "-q", "-H", "--header", "-t", "--template")
