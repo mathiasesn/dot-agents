@@ -13,8 +13,8 @@ Not `uv run`: this runs inside the PR's checkout, and uv would use a uv.toml and
 gather: fast-forwards the checked-out PR branch, prints the work list with the code at each thread, and refreshes the
 PR discussion in the review context file. Exit 3: not your PR. Exit 4: closed or merged. Exit 5: wrong or dirty worktree.
 check: lint and validate the draft. Keep the printed approval token with the version the author approves.
-post: stage the replies in a pending review. With --submit, re-checks GitHub before each write, submits as Comment with
-the frozen summary and hidden checkpoint line, updates the PR description if unchanged on GitHub, reads both back,
+post: stage the replies in a pending review. With --submit, re-checks GitHub before staging, before submitting and before
+updating the description, submits as Comment with the frozen summary and hidden checkpoint line, updates the PR description if unchanged on GitHub, reads both back,
 writes the local log and exits 0. Without --submit, stages only and exits 6 so the author inspects and submits in
 GitHub (and applies any description edit manually), then reruns post to verify and finish the log. Never deletes a
 pending review, pushes, resolves threads or requests reviewers.
@@ -63,6 +63,10 @@ WAY_OUT = 'to start over, the author discards the review on GitHub, then run dis
 SUBMIT_DRIFT = (
     'NOT READY: PR closed or head changed during posting; --submit cannot submit a review staged on an older head or closed PR. '
     f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.'
+)
+DESCRIPTION_DRIFT = (
+    'NOT READY: the PR description changed on GitHub since gather. Nothing submitted. Run gather, redo only "=== description" on the current one, '
+    'then run check and get fresh approval.'
 )
 EDITS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
 pullRequest(number:$n){reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{fullDatabaseId lastEditedAt}}}}}"""
@@ -492,9 +496,15 @@ def checkpoints(reviews, me, others, before=None):
     return since, unseen, ' | '.join(points)
 
 
+def stage_only(state):
+    """A round saved before --submit existed was approved for staging only."""
+    return state.get('stage_only', True)
+
+
 def say_unfinished(old, reviews, is_open=True):
     """Print what the last post left undone, with its draft. True if there was anything."""
     lost = lost_review(old, reviews)
+    or_submit = ' (or post --submit once approved)' if is_open and not stage_only(old) else ''
     if lost:
         print(f'UNFINISHED: {lost_problem(lost)}')
     elif not is_open and (old.get('pending') or old.get('creating')) and not all_staged(old):
@@ -503,13 +513,13 @@ def say_unfinished(old, reviews, is_open=True):
     elif old.get('pending') or old.get('creating'):
         # Only post compares the staged review with GitHub, so only post hands out the body to submit.
         where = 'the review is staged, and not submitted yet' if all_staged(old) else 'the last post stopped half way'
-        how = 'Run check and post (or post --submit once approved) again' if is_open else 'To finish it manually, run check and post again'
+        how = f'Run check and post{or_submit} again' if is_open else 'To finish it manually, run check and post again'
         print(f'UNFINISHED: {where}. {how} with '
               f"its draft, without the quote marks:\n{saved_draft(old['text'])}")
     elif old.get('submitted'):
-        how = 'Run check and post (or post --submit once approved) again' if is_open else 'Run check and post again'
+        how = f'Run check and post{or_submit} again'
         desc_note = ('A revised === description needs fresh approval for post --submit, or can be settled manually in GitHub and dropped.'
-                     if is_open else 'Only a description the user settled themselves can go.')
+                     if or_submit else 'Only a description the user settled themselves can go.')
         print(f'UNFINISHED: the review is out, but post did not finish the round. {how} with this draft, word for word but '
               f"without the quote marks:\n{saved_draft(old['submitted']['text'], replies=False)}\n{desc_note}"
               + (' For a new reply, finish this first, then run gather again for a second review.' if is_open else ''))
@@ -676,7 +686,7 @@ def gather(arg, dest):
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
-                'stage_only': bool(old.get('stage_only')) and bool(old.get('pending') or old.get('creating') or (old.get('submitted') and round_id)),
+                'stage_only': stage_only(old) and bool(old.get('pending') or old.get('creating') or (old.get('submitted') and round_id)),
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'by_hand')}})
     # All sessions must see the same atomic replacements, not independent copies of pending IDs.
     if os.path.realpath(path) != checkpoint:
@@ -914,12 +924,16 @@ def unsent_problems(state, reviews):
     return []
 
 
+def description_moved(state, rest, body):
+    return 'description' in rest and same(body) not in (same(state['pr']['body']), same(rest['description']))
+
+
 def description_problems(state, rest, body, closed=False):
     if 'description' not in rest:
         return []
     # A closed PR can be finished from a checkout that never had its commits.
     bad = lint('description', rest['description'], *([] if closed else ['--sha-check']))
-    if same(body) not in (same(state['pr']['body']), same(rest['description'])):
+    if description_moved(state, rest, body):
         bad.append('the description changed on GitHub since gather: run gather again and redo the edit on the current one, or take "=== description" out if the user settles it themselves. '
                    'Leave the replies and the summary as they are. Show the revised description and ask again before posting')
     return bad
@@ -989,8 +1003,8 @@ def staged_problems(state, replies, rest, pr, now):
               if t['id'] not in replies and not t['isResolved'] and login(t['comments']['nodes'][-1]['author']) != state['me']]
     if 'description' in rest:
         bad += lint('description', rest['description'], *([] if closed else ['--sha-check']))
-        if same(body) not in (same(state['pr']['body']), same(rest['description'])):
-            notes.append('the description changed on GitHub: once the review is submitted, redo the edit on the current one')
+        if description_moved(state, rest, body):
+            notes.append('the description changed on GitHub: run gather and redo the edit on the current one; --submit refuses until then')
     return bad, notes
 
 
@@ -1078,7 +1092,8 @@ def submit_review(path, state, text):
         r = review_node(rid, state['me'])
     if (not r or r['state'] != 'COMMENTED' or login(r.get('user')) != state['me'] or not SEEN.search(r.get('body') or '')
             or same(r['body']) != same(text['review_body']) or submitted_changes(state, r['id'], text, threads)):
-        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub, then rerun post --submit or run accept.')
+        print('NOT READY: submitted review readback did not match the approved draft. Inspect it in GitHub: if its text differs, the author restores '
+              'the approved text. Then rerun post --submit, or run accept to keep what is there.')
         return None
     state.update(submitted={'url': r['html_url'], 'id': r['id'], 'node_id': rid, 'text': text}, pending=None)
     save(path, state)
@@ -1106,6 +1121,9 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
         return None
     if submit and (pr['headRefOid'] != head or pr['state'] != 'OPEN'):
         print(SUBMIT_DRIFT)
+        return None
+    if submit and description_moved(state, rest, pr['body']):
+        print(DESCRIPTION_DRIFT)
         return None
     complete = all_staged(state)
     if state.get('pending'):
@@ -1158,13 +1176,16 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
     if answered(current, replies) != text['answered']:
         print('NOT READY: an answered thread changed during posting. Review left pending: run check')
         return None
-    latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid,state')
+    latest = gh_json('pr', 'view', str(state['n']), '--repo', state['repo'], '--json', 'headRefOid,state,body')
     if (latest['headRefOid'] != head or latest['state'] != 'OPEN') if submit else (
             not still_on_pr(state, head, latest['headRefOid']) or (latest['state'] != 'OPEN' and not complete)):
         if submit:
             print(SUBMIT_DRIFT)
         else:
             print('NOT READY: PR closed or head changed during posting. Review left pending: run gather again')
+        return None
+    if submit and description_moved(state, rest, latest['body']):
+        print(DESCRIPTION_DRIFT)
         return None
     if not submit:
         state['stage_only'] = True
@@ -1179,11 +1200,6 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
 def post(path, draft, approved, submit=False):
     state, replies, rest, rows, _ = read(path, draft, approved)
     require_account(state)  # recovery can skip the normal preflight
-    if submit and state.get('stage_only') and (
-            state.get('pending') or state.get('creating') or already_sent(state, replies, rest)):
-        print('NOT READY: this round was started in Stage-only mode and cannot be upgraded to --submit. '
-              'Finish it without --submit, or discard the pending review and run gather and check for fresh approval.')
-        return 1
     if state.get('pending'):
         by_hand = find_sent(state, snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews"))
         if by_hand:
@@ -1195,6 +1211,11 @@ def post(path, draft, approved, submit=False):
         if changed:
             print(f"Submitted replies differ in {', '.join(changed)}. The author restores them on GitHub, or, to keep what is there, run accept.")
             return 1
+    unsent = state.get('pending') or state.get('creating')
+    if submit and stage_only(state) and (unsent or already_sent(state, replies, rest)):
+        print('NOT READY: this round was started in Stage-only mode and cannot be upgraded to --submit. Finish it without --submit'
+              + (f'; or, {WAY_OUT}, gather and check for fresh approval.' if unsent else '.'))
+        return 1
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
         sent = None  # a new round, or check says why not
@@ -1276,8 +1297,6 @@ def post(path, draft, approved, submit=False):
             print('The review is posted, but the description is NOT updated:\n- ' + '\n- '.join(bad))
             return 1
         if not submit:
-            state['stage_only'] = True
-            save(path, state)
             print('The review is posted, but the description is NOT updated. Ask the author to merge the approved edit manually '
                   'in GitHub, preserving intervening changes. Then rerun post with the same summary to finish the round.')
             return 1

@@ -221,6 +221,7 @@ Symlinks wherever the harness follows them, generated or merged config where it 
 | The text of a command, subagent or instruction file | **Only for Antigravity**, live elsewhere |
 | `mcp.json` | **Yes** |
 | Added or removed a skill, command, subagent or workflow | **Yes**, it links the new and prunes the stale |
+| Added or removed a Claude Code hook | **Yes**, it is registered in `settings.json` |
 
 Not sure? Run it. Sync is idempotent. It only adds and updates MCP servers, so delete a removed
 one from each harness's own config.
@@ -239,7 +240,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
-| **Address-review submit hook** (Claude Code) | Always prompts for confirmation (`permissionDecision: "ask"`) with a preview of the drafted summary and PR description before `round.py post --submit`, even if `python3` or `round.py` is allowlisted |
+| **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
 | **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
 
@@ -268,7 +269,7 @@ Run the full suite locally with `./scripts/check.sh`.
 
 ## 🧩 Before you use it
 
-`sync.sh` installs skills, commands, agents, Claude Code workflows, instructions and MCP servers.
+`sync.sh` installs skills, commands, agents, Claude Code workflows and hooks, instructions and MCP servers.
 It does **not** create the user-specific files some skills read:
 
 - `~/.claude/TASK-CONTEXT.md`

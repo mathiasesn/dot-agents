@@ -179,7 +179,10 @@ with tempfile.TemporaryDirectory() as tmp:
             if a[-1] == 'headRefOid' and 'edit draft' in fail_on:
                 fail_on.remove('edit draft')
                 write('=== reply T1\nChanged\n=== summary\nChanged\n=== description\nChanged')
-            if a[-1] == 'headRefOid,state' and 'close before submit' in fail_on:
+            if a[-1] == 'headRefOid,state,body' and 'edit desc before submit' in fail_on:
+                fail_on.remove('edit desc before submit')
+                pr['body'] = 'Edited before submit'
+            if a[-1] == 'headRefOid,state,body' and 'close before submit' in fail_on:
                 fail_on.remove('close before submit')
                 pr['state'] = 'CLOSED'
             return json.dumps(pr)
@@ -955,7 +958,7 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = approved('post', state, draft)
     assert code == 1 and 'left pending' in text and writes == ['addPullRequestReview', 'ThreadReply']
     text = go('gather', url, dest)[1]
-    assert 'Correction during posting' in text and 'Run check and post (or post --submit once approved) again with' in text
+    assert 'Correction during posting' in text and 'Run check and post again with' in text
     for command in ('check', 'post'):  # gather has seen the correction, but the staged reply has not
         code, text = approved(command, state, draft) if command == 'post' else go('check', state, draft)
         assert code == 1 and 'changed after its reply was staged' in text and 'discard' in text
@@ -2744,11 +2747,17 @@ with tempfile.TemporaryDirectory() as tmp:
     write(submit_full)
     fail_on.append('submit refused')
     assert 'FORBIDDEN' in exits(submit_post)
-    pr['body'] = 'Edited before submit'
+    fail_on.append('edit desc before submit')
+    for _ in range(2):  # changed right before the submit, then found changed at the start
+        code, text = submit_post()
+        assert code == 1 and 'Nothing submitted' in text and not fail_on, text
+    assert reviews[-1]['state'] == 'PENDING' and writes == ['addPullRequestReview', 'ThreadReply']
+    assert not open(log).read() and not rnd.load(state)['done'] and pr['body'] == 'Edited before submit'
+    go('gather', url, dest)
+    write(submit_full.replace('New body', 'Redone body'))
     code, text = submit_post()
-    assert code == 1 and 'description is NOT updated' in text and 'description changed on GitHub' in text, text
-    assert reviews[-1]['state'] == 'COMMENTED' and writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview']
-    assert len(open(log).readlines()) == 1 and not rnd.load(state)['done'] and pr['body'] == 'Edited before submit'
+    assert code == 0 and pr['body'] == 'Redone body' and rnd.load(state)['done'], text
+    assert writes == ['addPullRequestReview', 'ThreadReply', 'submitPullRequestReview', 'updatePullRequest']
 
     open(log, 'w').close()
     world(one())
@@ -3033,10 +3042,36 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = submit_post()
     assert code == 0 and pr['body'] == 'New body' and rnd.load(state)['done'], text
 
+    # A round staged before stage_only was saved counts as stage-only, also after another gather.
+    for regather in (False, True):
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        tok = token()
+        assert go('post', state, draft, tok)[0] == 6
+        rnd.save(state, {k: v for k, v in rnd.load(state).items() if k != 'stage_only'})
+        if regather:
+            assert 'post --submit' not in go('gather', url, dest)[1]
+        code, text = go('post', '--submit', state, draft, tok)
+        assert code == 1 and 'Stage-only' in text and 'discard' in text and reviews[-1]['state'] == 'PENDING', text
+    reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'Stage-only' in text and 'discard' not in text, text
+
+    # A plain rerun after a failed description update does not lock out the approved --submit.
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    tok = token()
+    fail_on.append('desc refused')
+    assert 'GitHub rejected the write' in exits(go, 'post', '--submit', state, draft, tok)
+    assert go('post', state, draft, tok)[0] == 1
+    assert go('post', '--submit', state, draft, tok)[0] == 0 and pr['body'] == 'New body'
+
     # say_unfinished reflects post --submit for staged and submitted rounds.
     with contextlib.redirect_stdout(io.StringIO()) as shown:
-        assert rnd.say_unfinished({'pending': 'p', 'text': {'replies': {'T1': 'Fixed'}, 'summary': 'Done', 'ids': {'T1': 'c1'}}}, [])
-        assert rnd.say_unfinished({'submitted': {'text': {'replies': {}, 'summary': 'Done'}}}, [])
+        assert rnd.say_unfinished({'stage_only': False, 'pending': 'p', 'text': {'replies': {'T1': 'Fixed'}, 'summary': 'Done', 'ids': {'T1': 'c1'}}}, [])
+        assert rnd.say_unfinished({'stage_only': False, 'submitted': {'text': {'replies': {}, 'summary': 'Done'}}}, [])
     msg = shown.getvalue()
     assert 'post --submit' in msg and 'Only a description the user settled themselves can go.' not in msg and 'Before you ask the author to submit it' not in msg, msg
 

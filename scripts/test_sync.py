@@ -431,6 +431,15 @@ class AddressReviewPostHookTest(unittest.TestCase):
             f"cd {self.dir} && ./round.py post --submit pr-59.json draft.md tok",
             "bash -c 'python3 -I round.py post --submit pr-59.json draft.md tok'",
             "R=skills/address-review/scripts/round.py; D=draft.md; J=pr-59.json; F=--submit; python3 -I $R post $F $J $D tok",
+            "export R=round.py; A='--submit pr-59.json draft.md tok'; python3 $R post $A",
+            "echo a\n\npython3 -I round.py post --submit pr-59.json draft.md tok",
+            "git push origin x &&\npython3 -I round.py post --submit pr-59.json draft.md tok",
+            "python3 -I round.py post \\\n  --submit pr-59.json draft.md tok",
+            "python3 -I round.py \\\n  post --submit \\\n  pr-59.json draft.md tok",
+            "bash -lc 'python3 round.py post --submit pr-59.json draft.md tok'",
+            "rtk proxy python3 round.py post --submit pr-59.json draft.md tok",
+            "2>/dev/null nice -n 5 env -i python3 -X dev round.py post --submit pr-59.json draft.md tok",
+            'out="$(python3 round.py post --submit pr-59.json draft.md tok)"',
         ):
             out = self.run_hook(cmd, cwd=self.dir if "cd " not in cmd else Path("/tmp"))
             self.assertTrue(out, cmd)
@@ -449,10 +458,30 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "python3 -I round.py $(echo post --submit) pr-59.json draft.md tok",
             "python3 -c 'import round; round.post(\"a\", \"b\", \"c\", submit=True)'",
             "python3 -I round.py post --submit 'unterminated",
+            "python3 -c'import round; round.post(1, 2, 3, submit=True)'",
+            "# it's\npython3 round.py post --submit pr-59.json draft.md tok\n# don't",
+            "echo `python3 round.py post --submit pr-59.json draft.md tok`",
+            "echo round.py post --submit",
         ):
             out = self.run_hook(cmd)
             self.assertTrue(out, cmd)
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask", cmd)
+
+    def test_preview_is_what_post_publishes(self):
+        def reason(draft, cmd="python3 round.py post --submit pr-59.json draft.md tok"):
+            self.draft.write_text(draft)
+            return json.loads(self.run_hook(cmd))["hookSpecificOutput"]["permissionDecisionReason"]
+        shown = reason("=== summary\nS\n    ```\n=== description\nintro\n=== Results ===\nnumbers\n")
+        self.assertIn("updates PR description", shown)
+        self.assertIn("numbers", shown)
+        self.assertIn("updates PR description", reason("=== summary\r\nS\r\n=== description\r\nD\r\n"))
+        self.assertNotIn("updates PR description", reason("=== summary\nS\n```\n=== description\n```\n"))
+        self.assertIn("x" * 600 + "... [truncated]", reason("=== summary\n" + "x" * 601))
+        self.assertIn("could not be previewed", reason("no markers"))
+        both = "python3 round.py post --submit pr-59.json draft.md tok; python3 -c 'round --submit'"
+        shown = reason("=== summary\nS\n", both)
+        self.assertIn("acme/shop#59", shown)
+        self.assertIn("could not be previewed", shown)
 
     def test_allows_readonly_stage_only_and_unrelated_commands(self):
         for cmd in (
@@ -463,7 +492,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "python3 -I skills/address-review/scripts/round.py accept pr-59.json",
             "python3 -I skills/address-review/scripts/round.py discard pr-59.json",
             "git status",
-            "echo round.py post --submit",
+            "python3 test_round.py --submit",
         ):
             self.assertEqual(self.run_hook(cmd), "", cmd)
         for raw in ("", "{}", '{"tool_input": null}', '{"tool_input": {"command": null}}', "not json"):
