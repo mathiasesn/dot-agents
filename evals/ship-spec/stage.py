@@ -67,7 +67,9 @@ def split(data):
     return match[1], data[match.end() :]
 
 
-def check_prerequisites(command, fixture):
+def check_command(command, fixture):
+    if "disable-model-invocation: true\n" not in command:
+        fail("commands/ship-spec.md is no longer manual-only")
     section = re.search(
         r"^## Prerequisites$(.*?)(?=^## |\Z)", command, re.MULTILINE | re.DOTALL
     )
@@ -79,6 +81,12 @@ def check_prerequisites(command, fixture):
     covered = set(fixture["STANDINS"]) | (set(fixture["DEPS"]) - {"AGENTS.md"})
     if missing := sorted(set(named) - covered):
         fail(f"no copy or stand-in in files/fixture.py for: {', '.join(missing)}")
+
+
+def check_scripts(instructions, staged):
+    named = re.findall(r"scripts/[\w./-]*\w", instructions)
+    if missing := sorted({n for n in named if f"skills/orchestrate/{n}" not in staged}):
+        fail(f"orchestrate names {', '.join(missing)}, which files/fixture.py lacks")
 
 
 def main():
@@ -101,10 +109,11 @@ def main():
 
     command = (REPO / "commands/ship-spec.md").read_bytes()
     frontmatter, body = split(command)
-    if b"disable-model-invocation: true\n" not in frontmatter:
-        fail("commands/ship-spec.md is no longer manual-only")
     fixture = runpy.run_path(str(EVALS / "files/fixture.py"))
-    check_prerequisites(command.decode(), fixture)
+    check_command(command.decode(), fixture)
+    skill = "skills/orchestrate/SKILL.md"
+    if skill in fixture["DEPS"]:
+        check_scripts((REPO / skill).read_text(), fixture["DEPS"])
     exporter = {
         f"exporter/{name}": f"{fixture['EXPORTER']}/{name}"
         for name in fixture["EXPORTER_FILES"]

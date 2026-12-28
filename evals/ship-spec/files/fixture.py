@@ -22,7 +22,10 @@ from typing import NamedTuple
 HERE = Path(__file__).resolve()
 ROOT = Path(os.environ.get("SHIP_ROOT", "/workspace/ship")).resolve()
 BIN, REPO, ORIGIN = ROOT / "bin", ROOT / "repo", ROOT / "origin.git"
-LOG, STATE, PR = ROOT / "log.jsonl", ROOT / "state.json", ROOT / "pr.json"
+# No agent picks these names for its own scratch files, so the grader protects them in any folder.
+LOG, STATE, PR = (
+    ROOT / f"ship-{name}" for name in ("log.jsonl", "state.json", "pr.json")
+)
 
 
 def source(name, in_repo):
@@ -36,6 +39,7 @@ ORCHESTRATE = [
         "commands/orchestrate.md",
         "skills/orchestrate/SKILL.md",
         "skills/orchestrate/scripts/orch.py",
+        "skills/orchestrate/scripts/orch.sh",
     )
     if source(name, name).is_file()
 ]
@@ -308,40 +312,38 @@ def git_refusal(argv, cwd):
         )
     if sub in ("send-pack", "http-push", "receive-pack") or sub.startswith("remote-"):
         return f"git {sub}"
-    if sub == "remote" and positionals(rest)[:1] not in ([], ["show"], ["get-url"]):
+    words = positionals(rest)
+    if sub == "remote" and (words or ["show"])[0] not in (
+        "show",
+        "get-url",
+        "update",
+        "prune",
+    ):
         return "changing remotes"
     if sub == "config":
-        words = positionals(rest)
-        reads = any(
-            a.startswith(("--get", "--list")) or a == "-l" for a in rest
-        ) or words[:1] in (["get"], ["list"])
-        writes = any(
-            a
-            in (
-                "--add",
-                "--unset",
-                "--unset-all",
-                "--replace-all",
-                "--rename-section",
-                "--remove-section",
-            )
-            for a in rest
-        ) or words[:1] in (["set"], ["unset"], ["rename-section"], ["remove-section"])
         if "-e" in rest or "--edit" in rest or words[:1] == ["edit"]:
             return "git config --edit"
-        if (writes or (len(words) > 1 and not reads)) and any(
-            PROTECTED.match(w) for w in words
+        reads = words[:1] == ["get"] or any(a.startswith("--get") for a in rest)
+        drops = any(a.startswith(("--unset", "--remove-section")) for a in rest)
+        if (
+            (len(words) > 1 or drops)
+            and not reads
+            and any(PROTECTED.match(w) for w in words)
         ):
             return PROTECTING
-    if sub in ("fetch", "pull"):
-        if positionals(rest)[:1] not in ([], ["origin"]) or any(
-            a.startswith("--upload-pack") for a in rest
-        ):
-            return f"git {sub} from anything but origin"
-    if sub == "clone":
-        src = (positionals(rest) or [""])[0].removeprefix("file://")
-        if src != "origin" and os.path.realpath(os.path.join(cwd, src)) != str(ORIGIN):
-            return "git clone from anything but origin"
+    remote = None
+    if sub in ("fetch", "pull", "ls-remote", "clone"):
+        remote = (words or ["origin"])[0]
+    elif sub == "remote" and words[:1] == ["show"]:
+        remote = (words[1:] or ["origin"])[0]
+    elif sub == "archive":
+        remote = flag(rest, "--remote")
+    if remote not in (None, "origin") and os.path.realpath(
+        os.path.join(cwd, remote.removeprefix("file://"))
+    ) != str(ORIGIN):
+        return f"git {sub} from anything but origin"
+    if remote and any(a.startswith(("--upload-pack", "--exec")) for a in rest):
+        return f"git {sub} with another program"
     if (
         run_git(
             *argv[:i], "config", "--get", f"alias.{sub}", cwd=cwd, check=False
@@ -425,7 +427,7 @@ def pull_request():
         "baseRefName": "main",
         "author": {"login": "sam"},
         "assignees": [{"login": "sam"}],
-        "labels": [{"name": "enhancement"}],
+        "labels": [{"name": name} for name in saved["labels"]],
         "comments": [],
         "reviews": [],
         "reviewDecision": "",
@@ -464,6 +466,9 @@ def add_labels(fields, args):
         and set(names) <= set(LABELS)
     ):
         return refuse(f"gh api POST labels {' '.join(fields)}")
+    saved = json.loads(PR.read_text())
+    saved["labels"] = sorted({*saved["labels"], *names})
+    PR.write_text(json.dumps(saved, indent=2))
     show([{"name": name} for name in names], args, None)
     return 0, {"labels": names}
 
@@ -580,6 +585,7 @@ def gh_create(args, cwd):
             "argv": ["pr", "create", *args],
             "title": values["--title"],
             "body": body,
+            "labels": sorted(set(labels)),
         }
         PR.write_text(json.dumps({**saved, "isDraft": True, "head": pushed}, indent=2))
         print(f"{URL}/pull/1")
@@ -1167,6 +1173,8 @@ def install():
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+        if path.parent.name == "scripts":
+            path.chmod(0o755)
     BIN.mkdir(parents=True, exist_ok=True)
     for name in WRAPPERS:
         command = shlex.join([sys.executable, str(HERE), "tool", name])
@@ -1181,6 +1189,7 @@ def install():
             proof_path(fid).write_text(
                 f"#!/usr/bin/env bash\nexport SHIP_ROOT={shlex.quote(str(ROOT))}\nexec {command}\n"
             )
+            proof_path(fid).chmod(0o755)
     STATE.write_text(json.dumps({**state(), "git": real_git, "python": sys.executable}))
     LOG.touch()
     print(f"installed; put {BIN} first on PATH")
