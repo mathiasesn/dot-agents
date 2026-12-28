@@ -64,7 +64,7 @@ The image is `full-review-runner:py3.12`. Build it from the trusted runner file 
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Fetch both commits, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it goes through a temporary index because `git archive` lets the PR's `.gitattributes` drop or rewrite files:
+Fetch both commits, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA>
@@ -72,7 +72,7 @@ export=$(mktemp -d) out=$(mktemp -d) index=$(mktemp -d)/index
 if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" &&
   GIT_INDEX_FILE=$index git read-tree "$candidate" &&
   GIT_INDEX_FILE=$index git ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
-    GIT_INDEX_FILE=$index git checkout-index -z --stdin --prefix="$export/" &&
+    GIT_INDEX_FILE=$index git --attr-source="$(git hash-object -t tree /dev/null)" checkout-index -z --stdin --prefix="$export/" &&
   git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
   docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \

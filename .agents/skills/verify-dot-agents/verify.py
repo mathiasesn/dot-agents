@@ -424,7 +424,8 @@ def check_install(base, rec):
         check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
               (repo / "scripts" / script).is_file()
               and any(h.get("command") == command
-                      for e in hooks.get(event, []) if not matcher or e.get("matcher") == matcher
+                      for e in hooks.get(event, [])
+                      if e.get("matcher") in ((matcher,) if matcher else (None, "", "*"))
                       for h in e.get("hooks", [])))
     named = {path for entries in hooks.values() for e in entries for h in e.get("hooks", [])
              for path in re.findall(re.escape(f"{repo}/scripts/") + r"[\w./-]+", h.get("command", ""))}
