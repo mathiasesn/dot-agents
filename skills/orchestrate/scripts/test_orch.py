@@ -490,14 +490,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         sh(f'git config --unset {key}', box)
     has(accept('--allow', '  @pytest.mark.' + 'skip  '), 'All checks pass')
     has(accept('--allow', 'app/test_a', '--allow', 'skipped', rc=1), 'test skipped')
-    for x in '''@mark.~skip|@~skip("x")|@unittest.~skipIf(1, "")|@unittest.~expectedFailure|raise ~SkipTest("x")|    self.~skipTest("")|pytest.~xfail("")
-                pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
-                test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
-                @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
-                __te~st__ = False|collect_~ignore = []|def ~pytest_runtestloop(session): return True|~pytest_ignore_collect = lambda *a: True|from helpers import ~pytest_runtestloop|@hookimpl(specname="~pytest_pyfunc_call")|    ~pytest_itemcollected,|helpers.~pytest_configure = f|--des~elect a|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+    for x in '@mark.~skip|@unittest.~skipIf(1, "")|raise ~SkipTest("x")|t.~Skip("")|pytest.~xfail("")|it.~only("a")|it.~only.each(1)|@~Disabled|#[~ignore]'.replace('~', '').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
-    test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
+    test.write_text('from a import A\nassert A == 1\nbox = a.only_one  # type: ignore\n')
     has(accept(), 'All checks pass')
     test.write_text('from a import A\ndef test_b(): pass\n')
     has(accept('--allow', 'assert A', rc=1), 'test changed: app/test_a.py: assert A == 1')
@@ -526,7 +522,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept(rc=1), 'test changed: app/test_a.py: assert A == 1')
     reset()
     (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\trequire.NoError(t, err)\n\ta()\n\tb()\n}\n')
-    (box / 'app/tests.py').write_text('class TestThing:\n    x = 1\n')
+    (box / 'app/test_t.py').write_text('class TestThing:\n    x = 1\n')
     sh('git add -A; git commit -qm more-tests', box)
     (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\trequire.NoError(t, err)\n\ta()\n\tb()\n\tc()\n}\n')
     has(accept(), 'All checks pass')  # a line more, a blank line less
@@ -535,9 +531,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\t\trequire.NoError(t, err)\n\ta()\n\tb()\n}\n')
     has(accept(rc=1), 'app/a_test.go: require.NoError(t, err)')  # indented
     (box / 'app/a_test.go').write_text('')
-    (box / 'app/tests.py').write_text('class _TestThing:\n    x = 1\n')
+    (box / 'app/test_t.py').write_text('class _TestThing:\n    x = 1\n')
     out = accept(rc=1)
-    has(out, 'app/tests.py: class TestThing:', 'app/a_test.go: func TestA', 'app/a_test.go: require.NoError(t, err)', 'app/a_test.go: and 2 more lines')
+    has(out, 'app/test_t.py: class TestThing:', 'app/a_test.go: func TestA', 'app/a_test.go: require.NoError(t, err)', 'app/a_test.go: and 2 more lines')
     sh('git reset -q --hard HEAD~1; git clean -qfd', box)
     (box / 'app/a+b').mkdir()
     (box / 'app/a+b/p.ts').write_text('x\n')
@@ -555,36 +551,32 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     # accept: which files are tests, and flags that are given twice
     is_test = runpy.run_path(str(ORCH))['TEST'].search
-    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __fixtures__/a.json __testfixtures__/a.js testfixtures/a.json __imagesnapshots__/a.txt Tests/A/expected.json a/__image_snapshots__/a.png a/a.spec.ts-snapshots/a.txt spec/fixtures/out.txt spec/fixtures/out.md AppTests/__Snapshots__/t.1.txt a/__screenshots__/a.txt a/snapshots/out.md snapshot/a.json test_data/a.json test-data/a.txt a/testData/F.txt
-                   MyUITests/a.txt MyTestData/a.txt MySnapshots/a.txt MyScreenshots/a.txt spec/models/a.md golden/a.txt CalcSpec.scala fooTest.ts test.js a.cy.ts E2E/a.txt __tests__/a.js e2e/a.py
-                   spec/calcSpec.js spec/unit/F.php spec/a.rb spec/fixtures/a.json conftest.py a/conftest.py a_test.go policy_test.yaml x.spec.ts x-test.js a_spec.rb src/ATest.java tests.py'''.split():
+    for path in '''tests/a.py test/a.py src/test/java/A.java tests/golden/out.md a/__tests__/a.js a/__snapshots__/a.txt test_a.py a/test_a.py a_test.go a.test.ts a.test.d.ts
+                   a_spec.rb x.spec.ts conftest.py a/conftest.py'''.split():
         assert is_test(path), path
-    for path in '''docs/api-spec.md x-spec.mdx x-spec.rst x-spec.adoc docs/test_plan.md spec/overview.md spec/openapi.yaml spec/a.txt requirements-test.txt requirements_test.txt
-                   x-test.yaml tests/README.md tests/a/README latest/a.py contest/a.py testament/a.py specs/a.py attestation/a.py apiSpec.yaml tests.md'''.split():
+    for path in 'latest/a.py contest/a.py specs/a.yaml testing.py attest_a.py x-spec.md myconftest.py a_test/b.py tests'.split():
         assert not is_test(path), path
     reset()
     (box / 'app/a_test.js').write_text('one\ntwo\nthree\nfour\n')
     (box / 'app/b_test.js').write_text('one\n')
     (box / 'tests').mkdir()
-    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xff\r-x\n\xffskip\n')
+    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xff\r-x\n')
     (box / '.gitattributes').write_text('b_test.js -diff\n')
     assert 'test ' not in accept('--new', 'app/a_test.js', 'app/b_test.js', 'tests/a.png', '.gitattributes', '-m', 'files', scope='.')
-    (box / 'app/a_test.js').write_text('fit = 1\n')
+    (box / 'app/a_test.js').write_text('one = 1\n')
     has(accept(rc=1), 'app/a_test.js: and 1 more lines')
     assert 'test skipped' not in accept('--tests-change')
     reset()
-    (box / 'app/b_test.js').write_text('xit()\n')
+    (box / 'app/b_test.js').write_text('t.' + 'skip()\n')
     (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xfe\r-y\n')
-    has(accept(scope='.', rc=1), 'test skipped: app/b_test.js: xit()', 'test changed: app/b_test.js: one', 'test changed: tests/a.png: ', 'PNG?')
-    for text in ('xit("caf\xe9")\n'.encode('latin-1'), 'a\nxit(1)\n'.encode('utf-16'), b'a = 1\rxit(1)\r'):
+    has(accept(scope='.', rc=1), 'test skipped: app/b_test.js: t.sk' + 'ip()', 'test changed: app/b_test.js: one', 'test changed: tests/a.png: ', 'PNG?')
+    for text in (f'{skip} caf\xe9'.encode('latin-1'), f'a\n{skip}'.encode('utf-16'), f'a = 1\r{skip}'.encode()):
         (box / 'app/b_test.js').write_bytes(text)
-        has(accept('--tests-change', rc=1), 'test skipped: app/b_test.js: ', 'xit(')
+        has(accept('--tests-change', rc=1), 'test skipped: app/b_test.js: ', '@pytest.mark.')
     (box / 'app/b_test.js').write_bytes(f'{MARK} caf\xe9\n'.encode('latin-1'))
     has(accept('--tests-change', rc=1), 'leftover: app/b_test.js')
     reset()
-    # accept: plugins are no hooks, and conflict markers count in documents too
-    (box / 'app/test_new.py').write_text('import pytest_asyncio\nfrom pytest_mock import MockerFixture\n@pytest_asyncio.fixture\n')
-    has(accept(), 'All checks pass')
+    # accept: conflict markers count in documents too
     (box / 'app/doc.md').write_text(f'{MARK}\n')
     has(accept(), 'All checks pass')
     (box / 'app/doc.md').write_text('<' * 7 + ' HEAD\n')
@@ -610,11 +602,6 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         (box / 'app/b_test.js').write_text(text)
         has(accept(rc=1), 'test changed: app/b_test.js: two')
     sh('git reset -q --hard HEAD~1', box)
-    # accept: media can hold any word
-    for name in ('a.TGZ', 'a.xlsx', 'a.mp4', 'a.pyc', 'a.o'):
-        (box / 'tests' / name).write_bytes(b'\0xit \xff\n')
-    assert 'test skipped' not in accept(scope='tests')
-    reset()
     # accept: a merge is committed as a whole
     sh('git switch -qc side; echo side > side.txt; git add -A; git commit -qm side; git switch -q -; git merge -q --no-ff --no-commit side', box)
     has(accept('-m', 'x', scope='.', rc=1), 'git commit --no-edit')

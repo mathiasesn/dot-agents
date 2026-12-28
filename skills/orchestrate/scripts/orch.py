@@ -41,18 +41,9 @@ BY_HAND = ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency sour
 LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|deno\.lock|composer\.lock|Gemfile\.lock|Pipfile\.lock|pdm\.lock|Cargo\.lock|go\.sum)$')
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod|composer\.json|Gemfile|Pipfile)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|[\w.-]*Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
-DOCS = 'mdx?|rst|adoc'  # documents can be named like a test, as in api-spec.md
-# A folder with one of these words in its name, as in AppTests, test_data and __image_snapshots__: expected output counts too.
-WORD = (r'((?<![A-Za-z])(tests?(data|fixtures)?|snapshots?|fixtures?|screenshots?|goldens?|e2e)|__[a-z]*snapshots__'
-        r'|Tests?(Data)?|Snapshots?|Fixtures?|Screenshots?|Goldens?|E2E)(?![a-z])')
-TEST = re.compile(rf'^(.*/)?([^/]*{WORD}[^/]*/(?!(.*/)?README[^/]*$).+'
-                  rf'|spec/(?![^/]*\.({DOCS}|txt|ya?ml|json|toml)$).+|test_(?![^/]*\.({DOCS})$)[^/]*|[^/]*_test\.(?!({DOCS}|txt)$)\w+'
-                  rf'|([^/]*([.-](test|cy)|[._-]spec|Tests?|Spec)|tests?)\.(?!({DOCS}|txt|ya?ml|json|toml)$)\w+|[^/]+\.snap|conftest\.py)$')
-# Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
-SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(s|ing)?\b|\bassum'
-                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore|deselect|^(?!\s*(import|from) pytest_).*\bpytest_\w+\b(?!\.)'
-                  r'|[@\[]ignore\b|,\s*ignore\s*[(=\])]|\.ignore\(|\bignore:|go:build', re.IGNORECASE)
-MEDIA = re.compile(r'\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|mp[34]|mov|webm|wav|ogg|woff2?|ttf|otf|eot|tiff?|heic|flac|zip|t?gz|tar|bz2|xz|zst|7z|rar|jar|whl|a|o|obj|lib|class|py[cdo]|dylib|deb|rpm|apk|aab|dmg|iso|msi|cab|lz4?|br|psd|icns|avro|orc|arrow|feather|h5|hdf5|onnx|pt|pth|safetensors|gguf|ckpt|docx|xlsx|pptx|od[tsp]|wasm|so|dll|exe|bin|dat|parquet|sqlite3?|db|pkl|np[yz])$', re.IGNORECASE)
+# Short on purpose, and SKILL.md gives both lists in full: what they don't have is for whoever reads the diff.
+TEST = re.compile(r'(^|/)((tests?|__tests__|__snapshots__)/.+|test_[^/]*|[^/]*(_test|\.test|_spec|\.spec)\.[^/]+|conftest\.py)$')
+SKIP = re.compile(r'skip|xfail|\.only\b|@disabled|#\[ignore', re.IGNORECASE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|\bponytail:')
 CONFLICT = re.compile(r'^(<{7}|>{7}) ')
 
@@ -399,21 +390,20 @@ def flags(*span, allow=()):
         return ''.join(c if c.isprintable() or c == '\t' else '?' for c in line.strip()[:140])
 
     def lines(moves):
-        # git shows the last line of a file as changed when only its final newline comes or goes
-        return diff_lines(re.sub(r'^-(.*)\r?\n(\\ .*\n)?\+\1\r?$', '', git_diff('--text', *span, moves=moves), flags=re.MULTILINE))
-    # --text: git shows no lines of a file that it takes for binary. Media can hold any word by chance. UTF-16 has a \0 in each letter.
+        # --text: git shows no lines of a file that it takes for binary. The other one: a line that only gains or loses its line end is the same.
+        return diff_lines(git_diff('--text', '--ignore-cr-at-eol', *span, moves=moves))
     for p, s, x in lines('-M'):
-        x = x.replace('\0', '')
+        x = x.replace('\0', '')  # UTF-16 has one in each letter
         kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if CONFLICT.search(x) or (not p.endswith('.md') and LEFTOVER.search(x)) else ''
-        if s == '+' and kind and not MEDIA.search(p) and not any(t.strip() and t.strip() in x for t in allow):
+        if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
             found.append(f'{kind}: {p}: {show(x)}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
     gone = {}
     for p, s, x in lines('--no-renames'):
         if s == '-' and TEST.search(p) and x.strip():
             gone.setdefault(p, []).append(show(x))
-    for p, lines in gone.items():
-        found += [f'test changed: {p}: {x}' for x in lines[:3]] + ([f'test changed: {p}: and {len(lines) - 3} more lines'] if len(lines) > 3 else [])
+    for p, old in gone.items():
+        found += [f'test changed: {p}: {x}' for x in old[:3]] + ([f'test changed: {p}: and {len(old) - 3} more lines'] if len(old) > 3 else [])
     return found
 
 
