@@ -206,11 +206,8 @@ def hook_target(command: str) -> tuple[str, int, list[str]] | None:
     return None
 
 
-def remedy(harness: str, path: Path) -> str:
-    if os.path.islink(path):
-        return "fix or remove that link"
-    var = OVERRIDES.get(harness)
-    return "fix or remove that override" if var and os.environ.get(var) else "move that directory"
+def remedy(path: Path) -> str:
+    return f"fix or remove that {'link' if os.path.islink(path) else 'override'}"
 
 
 def under(path: Path, dirs: list[Path]) -> bool:
@@ -474,8 +471,12 @@ class Syncer:
                 if not in_other_checkout(d, source):
                     continue
                 leads = (p for p in (*reversed(d.parents), d)
-                         if os.path.islink(p) and in_other_checkout(p, source))
-                found = (d, next(leads, root if override else d), "linked to another checkout")
+                         if os.path.islink(p) and not HOME.is_relative_to(p)
+                         and in_other_checkout(p, source))
+                blame = next(leads, root if override else None)
+                if blame is None:  # HOME itself lies in there: a plain folder of its own is safe
+                    continue
+                found = (d, blame, "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked
@@ -1003,11 +1004,11 @@ class Doctor:
         root = s.root(h)
         blocked = s.blocked_dirs(h)
         self.blocked = [d for d, _, _ in blocked]
-        for d, path, reason in blocked:
+        for _, path, reason in blocked:
             self.add(
                 "ERROR", h,
-                f"managed links — {reason}: {self.dir_label(h, d)}; "
-                f"{remedy(h, path)} first, then {self.preview(h)}",
+                f"managed links — {reason}: {self.dir_label(h, path)}; "
+                f"{remedy(path)} first, then {self.preview(h)}",
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
@@ -1405,16 +1406,16 @@ def main():
     for h in targets:
         for path in syncer.json_configs(h):
             syncer.load_json(path)
-    blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
+    blocked = [found for h in targets for found in syncer.blocked_dirs(h)]
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
-        f"{level}: {path} is {reason}; {remedy(h, path)}, then preview and sync"
-        for h, _, path, reason in blocked
+        f"{level}: {path} is {reason}; {remedy(path)}, then preview and sync"
+        for _, path, reason in blocked
     ):
         print(line, file=sys.stderr)
     if blocked and not args.dry_run:
         raise SystemExit(1)
-    syncer.foreign = [d for _, d, _, reason in blocked if reason.endswith("checkout")]
+    syncer.foreign = [d for d, _, reason in blocked if reason.endswith("checkout")]
 
     if not args.dry_run and (REPO / ".git").exists():
         try:

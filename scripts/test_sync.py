@@ -1412,22 +1412,21 @@ class SyncTest(unittest.TestCase):
 
     AGY = ".gemini/config/plugins/dot-agents"
     BLOCKABLE = (
-        ("claude", ".claude", "~/.claude", "~/.claude"),
-        *(("claude", f".claude/{d}", d, d) for d in ("skills", "commands", "agents", "workflows")),
-        ("codex", ".codex", "~/.codex", "~/.codex"),
-        ("codex", ".codex/skills", "skills", "skills"),
-        ("pi", ".pi", "~/.pi", None),
-        ("pi", ".pi/agent", "~/.pi/agent", "~/.pi/agent"),
-        ("pi", ".pi/agent/skills", "skills", "skills"),
-        ("opencode", ".config", "~/.config", None),
-        ("opencode", ".config/opencode", "~/.config/opencode", "~/.config/opencode"),
-        *(("opencode", f".config/opencode/{d}", d, d) for d in ("skills", "commands")),
-        ("antigravity", ".agents", "~/.agents", "~/.agents"),
-        ("antigravity", ".agents/skills", "skills", "skills"),
-        ("antigravity", ".gemini", "~/.gemini", f"~/{AGY}"),
-        ("antigravity", ".gemini/config", "~/.gemini/config", f"~/{AGY}"),
-        *(("antigravity", p, f"~/{p}", f"~/{p}") for p in (
-            AGY, f"{AGY}/rules", f"{AGY}/skills", f"{AGY}/skills/ship-spec", f"{AGY}/agents")),
+        ("claude", ".claude", "~/.claude"),
+        *(("claude", f".claude/{d}", d) for d in ("skills", "commands", "agents", "workflows")),
+        ("codex", ".codex", "~/.codex"),
+        ("codex", ".codex/skills", "skills"),
+        ("pi", ".pi", "~/.pi"),
+        ("pi", ".pi/agent", "~/.pi/agent"),
+        ("pi", ".pi/agent/skills", "skills"),
+        ("opencode", ".config", "~/.config"),
+        ("opencode", ".config/opencode", "~/.config/opencode"),
+        *(("opencode", f".config/opencode/{d}", d) for d in ("skills", "commands")),
+        ("antigravity", ".agents", "~/.agents"),
+        ("antigravity", ".agents/skills", "skills"),
+        *(("antigravity", p, f"~/{p}") for p in (
+            ".gemini", ".gemini/config", AGY, f"{AGY}/rules", f"{AGY}/skills",
+            f"{AGY}/skills/ship-spec", f"{AGY}/agents")),
     )
     OTHER_SOURCE = {"skills": "skills", "commands": "commands", "agents": "agents",
                     "workflows": "workflows", "rules": "instructions", "ship-spec": "skills/handoff"}
@@ -1469,11 +1468,9 @@ class SyncTest(unittest.TestCase):
         (other / "skills" / "gone").symlink_to(self.repo / "skills" / "gone")
         (other / "agents" / "theirs.txt").write_text("theirs")
         theirs = self.tree(other)
-        for harness, path, broken_label, other_label in self.BLOCKABLE:
+        for harness, path, label in self.BLOCKABLE:
             for kind, reason in (("dangling", "dangling"), ("looping", "looping"),
                                  ("other", "linked to another checkout")):
-                if kind == "other" and other_label is None:
-                    continue
                 with self.subTest(path=path, kind=kind):
                     self.fresh_home()
                     shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
@@ -1493,7 +1490,6 @@ class SyncTest(unittest.TestCase):
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn(f"{link} is {reason}", errors[0])
                     lines = self.doctor(*only, rc=1)
-                    label = other_label if kind == "other" else broken_label
                     self.assertEqual(len(self.errors(lines)), 1, lines)
                     self.assert_line(lines, "ERROR", harness, f"managed links — {reason}: {label};",
                                      "remove that link first", f"--dry-run --only {harness}")
@@ -1570,8 +1566,7 @@ class SyncTest(unittest.TestCase):
                 errors = self.refused("--only", "codex", env=env)
                 self.assertIn(f"{link} is {reason}; fix or remove that {noun},", errors[0])
                 lines = self.doctor("--only", "codex", env=env, rc=1)
-                above = reason == "dangling" and link != value
-                label = "a parent of $CODEX_HOME" if above else "$CODEX_HOME"
+                label = "$CODEX_HOME" if link == value else "a parent of $CODEX_HOME"
                 self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: {label};",
                                  f"remove that {noun} first")
                 self.assertNotIn(str(value), "".join(lines))
@@ -1582,14 +1577,22 @@ class SyncTest(unittest.TestCase):
                 self.sync("--only", "codex", env=env)
                 self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
 
-        with self.subTest("HOME inside another checkout"):
-            env = {"HOME": str(alias / "other")}
-            errors = self.refused("--only", "codex", env=env)
-            self.assertIn(f"{alias / 'other' / '.codex'} is linked to another checkout; "
-                          "move that directory,", errors[0])
-            lines = self.doctor("--only", "codex", env=env, rc=1)
-            self.assert_line(lines, "ERROR", "codex", "~/.codex;", "move that directory first")
         self.assertEqual(self.tree(other, nested, real / "other"), theirs)
+
+        home_link = self.tempdir() / "home"
+        home_link.symlink_to(other)
+        for home in (alias / "other", home_link):
+            with self.subTest("HOME inside another checkout", home=home.name):
+                env = {"HOME": str(home)}
+                self.previewed("--only", "codex", env=env)
+                self.sync("--only", "codex", env=env)
+                self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
+                (home / ".codex" / "skills").rename(self.tempdir() / "aside")
+                (home / ".codex" / "skills").symlink_to("../skills")
+                errors = self.refused("--only", "codex", env=env)
+                self.assertIn(f"{home / '.codex' / 'skills'} is linked to another checkout", errors[0])
+                now = self.tree(other, nested, real / "other")
+                self.assertEqual({p: now.get(p) for p in theirs}, theirs)
 
         broken = self.tempdir() / "broken"
         broken.symlink_to("nowhere")
