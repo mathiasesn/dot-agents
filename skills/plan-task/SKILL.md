@@ -38,8 +38,9 @@ python3 -I <this skill's dir>/scripts/plan.py gather <scratchpad>/plan-<slug> '#
 
 Run it as written: `uv run` would load `uv.toml` and `.venv` from the repo, which can be someone else's files.
 You don't need to read the script. It asks origin for the base, and prints the base branch and SHA, the specs directory, existing specs, and
-the branch's and the named PRs and issues with their comments and threads. In the same turn, fetch
-each Jira ticket the user named (`getJiraIssue`, `view: "full"`) and start the first code searches.
+the branch's and the named PRs and issues with their comments and threads. In the same turn, read
+`~/.claude/TASK-CONTEXT.md` (its "Use them" section applies to everything you fetch), fetch
+each Jira ticket the user named (`getJiraIssue`, `view: "full"`), and start the first code searches.
 Next turn, fetch what the branch name and the text link and the task needs: Jira tickets, Confluence pages
 (`getConfluenceContent`), and GitHub issues (`gh issue view <n> --json title,body,comments`). For a PR that the task
 continues or fixes, run `gh pr checks <url>`. Read the parent

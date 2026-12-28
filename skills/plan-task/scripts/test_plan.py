@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -128,6 +129,8 @@ def commit(name, text):
 
 
 assert plan.run('no-such-command').returncode == 127
+error = plan.run(sys.executable, '-c', "import sys; sys.exit('no Password for \\'https://to@ken@host/r.git\\' https://host/a@b')").stderr
+assert error.strip() == "no Password for 'https://host/r.git' https://host/a@b", error
 
 with tempfile.TemporaryDirectory() as d:
     d = os.path.realpath(d)
@@ -178,6 +181,9 @@ with tempfile.TemporaryDirectory() as d:
     with patch.object(plan, 'run', fake_run):
         assert plan.describe('https://github.com/o/r/issues/5').startswith('## PR #5 '), 'the /issues/ link of a PR'
         assert plan.describe('https://github.com/wei/pull/issues/3').startswith('## Issue #3 '), 'a repository named pull'
+        with patch.dict(PR, body=' ', files=[{'path': f'f{n}.py'} for n in range(1, 32)]):
+            out = plan.describe('5')
+            assert '31 files: f1.py, ' in out and ', f30.py, ...\n' in out and '**di** 2026-01-01T10:00:\n> (no description)\n' in out, out
 
     # A PR in another repository or on GitHub Enterprise is read there. Any other link is named as NOT READ.
     calls.clear()

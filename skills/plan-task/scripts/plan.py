@@ -34,7 +34,8 @@ def run(*cmd):
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, '', f'{cmd[0]} is not installed')
     # Not text=True: that counts a lone \r as a line break.
-    return subprocess.CompletedProcess(cmd, r.returncode, r.stdout.decode(errors='replace'), r.stderr.decode(errors='replace'))
+    error = re.sub(r'://[^/\s]*@', '://', r.stderr.decode(errors='replace'))  # git can print the token in the URL of origin
+    return subprocess.CompletedProcess(cmd, r.returncode, r.stdout.decode(errors='replace'), error)
 
 
 def git(*args):
@@ -173,7 +174,7 @@ def describe(ref):
                      + ', '.join(one_line(f['path']) for f in d['files'][:30]) + (', ...' if count > 30 else ''))
         parts.append('; '.join(['Draft' if d.get('isDraft') else 'Ready for review', f"review: {d.get('reviewDecision') or 'none'}",
                                 'labels: ' + (', '.join(x['name'] for x in d.get('labels') or []) or 'none')]))
-    parts += [*said([d]), *said(d['comments'] + (d.get('reviews') or []))]
+    parts += [*said([d | {'body': (d['body'] or '').strip() or '(no description)'}]), *said(d['comments'] + (d.get('reviews') or []))]
     if pr:
         host, owner, name = PR_URL.search(d['url']).groups()[:3]
         pages = gh_json('api', 'graphql', '--hostname', host, '--paginate', '-f', f'owner={owner}', '-f', f'repo={name}', '-F', f"n={d['number']}",
