@@ -265,7 +265,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     whose()  # merged
     sh(f'git push -q -f origin {first}:main :eve; git branch -D eve; git fetch -q -p; git reset -q --hard {tip}', box)
     web = '12+Me@' + 'users.noreply.github.com'  # in two parts: the PII check takes it for a real one
-    sh(by.format(web, 'web'), box)
+    sh(by.format(web, 'web') + '; ' + by.format(web.split('+')[1], 'old-web'), box)
     whose()
     has(whose(rc=3, STUB_ME=''), web)
     has(whose(rc=3, STUB_ME='m'), web)
@@ -273,6 +273,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh(f'git reset -q --hard {tip}; git config log.showSignature true; git config user.email T@T; git commit -q --allow-empty --author "t <>" -m none', box)
     has(whose(rc=3), '--trust unknown')
     orch(box, 'start', '--here', '--trust', 'unknown')
+    if shutil.which('ssh-keygen'):
+        sh(f'''ssh-keygen -q -t ed25519 -N '' -f {tmp}/key; git config gpg.format ssh; git config user.signingkey {tmp}/key.pub
+               git reset -q --hard {tip}; git commit -q -S --allow-empty -m signed''', box)
+        whose()
     sh(by.format("'$(id)@x'", 'odd'), box)
     has(whose(rc=3), "--trust '$(id)@x'")
     sh('git config --unset user.email; git config --unset log.showSignature', box)
@@ -281,7 +285,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     whose()
     sh(f'git push -q -f origin {first}:main :development; git fetch -q -p', box)
     into = json.dumps(mine | {'baseRefName': 'release'})
-    has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=into), 'if origin/release is a shared branch: --base release')
+    has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=into), 'from another shared branch, add: --base release')
+    has(whose(rc=3, STUB_VIEW=json.dumps(view | {'author': {'login': 'me'}, 'baseRefName': 'release'})), 'add: --base release')
+    has(whose(rc=3), 'add: --base BRANCH')
     orch(box, 'start', '--pr', '7', '--base', 'release', STUB_PR=into)
     # start: nothing of theirs is checked out or merged before the check, since a hook can be in the repo
     ran = tmp / 'hook-ran'
@@ -293,10 +299,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh(f'git reset -q --hard {tip}', box)
     pr = mine | {'author': {'login': 'other'}}
     has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(pr)), 'PR #7 is by other')
-    orch(box, 'start', '--pr', '7', '--trust', 'other', STUB_PR=json.dumps(pr))
+    has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'elsewhere'})), 'origin has no branch elsewhere')
+    orch(box, 'start', '--pr', '7', '--trust', 'other', STUB_PR=json.dumps(pr | {'author': {'login': 'Other'}}))
     sh('git worktree add -q -b feat/gone ../gone; mv ../gone ../gone2', box)
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'feat/gone'})), 'git worktree prune')
-    has(orch(box, 'start', '--branch', 'feat/gone', rc=1), 'git worktree prune')
+    has(orch(box, 'start', '--branch', 'feat/gone', rc=1), 'git switch feat/gone and start --here')
     has(orch(box, 'start', '--pr', '7', '--trust', 'other', rc=1, STUB_PR=json.dumps(pr | {'isCrossRepository': True})), 'PR #7 by other is on a fork', '--here --trust other')
     sh('git worktree prune; git branch -D feat/gone', box)
     for name in ('master', 'development'):
@@ -446,7 +453,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     for x in '''@mark.~skip|@~skip("x")|@unittest.~skipIf(1, "")|@unittest.~expectedFailure|raise ~SkipTest("x")|    self.~skipTest("")|pytest.~xfail("")
                 pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
                 test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
-                @tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+                @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
+                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
     test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
@@ -480,8 +488,12 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\trequire.NoError(t, err)\n\ta()\n\tb()\n}\n')
     (box / 'app/tests.py').write_text('class TestThing:\n    x = 1\n')
     sh('git add -A; git commit -qm more-tests', box)
-    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\ta()\n\tb()\n\trequire.NoError(t, err)\n\tc()\n}\n')
-    has(accept(), 'All checks pass')  # more lines, another order, a blank line less
+    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\trequire.NoError(t, err)\n\ta()\n\tb()\n\tc()\n}\n')
+    has(accept(), 'All checks pass')  # a line more, a blank line less
+    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\tif false { require.NoError(t, err) }\n\ta()\n\tb()\n}\n\trequire.NoError(t, err)\n')
+    has(accept(rc=1), 'app/a_test.go: require.NoError(t, err)')  # moved
+    (box / 'app/a_test.go').write_text('func TestA(t *testing.T) {\n\n\t\trequire.NoError(t, err)\n\ta()\n\tb()\n}\n')
+    has(accept(rc=1), 'app/a_test.go: require.NoError(t, err)')  # indented
     (box / 'app/a_test.go').write_text('')
     (box / 'app/tests.py').write_text('class _TestThing:\n    x = 1\n')
     out = accept(rc=1)
@@ -500,6 +512,29 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/plain.py').write_text('# it.' + 'skip(\n')
     has(accept(), 'All checks pass')
     reset()
+
+    # accept: which files are tests, and flags that are given twice
+    for path, test_file in {'docs/api-spec.md': 0, 'app/x-test.yaml': 0, 'spec/overview.json': 0, 'requirements-test.txt': 0, '__tests__/a.js': 1, 'e2e/a.py': 1, 'spec/a.rb': 1,
+                            'app/x.spec.ts': 1, 'src/ATest.java': 1}.items():
+        (box / path).parent.mkdir(exist_ok=True)
+        (box / path).write_text('on\n')
+        sh('git add -A; git commit -qm file', box)
+        (box / path).write_text('off\n')
+        assert ('test changed' in accept(scope='.', rc=test_file)) == bool(test_file), path
+        sh('git reset -q --hard HEAD~1', box)
+    for name in ('b1', 'b2', 'b3', 'b4'):
+        (box / name).write_text('x')
+    has(accept('--scope', 'b2', '--pending', 'b3', '--pending', 'b4', '--new', 'b1', '--new', 'b2', scope='b1', new=[]), 'All checks pass')
+    has(accept('--pending', 'b2', 'b3', 'b4', '--new', 'b2', scope='b1', rc=1), '--new b2: not a new file in the scope')
+    reset()
+    (box / 'app/a.py').write_text('A = 9\n')
+    has(accept('--new', 'app/a.py', rc=1), '--new app/a.py: not a new file in the scope')
+    has(accept('--red', "printf 'a\\040b';false".replace("'", '').replace(' ', '\t'), ' ', rc=1), 'does not have')
+    # accept: the reader of the output leaves, and a hook gets the caller's Python
+    (box / 'app/long.txt').write_text('line of text\n' * 1500)
+    sh(f"{sys.executable} {ORCH} accept --scope app --new app/long.txt -m long | true", box)
+    assert committed() == ['app/a.py', 'app/long.txt'], committed()
+    sh('git reset -q --hard HEAD~1', box)
 
     # mutate: only the copies change, and only a failing test kills
     def mutate(muts_, *args, rc=0):
@@ -557,22 +592,24 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert state in ('', 'Z') and time.monotonic() - began < 30, state
     pid.unlink()
     muts.write_text(json.dumps([m] * 9))
+    scratch = tmp / 'scratch'
+    scratch.mkdir()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         pid.unlink(missing_ok=True)
         p = subprocess.Popen([sys.executable, str(ORCH), 'mutate', str(muts), '--jobs', '2', '--run', f'grep -q "A = 1" app/a.py || {{ sleep 60 & echo $! > {pid}; wait; }}'],
-                             cwd=box, stdout=subprocess.PIPE, text=True, env=os.environ | {'TMPDIR': str(tmp)})
+                             cwd=box, stdout=subprocess.PIPE, text=True, env=os.environ | {'TMPDIR': str(scratch)})
         while not (pid.exists() and pid.read_text().strip()):
             time.sleep(0.05)
         p.send_signal(sig)  # the command runs in a thread, so only the signal handler can stop it
         p.send_signal(sig)
         assert 'unmodified: passes' in p.communicate(timeout=20)[0]
         assert p.returncode == 128 + sig
-        assert not list(tmp.glob('orch-mutate-*'))
+        assert not list(scratch.iterdir())
         state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
         assert state in ('', 'Z'), state
     hang = f'''import runpy, threading, time
 threading.Thread(target=time.sleep, args=(60,)).start()
-print("printed", end="")
+print("printed", end="", flush=True)
 runpy.run_path({str(ORCH)!r})["stop"](15)'''
     r = subprocess.run([sys.executable, '-c', hang], stdout=subprocess.PIPE, text=True, check=False, timeout=20)  # a thread that never ends
     assert (r.returncode, r.stdout) == (128 + 15, 'printed'), r
@@ -670,6 +707,12 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     bump('1.0.1')
     out = orch(box, 'finish', first, '--base', 'rel', '--allow', MARK, rc=1)
     has(out, *[f'- {name}: version 1.0.1 is already on the base' for name in files])
+
+    # context: a path from the current folder
+    (box / 'app/here.md').write_text('## Callers\n\nfrom-app\n')
+    orch(box / 'app', 'context', first, '--add', 'here.md')
+    has(yctx.read_text(), 'from-app')
+    (box / 'app/here.md').unlink()
 
     # context: a long dependency list says that it is cut, and keeps the lockfiles
     (box / 'requirements.txt').write_text('\n\n'.join(f'pkg{i}' for i in range(70)) + '\n')

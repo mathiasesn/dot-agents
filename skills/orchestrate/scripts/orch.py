@@ -5,11 +5,11 @@
 # ///
 """The bookkeeping of /orchestrate, one call per step.
 
-    uv run --script orch.py start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
-    uv run --script orch.py accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
-    uv run --script orch.py context BASELINE [--add FILE]
-    uv run --script orch.py mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
-    uv run --script orch.py finish BASELINE [--base REF] [--allow TEXT]...
+    uv run --no-config --script orch.py start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
+    uv run --no-config --script orch.py accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
+    uv run --no-config --script orch.py context BASELINE [--add FILE]
+    uv run --no-config --script orch.py mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
+    uv run --no-config --script orch.py finish BASELINE [--base REF] [--allow TEXT]...
 
 start makes or finds the worktree and the review context file. accept checks one subtask's changes and commits them.
 context fills in the parts of the context file that git knows. mutate breaks the code in scratch copies and reports
@@ -18,9 +18,9 @@ Nothing here pushes, or writes to GitHub. Exit 1: something must be fixed. Exit 
 Exit 4: the session is too large to start in.
 """
 import argparse
-import collections
 import concurrent.futures
 import contextlib
+import io
 import json
 import os
 import re
@@ -40,16 +40,18 @@ SPEC_PARTS = ('Goals', 'Non-goals', 'Constraints', 'Acceptance criteria', 'Test 
 LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum)$')
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
-TEST = re.compile(r'(^|/)(tests?|__tests__|e2e|spec)/|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$|_test\.\w+$|(^|/)tests\.py$|Tests?\.(java|kt|cs|swift|scala|php)$')
+TEST = re.compile(r'^(?!.*\.(md|mdx|rst|txt|adoc)$)(.*/)?((tests?|__tests__|e2e)/.*|spec/.*\.rb|test_[^/]*|[^/]*[._-](test|spec)\.(?!ya?ml$|json$|toml$)\w+'
+                  r'|[^/]*_test\.\w+|tests\.py|[^/]*Tests?\.(java|kt|cs|swift|scala|php))$')
 # Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
-SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|runif|\.only\b|\bfocus|\bx(it|test|describe|context)\b|\bf(it|describe|context)\b'
-                  r'|[@\[]ignore\b|,\s*ignore\)', re.IGNORECASE)
+SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(ing)?\b'
+                  r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore'
+                  r'|[@\[]ignore\b|,\s*ignore\s*[(=\])]|\.ignore\(|\bignore:|go:build', re.IGNORECASE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
 
 
 def run(*cmd, cwd=None):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, errors='replace')
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, errors='replace', env=command_env())
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, '', f'{cmd[0]} is not installed')
 
@@ -210,9 +212,10 @@ def session_tokens():
     return size
 
 
-def not_yours(what, names, more=''):
+def not_yours(what, names, base=''):
     print(f'STOP: {what}. Building it would run code of others here: use /review-pr.\n'
-          'Only if the user says that this code is safe, add: ' + ' '.join(f'--trust {shlex.quote(n)}' for n in names) + more)
+          'Only if the user says that this code is safe, add: ' + ' '.join(f'--trust {shlex.quote(n)}' for n in names)
+          + (f'\nOnly if the user says that this work starts from another shared branch, add: --base {base}' if base else ''))
     return 3
 
 
@@ -232,7 +235,7 @@ def strangers(refs, known, trusted):
 
 def pr_of_branch():
     """gh knows the PR of a branch that it checked out."""
-    r = run('gh', 'pr', 'view', '--json', 'number,author,state')
+    r = run('gh', 'pr', 'view', '--json', 'number,author,state,baseRefName')
     if r.returncode == 0:
         return json.loads(r.stdout)
     if any(x in r.stderr for x in ('no pull requests found', 'known GitHub host', 'no git remotes found')):
@@ -252,7 +255,7 @@ def start(a):
         return 4
     fetched = run('git', 'fetch', '-q', 'origin')
     here = Path(git('rev-parse', '--show-toplevel'))
-    branch, base_name, trusted = a.branch, a.base, [x.lower() for x in a.trust]
+    pr, branch, base_name, trusted = None, a.branch, a.base, [x.lower() for x in a.trust]
     if a.pr:
         pr = gh_json('pr', 'view', a.pr, '--json', 'number,author,headRefName,baseRefName,isCrossRepository')
         me = gh_login()
@@ -277,19 +280,22 @@ def start(a):
         refs = ['HEAD']
     else:
         refs = [x for x in (f'origin/{branch}', branch) if exists(x)] if a.pr else [base]
+        if not refs:  # git worktree add would take the branch from any other remote
+            sys.exit(f'origin has no branch {branch}, so nothing was started')
     # Before anything is checked out or merged: git hooks can be in the repo. A base that the user named is their choice,
     # but one that a PR names can be a colleague's branch.
     known = [*(trunks() or [base]), *([base] if a.base else [])]
-    if refs and (theirs := strangers(refs, known, trusted)):
+    if theirs := strangers(refs, known, trusted):
         return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()) + '\n', theirs,
-                         '' if base in known else f"\nOr, if {base} is a shared branch: --base {shlex.quote(base.removeprefix('origin/'))}")
+                         '' if a.base else shlex.quote(pr['baseRefName']) if pr and f"origin/{pr['baseRefName']}" not in known else 'BRANCH')
     if a.here:
         tree = here
     else:
         trees = dict(re.findall(r'^worktree (.+)\n(?:HEAD .+\n)?branch refs/heads/(.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE))
         tree = next((Path(p) for p, b in trees.items() if b == branch), None)
         if tree and not tree.is_dir():
-            sys.exit(f'the worktree {tree} of branch {branch} is gone: run git worktree prune, then start again')
+            sys.exit(f'the worktree {tree} of branch {branch} is gone: run git worktree prune, then '
+                     + ('start again' if a.pr else f'pick another name, or git switch {branch} and start --here'))
         if tree and not a.pr:
             sys.exit(f'branch {branch} is already checked out in {tree}: pick another name, or run this there with --here')
         if not tree:
@@ -355,14 +361,10 @@ def flags(*span, allow=()):
         if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
             found.append(f'{kind}: {p}: {x.strip()[:140]}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
-    rows = [(p, s, x.strip()) for p, s, x in diff_lines(git_diff(*span, moves='--no-renames')) if TEST.search(p) and x.strip()]
-    kept = collections.Counter((p, x) for p, s, x in rows if s == '+')
     gone = {}
-    for p, s, x in rows:
-        if s == '-':
-            kept[p, x] -= 1
-            if kept[p, x] < 0:
-                gone.setdefault(p, []).append(x[:140])
+    for p, s, x in diff_lines(git_diff(*span, moves='--no-renames')):
+        if s == '-' and TEST.search(p) and x.strip():
+            gone.setdefault(p, []).append(x.strip()[:140])
     for p, lines in gone.items():
         found += [f'test changed: {p}: {x}' for x in lines[:3]] + ([f'test changed: {p}: and {len(lines) - 3} more lines'] if len(lines) > 3 else [])
     return found
@@ -372,6 +374,20 @@ LIVE = set()  # process groups of the commands that run now
 COPIES = set()  # the scratch folder of mutate
 STOPPED = []
 STARTING = threading.Lock()  # held until a new command is in LIVE
+
+
+class Output(io.TextIOBase):
+    """stdout that writes each text at once, so that a killed run keeps it, and that carries on when its reader is gone."""
+    def __init__(self, out):
+        self.out = out
+
+    def write(self, text):
+        try:
+            self.out.write(text)
+            self.out.flush()
+        except BrokenPipeError:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), self.out.fileno())
+        return len(text)
 
 
 def on_signals(do):
@@ -396,9 +412,6 @@ def stop(signum):
         if not any(map(os.path.exists, list(COPIES))):
             break
         time.sleep(0.02)
-    flush = threading.Thread(target=sys.stdout.flush, daemon=True)  # it waits as long as nobody reads a full pipe
-    flush.start()
-    flush.join(2)
     os._exit(128 + signum)  # sys.exit would only end this thread
 
 
@@ -419,7 +432,7 @@ def command_env():
     if Path(sys.prefix).name.startswith('orch-'):
         env.pop('VIRTUAL_ENV', None)
         env['PATH'] = os.pathsep.join(x for x in env['PATH'].split(os.pathsep) if x != os.path.join(sys.prefix, 'bin'))
-        with contextlib.suppress(OSError):  # ponytail: only Linux has /proc, elsewhere VIRTUAL_ENV stays unset
+        with contextlib.suppress(OSError):  # only Linux has /proc, elsewhere VIRTUAL_ENV stays unset
             old = Path(f'/proc/{os.getppid()}/environ').read_bytes().split(b'\0')
             env |= dict(os.fsdecode(x).split('=', 1) for x in old if x.startswith(b'VIRTUAL_ENV='))
     return env | {'PYTHONDONTWRITEBYTECODE': '1'}
@@ -518,6 +531,7 @@ def accept(a):
 
 
 def context(a):
+    add = Path(a.add).resolve() if a.add else None
     os.chdir(git('rev-parse', '--show-toplevel'))
     ctx = context_file(git('branch', '--show-current') or git('rev-parse', '--short', 'HEAD'))
     span = f"{git('rev-parse', a.baseline)}..{git('rev-parse', 'HEAD')}"
@@ -530,7 +544,7 @@ def context(a):
         'Dependency changes': '\n'.join((locks + deps)[:60] + ([f'(+{len(locks + deps) - 60} more lines)'] if len(locks + deps) > 60 else [])) or 'none',
         'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none',
     }
-    merge_context(ctx, new, a.add)
+    merge_context(ctx, new, add)
     missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text())]
     print(f'{ctx}\nFilled in: {", ".join(new)}. Still missing: {", ".join(missing) or "nothing"}.')
     print(git_diff('--stat', span).splitlines()[-1] if files else 'the range is empty')
@@ -815,6 +829,7 @@ def main(argv=None):
     s.add_argument('--allow', action='append', default=[], help='text of a skipped test or leftover that is meant to be there')
     a = p.parse_args(argv)
     on_signals(stop)
+    sys.stdout = Output(sys.stdout)
     code = {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish}[a.cmd](a)
     park()
     return code

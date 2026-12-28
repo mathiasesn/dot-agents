@@ -17,7 +17,7 @@ You are an orchestrator agent. You decompose work, delegate to sub-agents, verif
 
 ## Prerequisites
 - A git repo for the task, with `origin` reachable for fetches; `uv`; `gh` authenticated.
-- `scripts/orch.py` in this skill's folder. Below, `orch` means `uv run --script ~/.claude/skills/orchestrate/scripts/orch.py`, run from the task's working tree.
+- `scripts/orch.py` in this skill's folder. Below, `orch` means `uv run --no-config --script ~/.claude/skills/orchestrate/scripts/orch.py`, run from the task's working tree.
 - Sub-agent types `implementer` and `reviewer`; the `code-review` and `simplify` skills; `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/show-me/SKILL.md`.
 - `~/.claude/TASK-CONTEXT.md` (fetching PR/Jira context) and `~/.claude/REVIEW.md` (context file, review rules).
 
@@ -38,7 +38,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
      orch start --here [--spec …] [--intent …]                             # already on this task's feature branch
      orch start --pr <n> [--intent …]                                      # a round on your own PR
      ```
-     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means that the PR or unmerged commits on the branch are by someone else: suggest `/review-pr`, and add the `--trust` it prints only when the user says that code is safe.
+     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means that the PR or unmerged commits on the branch are by someone else: suggest `/review-pr`, and add the `--trust` or `--base` it prints only when the user says so.
    - **Write the Intent section** of the context file: a scratch file passed as `--intent`, or later with `orch context <baseline-SHA> --add <file>` (`## ` sections; Intent is added to, others are replaced, and text above the first heading goes to Intent). Never edit the context file itself: writes inside `.git` can be denied. It holds the task as gathered (not the approval message) and the success criteria (`start` copied them from a spec), the PR, issue and ticket URLs with their acceptance criteria, and the decisions from their comments. Later /simplify and /full-review runs read this file, even in a different session, and the spec may not outlive its worktree.
 2. **Plan.**
    - **Split.** Break the goal into as few independently verifiable subtasks as the work needs; a single subtask is a normal plan. Split off only parts that don't depend on each other's code or decisions. With several bugs, look for a shared cause first (the same code path, data or recent change): treat bugs that may share one as a group, where one subtask builds a red loop covering every symptom and the next ones fix them, one cause each.
@@ -68,7 +68,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
 6. **Simplify.** Invoke the `simplify` skill with the Skill tool from this thread (a sub-agent cannot launch its reviewers), with args naming the range `<baseline-SHA>..HEAD` and the context file, following `~/.claude/REVIEW.md`. Commit its fixes with `orch accept`. Its summary (like `code-review`'s) is input for you, not your reply: in the same turn, commit and go on to step 7, which ends with the PR description draft.
 7. **Final check & report.**
    - **Run `orch finish <baseline-SHA>`** (`--base <ref>` if not the default). It fetches, then checks the branch against the base, the open PRs on the same files, leftovers and version bumps, and prints the CI workflows this diff starts and which checks the ruleset requires. Act on it:
-     - Fix every `FIX` line. Drop or flag commits that belong to other tickets. Remove what the run left behind (not what was there before it) by name with `rm`, never recursively (`rm -r`, `rm -rf`, globs); leave gitignored caches and scratch outside the repo alone.
+     - Fix every `FIX` line. For a skip or marker that is meant to be there, run it again with `--allow '<text from that line>'`. Drop or flag commits that belong to other tickets. Remove what the run left behind (not what was there before it) by name with `rm`, never recursively (`rm -r`, `rm -rf`, globs); leave gitignored caches and scratch outside the repo alone.
      - For each open PR it lists that is your own, run the touched tests on the trial merge. For one marked `NOT YOURS`, only read its diff: never run its code here. For both, name code its delete or move would drop and same-version bumps. If the change depends on an unmerged PR, say so in the description and guard it in code where you can.
      - If you merge or rebase onto the base, re-run `code-review` on the resolution (`git show --remerge-diff <merge>`) and redo the live check afterwards. Merge resolutions caused several human-found blockers in past PRs.
    - **Run the CI commands.** It prints the workflows this diff starts. Run their lint, typecheck and test commands exactly, with their `env:` and working directory. Never run a step that publishes, deploys or changes anything outside the worktree, whatever its `if:`, `needs:` or `environment:` says. Read each workflow under `NOT CHECKED` yourself, and those of the others that a push or `pull_request_target` starts. Warnings in touched files count as failures. Check the tests the description will name as guards actually run in CI (not skipped by a marker or a missing tool such as ffmpeg). Call a CI check a gate only if it is required; else list it under Not done for an admin.
@@ -133,7 +133,7 @@ In every brief:
 
 ## Limitations
 - Never pushes; reports unreproducible findings unfixed; stops fix cycles after 2 per finding.
-- `orch accept` knows tests by their file name and skips by words such as `skip`, `only` and `disabled`. It can miss one, so the diff still needs reading.
+- `orch accept` knows tests by their file name and skips by words such as `skip`, `only` and `disabled`. It can miss one, or a test that new lines around it switch off (`if False:`, a comment), so the diff still needs reading.
 - `orch start` tells whose commits they are by the email in them, which can be forged. It is a reminder for colleagues' code, not a defence: never check out code of someone you don't trust and start on it.
 - `orch finish` picks the `pull_request` workflows by their branch, path and type filters and prints them as they are, with the local workflows and actions they use. Conditions, matrix values, inputs and remote workflows are yours to read.
 
