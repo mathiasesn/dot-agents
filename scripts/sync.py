@@ -7,11 +7,13 @@ Backs up any replaced non-symlink files/dirs to ~/.dot-agents-backup/<timestamp>
 
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -75,11 +77,31 @@ class Syncer:
         shutil.copy2(dst, bpath)
         self.backed_up += 1
 
+    def _can_inspect(self, path: Path, *, follow_symlinks: bool = False) -> bool:
+        try:
+            path.stat() if follow_symlinks else path.lstat()
+        except (PermissionError, NotADirectoryError) as e:
+            if not self.dry_run:
+                raise
+            print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
+            return False
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ELOOP):
+                raise
+        return True
+
     def _prune_links(self, d: Path):
-        if not d.is_dir():
+        if not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
             return
-        for p in d.iterdir():
-            if not p.is_symlink():
+        try:
+            entries = list(d.iterdir())
+        except PermissionError as e:
+            if not self.dry_run:
+                raise
+            print(f"  WARNING: cannot inspect {d}: {e}", file=sys.stderr)
+            return
+        for p in entries:
+            if not self._can_inspect(p) or not p.is_symlink():
                 continue
             target = p.resolve()
             if target.is_relative_to(REPO) and not target.exists():
@@ -90,10 +112,26 @@ class Syncer:
                     self.log(f"  unlink stale {p}")
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if dst.is_symlink():
-            old = Path(os.readlink(dst))
-            if old == src:
-                return
+        if not self._can_inspect(dst):
+            return
+        old = dst.readlink() if dst.is_symlink() else None
+        if old == src:
+            return
+        if dst.name == src.name:
+            try:
+                if dst.parent.samefile(src.parent):
+                    return
+                src_stat, dst_stat = src.lstat(), dst.lstat()
+                if os.path.samestat(src_stat, dst_stat) and (
+                    stat.S_ISDIR(src_stat.st_mode) or src_stat.st_nlink == 1
+                ):
+                    return
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                if e.errno != errno.ELOOP:
+                    raise
+        if old is not None:
             if self.dry_run:
                 self.log(f"  [dry-run] relink {dst} (was -> {old}) -> {src}")
                 return
