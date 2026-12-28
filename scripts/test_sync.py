@@ -1,9 +1,11 @@
 """Tests for sync.py and the git hooks. Run: python3 scripts/test_sync.py"""
 
 import errno
+import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -621,7 +623,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.state = self.dir / "pr-59.json"
-        self.state.write_text(json.dumps({"repo": "acme/shop", "n": 59}))
+        self.state.write_text(json.dumps({"repo": "acme/shop", "n": 59, "me": "sam", "round_id": "r1"}))
         self.draft = self.dir / "draft.md"
         self.draft.write_text(
             "=== reply PRRT_1\nFixed line 1.\n"
@@ -633,7 +635,13 @@ class AddressReviewPostHookTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def token(self, draft=None):
+        """As round.approval_token makes it."""
+        digest = hashlib.sha256((draft or self.draft).read_bytes()).hexdigest()
+        return "c0ffee:" + hashlib.sha256(json.dumps(["acme/shop", 59, "sam", "r1", "c0ffee", digest]).encode()).hexdigest()
+
     def run_hook(self, command="", cwd=None, raw=None):
+        command = command and re.sub(r"\btok\b", self.token(), command)
         payload = {"hook_event_name": "PreToolUse", "cwd": str(cwd or self.dir),
                    "tool_input": {"command": command}}
         r = subprocess.run([sys.executable, str(REPO / "scripts" / "address_review_post_hook.py")],
@@ -694,7 +702,8 @@ class AddressReviewPostHookTest(unittest.TestCase):
 
     def test_large_import_heavy_command_is_fast(self):
         start = time.monotonic()
-        self.assertEqual(self.run_hook("cat > x.py <<'E'\n" + "import os\n" * 20_000 + "E"), "")
+        for lines in ("import os\n", "from a import b  # round (submit=1)\n"):
+            self.assertEqual(self.run_hook("cat > x.py <<'E'\n" + lines * 10_000 + "E"), "")
         self.assertLess(time.monotonic() - start, 10)  # took far longer when every import rescanned the rest
 
     def test_preview_is_what_post_publishes(self):
@@ -710,7 +719,20 @@ class AddressReviewPostHookTest(unittest.TestCase):
         self.assertIn("could not be previewed", reason("no markers"))
         spaced = self.dir / "with space.md"
         spaced.write_text("=== summary\nSpaced\n")
-        self.assertIn("Spaced", reason("", f'D="{spaced}"; python3 round.py post --submit pr-59.json "$D" tok'))
+        self.assertIn("Spaced", reason("", f'D="{spaced}"; python3 round.py post --submit pr-59.json "$D" {self.token(spaced)}'))
+        # A draft that is not the one the token was made for: read from another directory, or replaced by the command.
+        self.draft.write_text("=== summary\nApproved\n")
+        approved = self.token()
+        other = self.dir / "other"
+        other.mkdir()
+        for name in ("pr-59.json", "draft.md"):
+            shutil.copy(self.dir / name, other)
+        (other / "draft.md").write_text("=== summary\nOther\n")
+        for cmd in ("false && cd other; python3 round.py post --submit pr-59.json draft.md " + approved,
+                    "cp draft.md other/draft.md && python3 round.py post --submit other/pr-59.json other/draft.md " + approved):
+            shown = json.loads(self.run_hook(cmd))["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertNotIn("Other", shown, cmd)
+            self.assertIn("could not be previewed", shown, cmd)
         both = "python3 round.py post --submit pr-59.json draft.md tok; python3 -c 'round --submit'"
         shown = reason("=== summary\nS\n", both)
         self.assertIn("acme/shop#59", shown)

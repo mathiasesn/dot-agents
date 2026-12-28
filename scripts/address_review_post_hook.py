@@ -7,20 +7,32 @@ description require an interactive confirmation showing the drafted summary and 
 Whether to ask is decided on the raw text, so wrappers, line breaks and quoting cannot hide a call; mentioning the
 command (echo, rg, a commit message) asks too. Parsing only builds the preview.
 """
+import hashlib
 import json
 import os
 import re
 import shlex
 import sys
 
-# ponytail: matches spelled-out text; a call assembled at runtime (base64, a script file) is not caught.
-GATED = re.compile(r"(?=.*\bround\b)(?=.*--submit\b)"
-                   r"|(?=.*(?:\bround\.[a-z]|(?:from|import).*\bround\b(?!\s*\()))(?=.*(?:submit\s*=|submit_review))", re.DOTALL)
 ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
 VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 PUNCTUATION = ";&|()<>\n"
 PREVIEW_LIMIT = 600
-UNKNOWN = "The draft could not be previewed: inspect the command before allowing."
+UNKNOWN = "The draft could not be previewed, or is not the one its approval token is for: inspect the command before allowing."
+
+
+def gated(cmd):
+    """True when the command spells out a submit. Separate searches: one pattern for all of it is quadratic."""
+    # ponytail: a call assembled at runtime (base64, a script file) is not caught.
+    text = re.sub(r"""["'\\]""", "", cmd)  # --sub"mit" is still --submit
+    if not re.search(r"\bround\b", text):
+        return False
+    if re.search(r"--submit\b", text):
+        return True
+    if not re.search(r"submit\s*=|submit_review", text):
+        return False
+    imported = re.search(r"from|import", text)
+    return bool(re.search(r"\bround\.[a-z]", text) or (imported and re.search(r"\bround\b(?!\s*\()", text[imported.end():])))
 
 
 def words(cmd):
@@ -34,7 +46,7 @@ def words(cmd):
 
 
 def submit_calls(cmd, cwd):
-    """[(state path, draft path)] of the `round.py post --submit` calls that can be read from the text."""
+    """[(state path, draft path, approval token)] of the `round.py post --submit` calls that can be read from the text."""
     env, calls, toks = {}, [], list(words(cmd))
 
     def expand(text):
@@ -52,8 +64,8 @@ def submit_calls(cmd, cwd):
                 arg = expand(raw)  # one variable can hold several arguments, or one path with spaces
                 args += arg.split() if raw.startswith("$") and not os.path.exists(os.path.join(cwd, arg)) else [arg]
             paths = args[args.index("--") + 1:] if "--" in args else [a for a in args if a != "--submit"]
-            if "--submit" in args and len(paths) >= 2:
-                calls.append(tuple(os.path.join(cwd, os.path.expanduser(p)) for p in paths[:2]))
+            if "--submit" in args and len(paths) >= 3:
+                calls.append((*(os.path.join(cwd, os.path.expanduser(p)) for p in paths[:2]), paths[2]))
     return calls
 
 
@@ -61,14 +73,18 @@ def clip(text):
     return text if len(text) <= PREVIEW_LIMIT else text[:PREVIEW_LIMIT] + "... [truncated]"
 
 
-def preview(state_path, draft_path):
+def preview(state_path, draft_path, token):
     sys.dont_write_bytecode = True
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../skills/address-review/scripts"))
     import round as rnd  # the parser that post itself uses, so the preview is what gets published
     with open(state_path, encoding="utf-8") as f:
         state = json.load(f)
-    with open(draft_path, encoding="utf-8", newline="") as f:
-        replies, rest = rnd.parse_draft(f.read().replace("\r\n", "\n"))
+    with open(draft_path, "rb") as f:
+        raw = f.read()
+    # The token is for one exact draft. Another cwd, or a draft replaced by the same command, shows here.
+    if token != rnd.approval_token(state, token.partition(":")[0], hashlib.sha256(raw).hexdigest()):
+        return UNKNOWN
+    replies, rest = rnd.parse_draft(raw.decode().replace("\r\n", "\n"))
     parts = [f"{state['repo']}#{state['n']}: {len(replies)} {'reply' if len(replies) == 1 else 'replies'}"
              + (", updates PR description" if "description" in rest else "") + f" ({draft_path})",
              "Summary:\n" + clip(rest["summary"])]
@@ -85,8 +101,7 @@ def main():
     if not isinstance(data, dict):
         return
     cmd = str((data.get("tool_input") or {}).get("command") or "").replace("\\\n", "")
-    text = re.sub(r"""["'\\]""", "", cmd)  # --sub"mit" is still --submit
-    if "round" not in text or "submit" not in text or not GATED.match(text):  # GATED alone is quadratic in imports
+    if not gated(cmd):
         return
     parts = []
     try:

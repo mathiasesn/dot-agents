@@ -18,8 +18,8 @@ updating the description, submits as Comment with the frozen summary and hidden 
 writes the local log and exits 0. Without --submit, stages only and exits 6 so the author inspects and submits in
 GitHub (and applies any description edit manually), then reruns post to verify and finish the log. Never deletes a
 pending review, pushes, resolves threads or requests reviewers.
-hold: marks every unpushed commit as held back, so that gather and check say to ask first, and post can stage the replies
-without them, as long as the draft names no such commit.
+hold: marks every unpushed commit as held back, so that gather and check say to ask first, and post can publish the replies
+in either mode without them, as long as the draft names no such commit.
 accept: the author submitted other text than the draft and wants to keep it. Records that as the round's review.
 discard: forgets the saved pending review, once GitHub confirms that it is gone. Never deletes one.
 
@@ -501,10 +501,11 @@ def stage_only(state):
     return state.get('stage_only', True) and any(state.get(k) for k in ('pending', 'creating', 'submitted', 'by_hand'))
 
 
-def say_unfinished(old, reviews, is_open=True):
+def say_unfinished(old, reviews, is_open=True, head=None):
     """Print what the last post left undone, with its draft. True if there was anything."""
     lost = lost_review(old, reviews)
-    or_submit = ' (or post --submit once approved)' if is_open and not stage_only(old) else ''
+    moved = head and old.get('pending') and head != old['text']['head']  # --submit needs the head it was staged on
+    or_submit = ' (or post --submit once approved)' if is_open and not stage_only(old) and not moved else ''
     if lost:
         print(f'UNFINISHED: {lost_problem(lost)}')
     elif not is_open and (old.get('pending') or old.get('creating')) and not all_staged(old):
@@ -642,7 +643,9 @@ def gather(arg, dest):
     if len(ahead) > len(held):
         print(f'{len(ahead) - len(held)} local commits from this round are not on the PR yet: its range is START..HEAD. If you did not make one of these, ask before you push it:\n'
               + '\n'.join('  ' + line for _, back, _, line in ahead if not back))
-    unfinished = say_unfinished(old, reviews)
+    unfinished = say_unfinished(old, reviews, head=start)
+    if old.get('pr') and same(old['pr'].get('body')) != same(pr['body']):  # check may not have seen the draft yet
+        print('DESCRIPTION CHANGED on GitHub since the last gather: redo any drafted "=== description" on the current text below')
     for r in reviews:
         if r['state'] == 'PENDING' and r['node_id'] != old.get('pending'):
             print(f"PENDING REVIEW: you have an unsent review here with {len(r['unsent'])} comments. Its replies don't count as answers")
@@ -930,7 +933,7 @@ def text_key(text):
 
 
 def description_moved(state, rest, body):
-    """The live description is neither the drafted one nor the one the draft was written on: gather alone does not make an old draft current."""
+    """The live description is neither the drafted one nor the one the draft was on when check first saw it. gather names a change before that."""
     if 'description' not in rest or same(body) == same(rest['description']):
         return False
     gathered = text_key(state['pr']['body'])

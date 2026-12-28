@@ -3156,6 +3156,23 @@ with tempfile.TemporaryDirectory() as tmp:
         write(submit_full.replace('New body', 'Their edit, and mine'))
         assert go('post', '--submit', state, draft, token())[0] == 0 and pr['body'] == 'Their edit, and mine', stop
 
+    # A draft that check has not seen before the description changed: only gather can tell, and does.
+    world(one())
+    assert 'DESCRIPTION CHANGED' not in go('gather', url, dest)[1]
+    pr['body'] = 'Their edit'
+    assert 'DESCRIPTION CHANGED' in go('gather', url, dest)[1]
+    assert 'DESCRIPTION CHANGED' not in go('gather', url, dest)[1]
+
+    # gather offers --submit for a staged review only while the PR still has the head it was staged on.
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    fail_on.append('submit refused')
+    assert 'FORBIDDEN' in exits(submit_post) and 'post --submit' in go('gather', url, dest)[1]
+    push_elsewhere()
+    assert 'post --submit' not in go('gather', url, dest)[1]
+    g('reset', '-q', '--hard', fixed)
+
     # check says when a round is Stage-only, before anyone is asked to approve a submit.
     world(one())
     go('gather', url, dest)
