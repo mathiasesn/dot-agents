@@ -6,7 +6,7 @@
 
 - `preview`: `--dry-run` lists the links and writes and changes nothing.
 - `install`: a fresh sync installs for all five harnesses and keeps user files and keys.
-- `repeat`: a second sync changes nothing and prints only headings and `Done.`.
+- `repeat`: a second sync changes nothing and prints only headings, warnings and `Done.`.
 - `add`: a new skill appears in all five skills directories.
 - `prune`: a removed skill's broken links disappear from all five.
 - `preflight`: a malformed config stops the sync with exit 1 before any write.
@@ -21,7 +21,7 @@
 
 Preconditions:
 
-- A clean checkout or export, run from its root. The helper seeds `user-notes.txt` and a broken link `user-dangling` in each skills directory, and a `userKey` plus a user MCP server or hook in `$CLAUDE_CONFIG_DIR/.claude.json`, `$CLAUDE_CONFIG_DIR/settings.json`, `$PI_CODING_AGENT_DIR/mcp.json` and `$HOME/.config/opencode/opencode.json`. All of them must survive every sync.
+- A clean checkout or export, run from its root. The helper seeds `user-notes.txt` and a broken link `user-dangling` in each skills directory, and a `userKey` plus a user MCP server or hook in `$CLAUDE_CONFIG_DIR/.claude.json`, `$CLAUDE_CONFIG_DIR/settings.json`, `$PI_CODING_AGENT_DIR/mcp.json` and `$HOME/.config/opencode/opencode.json`, and a user skill path in `$HOME/.gemini/config/skills.json`. All of them must survive every sync.
 
 Every ID comes from the same command:
 

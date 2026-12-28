@@ -4,6 +4,7 @@
 Exit 0: every observation matched. 1: broken. 2: blocked, not tested.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HELPER = Path(__file__).resolve()
@@ -40,6 +42,7 @@ USER_JSON = {  # your own entries, in the same sections sync.py merges into
     "pi/mcp.json": {"mcpServers": USER_SERVERS},
     "home/.config/opencode/opencode.json": {
         "mcp": {"servers": {"user-server": {"type": "local", "command": ["true"]}}}},
+    "home/.gemini/config/skills.json": {"entries": [{"path": "/nonexistent/user-skills"}]},
 }
 CLAUDE_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "RTK.md"]
 LOGICAL = {
@@ -69,6 +72,7 @@ STEPS = []
 DONE = set()  # feature IDs whose last check ran
 SOURCE = {}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+INTERRUPT = {"held": False, "seen": False}  # held: a child runs, so run() raises once it is gone
 
 
 class Blocked(Exception):
@@ -104,30 +108,33 @@ def child_env(base):
 
 def run(argv, env, cwd):
     """Return (exit code, stdout, stderr); the exit code is None on timeout."""
-    try:
-        proc = subprocess.Popen(
-            argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
-        )
-    except OSError as e:
-        raise Blocked(f"cannot start {Path(argv[0]).name}: {type(e).__name__}") from None
     code, out, err = None, "", ""
+    INTERRUPT["held"] = True
     try:
-        out, err = proc.communicate(timeout=TIMEOUT)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        pass
-    finally:
+        try:
+            proc = subprocess.Popen(
+                argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True,
+            )
+        except OSError as e:
+            raise Blocked(f"cannot start {Path(argv[0]).name}: {type(e).__name__}") from None
+        deadline = time.monotonic() + TIMEOUT
+        while code is None and not INTERRUPT["seen"] and time.monotonic() < deadline:
+            try:
+                out, err = proc.communicate(timeout=0.2)
+                code = proc.returncode
+            except subprocess.TimeoutExpired:
+                pass
         # Its own session: Ctrl-C and timeouts would leave grandchildren running.
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        if proc.returncode is None:
-            try:
-                os.waitpid(proc.pid, 0)  # not proc.wait(): an interrupt can leave Popen's lock held
-            except ChildProcessError:
-                pass
+        proc.wait()
+    finally:
+        INTERRUPT["held"] = False
+        if INTERRUPT["seen"]:
+            raise KeyboardInterrupt
     return code, out, err
 
 
@@ -140,12 +147,17 @@ def git(env, repo, *args, ok=(0,)):
     return out
 
 
-def walk(path):
+def walk(path, strict=True):
     """The path and everything under it, parents first, never following links."""
     yield path
-    if path.is_dir() and not path.is_symlink():
-        for child in sorted(path.iterdir()):
-            yield from walk(child)
+    try:
+        children = sorted(path.iterdir()) if path.is_dir() and not path.is_symlink() else []
+    except OSError:
+        if strict:
+            raise
+        children = []
+    for child in children:
+        yield from walk(child, strict)
 
 
 def inventory(base):
@@ -160,8 +172,10 @@ def inventory(base):
             kind, data = "link", os.readlink(path)
         elif stat.S_ISDIR(st.st_mode):
             kind, data = "dir", None
-        else:
+        elif stat.S_ISREG(st.st_mode):
             kind, data = "file", hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            kind, data = "other", None  # reading a FIFO would block
         seen[rel.as_posix()] = (kind, st.st_mode, st.st_ino, st.st_mtime_ns, data)
     return seen
 
@@ -190,7 +204,7 @@ def link(path):
 
 def text(path):
     try:
-        return path.read_text()
+        return path.read_text() if path.is_file() else ""
     except (OSError, UnicodeDecodeError):
         return ""
 
@@ -306,6 +320,7 @@ def seed(base, canaries):
         (base / d / "user-notes.txt").write_text(canaries["file"])
         (base / d / "user-dangling").symlink_to(base / "outside" / "missing")
     for rel, entries in USER_JSON.items():
+        (base / rel).parent.mkdir(parents=True, exist_ok=True)
         (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
 
 
@@ -314,7 +329,7 @@ def contains(have, want):
     if isinstance(want, dict):
         return isinstance(have, dict) and all(k in have and contains(have[k], v) for k, v in want.items())
     if isinstance(want, list):
-        return isinstance(have, list) and all(x in have for x in want)
+        return isinstance(have, list) and all(any(contains(y, x) for y in have) for x in want)
     return have == want
 
 
@@ -580,7 +595,7 @@ def identity(st):
 def remove(path):
     """Delete the path entry by entry, never following links; return what is left."""
     left = []
-    for entry in reversed(list(walk(path))):
+    for entry in reversed(list(walk(path, strict=False))):
         try:
             if entry.is_dir() and not entry.is_symlink():
                 entry.rmdir()
@@ -609,9 +624,11 @@ def write_report(evidence, made, data):
         try:
             if identity(os.fstat(fd)) != made:
                 return False
-            remove(evidence / "report.json")
-            # "x" and dir_fd: whatever is swapped in after these checks is not followed.
-            with open("report.json", "x", opener=lambda name, flags: os.open(name, flags, 0o644, dir_fd=fd)) as f:
+            # dir_fd and "x": whatever is swapped in after the check is not followed.
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink("report.json", dir_fd=fd)
+            with open("report.json", "x", encoding="utf-8", errors="backslashreplace",
+                      opener=lambda name, flags: os.open(name, flags, 0o644, dir_fd=fd)) as f:
                 f.write(data + "\n")
         finally:
             os.close(fd)
@@ -649,10 +666,13 @@ def ignore_signals():
 
 def interrupt(*_):
     ignore_signals()  # a second signal, such as the one uv forwards, must not cut cleanup short
-    raise KeyboardInterrupt
+    INTERRUPT["seen"] = True
+    if not INTERRUPT["held"]:
+        raise KeyboardInterrupt
 
 
 def main():
+    sys.stdout.reconfigure(errors="backslashreplace")  # a leftover's name can be undecodable
     for name in SIGNALS:
         signal.signal(name, interrupt)
     canaries = {k: f"canary-{secrets.token_hex(16)}" for k in ("file", "key", "blocklist")}
