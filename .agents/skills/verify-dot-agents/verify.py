@@ -55,8 +55,9 @@ LIMITATIONS = [
 ]
 
 STEPS = []
-UNFINISHED = set()
+DONE = set()  # feature IDs whose last check ran
 SOURCE = {}
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 class Blocked(Exception):
@@ -64,7 +65,7 @@ class Blocked(Exception):
 
 
 class Broken(Exception):
-    """A child timed out outside a scenario."""
+    """Outside a scenario, the code under test failed or a child timed out."""
 
 
 class Stop(Exception):
@@ -207,7 +208,7 @@ def verdict(ident):
     records = [r for r in STEPS if r["feature"] == ident]
     if any(failed(r) for r in records):
         return "broken"
-    return "works" if records and ident not in UNFINISHED else "not tested"
+    return "works" if ident in DONE else "not tested"
 
 
 # Source
@@ -313,14 +314,19 @@ def doctor(base, files):
     code, _, _ = run(["python3", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], env, repo)
     check(rec, "child python3 is 3.11 or newer", 0, code)
     check(rec, "copy matches the source hash", True, content_hash(repo, files) == SOURCE["content_sha256"])
-    before = inventory(base)
-    rec["exit"], _, _ = run(["./sync.sh", "--help"], env, repo)
-    check(rec, "./sync.sh --help exit code", 0, rec["exit"])
-    check(rec, "entries changed by --help", False, before != inventory(base))
-    if code is None or rec["exit"] is None:
-        raise Broken("doctor timed out")
     if failed(rec):
         raise Blocked("doctor failed: " + "; ".join(failed(rec)))
+    # The prerequisites hold, so from here a failure is the candidate's.
+    before = inventory(base)
+    try:
+        rec["exit"], _, _ = run(["./sync.sh", "--help"], env, repo)
+        changed = before != inventory(base)
+    except (Blocked, OSError) as e:
+        raise Broken(f"doctor failed: {e if isinstance(e, Blocked) else type(e).__name__}") from None
+    check(rec, "./sync.sh --help exit code", 0, "timeout" if rec["exit"] is None else rec["exit"])
+    check(rec, "entries changed by --help", False, changed)
+    if failed(rec):
+        raise Broken("doctor failed: " + "; ".join(failed(rec)))
 
 
 # Driving
@@ -345,44 +351,61 @@ def planned_or_done(out, prefix):
             if line.startswith((prefix + "link ", prefix + "write "))}
 
 
+def agent_name(path):
+    """The frontmatter name, else the file stem."""
+    front = re.match(r"---\s*\n(.*?)\n---", text(path), re.DOTALL)
+    name = front and re.search(r"^name:(.*)$", front[1], re.MULTILINE)
+    return (name and name[1].strip().strip("\"'")) or path.stem
+
+
 def check_install(base, rec):
     repo, env = base / "repo", child_env(base)
-    skills = [p.name for p in sorted((repo / "skills").iterdir()) if (p / "SKILL.md").is_file()]
-    check(rec, "copied source has skills", True, bool(skills))
-    check(rec, "skill links with a missing or wrong target", [],
-          [logical(f"{d}/{n}") for d in SKILL_DIRS for n in skills
-           if link(base / d / n) != str(repo / "skills" / n)])
-    manifest = text(repo / "skills/full-review/SKILL.md")
-    check(rec, "full-review manifest readable through all five links", 5,
-          sum(bool(manifest) and text(base / d / "full-review/SKILL.md") == manifest for d in SKILL_DIRS))
-    for dst, src in {
-        "claude/commands/ship-spec.md": "commands/ship-spec.md",
-        "claude/agents/implementer.md": "agents/implementer.md",
-        "claude/workflows/full-review-fanout.js": "workflows/full-review-fanout.js",
-        "claude/REVIEW.md": "instructions/REVIEW.md",
+    src = {d: sorted(p.name for p in (repo / d).glob(pattern)) for d, pattern in (
+        ("commands", "*.md"), ("agents", "*.md"), ("workflows", "*.js"), ("instructions", "*.md"))}
+    src["skills"] = sorted(p.parent.name for p in (repo / "skills").glob("*/SKILL.md"))
+    check(rec, "copied source directories with nothing to install", [], [d for d, names in src.items() if not names])
+    links = {
+        **{f"{d}/{n}": f"skills/{n}" for d in SKILL_DIRS for n in src["skills"]},
+        **{f"claude/{d}/{n}": f"{d}/{n}" for d in ("commands", "agents", "workflows") for n in src[d]},
+        **{f"claude/{n}": f"instructions/{n}" for n in src["instructions"]},
+        **{f"home/.config/opencode/commands/{n}": f"commands/{n}" for n in src["commands"]},
         "codex/AGENTS.md": "instructions/AGENTS.md",
         "pi/AGENTS.md": "instructions/AGENTS.md",
         "pi/prompts": "commands",
         "home/.config/opencode/AGENTS.md": "instructions/AGENTS.md",
-        "home/.config/opencode/commands/ship-spec.md": "commands/ship-spec.md",
-    }.items():
-        check(rec, f"{logical(dst)} links to $REPO/{src}", True,
-              link(base / dst) == str(repo / src) and (base / dst).exists())
+    }
+    check(rec, "links with a missing or wrong target", [],
+          [logical(dst) for dst, to in links.items()
+           if link(base / dst) != str(repo / to) or not (base / dst).exists()])
+    manifest = text(repo / "skills/full-review/SKILL.md")
+    check(rec, "full-review manifest readable through all five links", 5,
+          sum(bool(manifest) and text(base / d / "full-review/SKILL.md") == manifest for d in SKILL_DIRS))
 
-    plugin = base / "home/.gemini/config/plugins/dot-agents"
+    plugin_rel = "home/.gemini/config/plugins/dot-agents"
+    plugin = base / plugin_rel
+    generated = {f"skills/{Path(n).stem}/SKILL.md": Path(n).stem for n in src["commands"]}
+    generated |= {f"agents/{name}.md": name for name in (agent_name(repo / "agents" / n) for n in src["agents"])}
+    check(rec, "generated Antigravity files missing or without their name", [],
+          [logical(f"{plugin_rel}/{f}") for f, name in generated.items()
+           if f"\nname: {name}\n" not in text(plugin / f)])
+    hooks = load(base / "claude/settings.json", "hooks") or {}
+    for script, event, matcher in (
+        ("git_identity_hook.py", "SessionStart", None),
+        ("git_identity_hook.py", "PreToolUse", "Bash"),
+        ("secret_mention_hook.py", "UserPromptSubmit", None),
+    ):
+        check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
+              any(str(repo / "scripts" / script) in h.get("command", "")
+                  for e in hooks.get(event, []) if not matcher or e.get("matcher") == matcher
+                  for h in e.get("hooks", [])))
+
     rule = text(plugin / "rules/AGENTS.md")
-    bash_hooks = [h for e in load(base / "claude/settings.json", "hooks", "PreToolUse") or []
-                  if e.get("matcher") == "Bash" for h in e.get("hooks", [])]
     for what, ok in {
         "Antigravity plugin name is dot-agents": load(plugin / "plugin.json", "name") == "dot-agents",
         "Antigravity MCP config has the probe": load(plugin / "mcp_config.json", "mcpServers") == {"probe": PROBE},
         "Antigravity always-on rule points to the copied REVIEW.md":
             "trigger: always_on" in rule and str(repo / "instructions/REVIEW.md") in rule,
-        "Antigravity generated ship-spec skill has its name":
-            "\nname: ship-spec\n" in text(plugin / "skills/ship-spec/SKILL.md"),
         "Claude .claude.json has the probe": load(base / "claude/.claude.json", "mcpServers", "probe") == PROBE,
-        "Claude settings run the identity hook on Bash":
-            any("git_identity_hook.py" in h.get("command", "") for h in bash_hooks),
         "Codex full-review policy readable through the installed skill":
             "allow_implicit_invocation: false" in text(base / "codex/skills/full-review/agents/openai.yaml"),
         "Pi mcp.json has the probe": load(base / "pi/mcp.json", "mcpServers", "probe") == PROBE,
@@ -414,7 +437,6 @@ def positive(base, canaries):
 
     before = inventory(base)
     preview, out, _ = step(base, "preview", ["--dry-run"])
-    UNFINISHED.add("preview")
     check(preview, "entries changed", ([], [], []), diff(before, inventory(base)))
     planned = planned_or_done(out, "  [dry-run] ")
     check(preview, "planned link and write lines", True, bool(planned))
@@ -422,9 +444,10 @@ def positive(base, canaries):
 
     rec, out, _ = step(base, "install", [])
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
-    UNFINISHED.discard("preview")
+    DONE.add("preview")
     check_install(base, rec)
     kept(rec)
+    DONE.add("install")
 
     before = inventory(base)
     rec, _, _ = step(base, "repeat", [])
@@ -432,6 +455,7 @@ def positive(base, canaries):
     check(rec, "output lines other than headings, warnings and Done.", 0,
           sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
     kept(rec)
+    DONE.add("repeat")
 
     fixture = repo / "skills" / FIXTURE
     links = [f"{d}/{FIXTURE}" for d in SKILL_DIRS]
@@ -446,6 +470,7 @@ def positive(base, canaries):
     check(rec, "links with the exact target and a readable SKILL.md", 5,
           sum(link(base / x) == str(fixture) and FIXTURE in text(base / x / "SKILL.md") for x in links))
     kept(rec)
+    DONE.add("add")
 
     (base / "aside").mkdir()
     fixture.rename(base / "aside" / FIXTURE)
@@ -457,6 +482,7 @@ def positive(base, canaries):
     check(rec, "entries added, removed, changed", ([], names, []), diff(before, inventory(base)))
     check(rec, "unlink stale lines", 5, rec["lines"].get("unlink stale", 0))
     kept(rec)
+    DONE.add("prune")
 
 
 def negative(base, _canaries):
@@ -469,6 +495,7 @@ def negative(base, _canaries):
           any(x.startswith(f"error: {config}: invalid JSON: ") for x in err.splitlines()))
     check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
     check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
+    DONE.add("preflight")
 
 
 def scenario(drive, idents, base, canaries):
@@ -501,24 +528,51 @@ def verify(state, canaries):
     check(rec, "checkout blocklist mirror unchanged", True, after[1] == wiring[1])
 
 
+def identity(st):
+    return st.st_dev, st.st_ino
+
+
+def remove(path):
+    """Delete the path entry by entry, never following links; return what is left."""
+    left = []
+    for entry in reversed(list(walk(path))):
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                entry.rmdir()
+            else:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            left.append(entry)
+    return left
+
+
 def cleanup(state, made):
     """Remove this run's state entry by entry; return what is left."""
-    left = []
     try:
         st = state.lstat()
-        if (st.st_dev, st.st_ino) != made or not stat.S_ISDIR(st.st_mode):
+        if identity(st) != made or not stat.S_ISDIR(st.st_mode):
             return [state]
-        for path in reversed(list(walk(state))):
-            try:
-                if path.is_dir() and not path.is_symlink():
-                    path.rmdir()
-                else:
-                    path.unlink()
-            except OSError:
-                left.append(path)
+        return remove(state)
     except OSError:
-        left.append(state)
-    return left
+        return [state]
+
+
+def write_report(evidence, made, data):
+    """Write report.json into the directory this run made, never through or over a planted link."""
+    try:
+        fd = os.open(evidence, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if identity(os.fstat(fd)) != made:
+                return False
+            remove(evidence / "report.json")
+            # "x" and dir_fd: whatever is swapped in after these checks is not followed.
+            with open("report.json", "x", opener=lambda name, flags: os.open(name, flags, 0o644, dir_fd=fd)) as f:
+                f.write(data + "\n")
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+    return True
 
 
 def leaked(data, run_dir, canaries):
@@ -543,11 +597,21 @@ def complete_source():
     )
 
 
+def ignore_signals():
+    for name in SIGNALS:
+        signal.signal(name, signal.SIG_IGN)
+
+
+def interrupt(*_):
+    ignore_signals()  # a second signal, such as the one uv forwards, must not cut cleanup short
+    raise KeyboardInterrupt
+
+
 def main():
-    for name in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, signal.default_int_handler)  # raise KeyboardInterrupt, so cleanup runs
+    for name in SIGNALS:
+        signal.signal(name, interrupt)
     canaries = {k: f"canary-{secrets.token_hex(16)}" for k in ("file", "key", "blocklist")}
-    run_dir, made, blocked, broken = None, None, None, False
+    run_dir, made, sealed, blocked, broken = None, None, None, None, False
     try:
         if not complete_source():
             raise Blocked(f"run {SKILL}/verify.py from a complete dot-agents source with its .claude alias")
@@ -555,10 +619,10 @@ def main():
             raise Blocked("TMPDIR is inside the source")
         run_dir = Path(tempfile.mkdtemp(prefix="verify-dot-agents-")).resolve()
         (run_dir / "evidence").mkdir()
+        sealed = identity((run_dir / "evidence").lstat())
         print(f"evidence: {run_dir / 'evidence'}", flush=True)
         (run_dir / "state").mkdir()
-        st = (run_dir / "state").lstat()
-        made = (st.st_dev, st.st_ino)
+        made = identity((run_dir / "state").lstat())
         verify(run_dir / "state", canaries)
     except Blocked as e:
         blocked = str(e)
@@ -569,11 +633,11 @@ def main():
     except Exception as e:  # exception text can hold paths
         blocked = f"helper error: {type(e).__name__}"
     finally:
-        for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(name, signal.SIG_IGN)
+        ignore_signals()
         left = cleanup(run_dir / "state", made) if made else []
 
-    broken = broken or any(failed(r) for r in STEPS if r["feature"] != "doctor")
+    label = "BROKEN" if broken else "BLOCKED"
+    broken = broken or any(failed(r) for r in STEPS if r["feature"] != "doctor") or bool(left and not blocked)
     verdicts = {i: verdict(i) for i in IDS}
     code = 1 if broken else 2 if blocked or set(verdicts.values()) != {"works"} else 0
     overall = ["works", "broken", "blocked, not tested"][code]
@@ -589,10 +653,12 @@ def main():
             code, overall = 1, "broken"
             data = json.dumps({"verdict": overall, "exit": code, "withheld, evidence held": leaks}, indent=2)
             print(f"FAIL evidence held: {', '.join(leaks)}")
-        (run_dir / "evidence" / "report.json").write_text(data + "\n")
+        if not write_report(run_dir / "evidence", sealed, data):
+            code, overall = 1, "broken"
+            print("FAIL report.json not written: evidence/ or its entry was changed during the run")
 
     if blocked:
-        print(f"BLOCKED: {blocked}")
+        print(f"{label}: {blocked}")
     for ident, result in verdicts.items():
         print(f"{ident:10} {result}")
     for rec in STEPS:

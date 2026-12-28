@@ -30,7 +30,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 ## Doctor
 
-Part of the same command, before anything is driven: the paths are isolated, the scratch repo has its own Git directory, `python3` is new enough, the copy matches the source hash and `./sync.sh --help` runs without changing anything. A failure is exit 2.
+Part of the same command, before anything is driven. First the prerequisites: the paths are isolated, the scratch repo has its own Git directory, `python3` is new enough and the copy matches the source hash. A failure there is exit 2. Then `./sync.sh --help` must start, exit 0 in time and change nothing: a failure there is in the code under test, so it is exit 1.
 
 ## Drive
 
@@ -39,7 +39,7 @@ The helper takes no options. It copies the distributed files into a private run 
 | Exit | Meaning |
 | --- | --- |
 | 0 | `works`: every observation matched, including exit 1 for the malformed config. |
-| 1 | `broken`: a mismatch, an unexpected exit or a timeout. |
+| 1 | `broken`: a mismatch, an unexpected exit or a timeout, also from `./sync.sh --help`, scratch files it could not remove, or a report that could not be written safely. A `BROKEN:` line says why a run stopped early. |
 | 2 | `blocked, not tested`: unsafe or unmet setup, or interrupted. The `BLOCKED:` line says why. |
 
 On failure, keep the first evidence directory and run the command once more to rule out a fluke. Report both runs: a passing retry never erases a failure. After exit 2, fix the setup, never the check.
@@ -52,7 +52,7 @@ In your report give the command, the exit code, the evidence path, the failed ch
 
 ## Cleanup
 
-The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTERM, and keeps the evidence. A `LEFTOVER <path>` line names anything it could not remove: report it. There is nothing else to stop.
+The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTERM, and keeps the evidence. A `LEFTOVER <path>` line names anything it could not remove: report it. An otherwise green run then exits 1. There is nothing else to stop.
 
 ## Another author's PR
 
@@ -73,7 +73,11 @@ git archive <base SHA> -- .agents/skills/verify-dot-agents .claude/skills/verify
 docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
   uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
-echo "exit=$? evidence under $out"
+code=$?
+if [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
+else echo "exit=$code TAMPERED: read nothing under $out"; fi
 ```
+
+Read nothing under `$out` before that check has passed. The PR's code can write there, so a link or any other special entry means tampered: a read on the host could follow it to one of your files.
 
 The printed `/out/...` evidence path is the same path under `$out` on the host.

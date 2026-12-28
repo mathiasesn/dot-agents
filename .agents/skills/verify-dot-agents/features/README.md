@@ -66,17 +66,19 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
-| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule pointing at REVIEW.md, generated ship-spec skill | that the plugin loads or the rule applies |
-| Claude Code | skill, command, agent, workflow and REVIEW.md links; probe in `.claude.json`; a Bash hook entry in `settings.json`; user keys kept | that a hook runs or enforces anything |
+| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule pointing at REVIEW.md, a generated skill per command and agent per source agent, each with its name | that the plugin loads or the rule applies |
+| Claude Code | a link per skill, command, agent, workflow and instruction file; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each naming the scratch repo's script; user keys kept | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
-| OpenCode | skill, command and `AGENTS.md` links; probe under `mcp.servers` | that the config is accepted or the command runs |
+| OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |
 
 No harness client is run: a link does not mean a client loaded the skill.
 
 ## Not mapped yet
 
 - `./sync.sh --only`, with or without `--dry-run`.
+- Generated Antigravity skills and agents beyond their name: description, body, tool mapping.
+- Installed files that no source file accounts for.
 - Backup and replacement of real files already at a destination (tests only).
 - Moving the repo to another path (tests only, Pi).
 - Removing or renaming a command, agent or workflow, including stale generated Antigravity files.
