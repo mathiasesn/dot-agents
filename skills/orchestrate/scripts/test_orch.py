@@ -643,19 +643,24 @@ def review_findings(tmp):
         assert 'replaced' not in intent, text
 
     kept = '## Callers\n\ncaller x\n\n## PR discussion\n\nremark y\n'
-    for name, text in {
+    for i, (name, text) in enumerate({
         'in the commits': '## Intent\n\ndecision\n\n## Commits\n\nabc fix\n\n```\nopen\n\n' + kept,
         'in Intent': '## Intent\n\ndecision\n\n~~~\nopen\n\n' + kept,
         'after a closed one': '## Intent\n\n```\n## Callers\n```\n\ndecision\n\n```\nopen\n\n' + kept,
         'above the first heading': '```\nstray\n\n## Intent\n\ndecision\n\n' + kept,
         'none, but a list item opens a block': '## Intent\n\ndecision\n\n1. ```sh\n   ls\n   ```\n\n' + kept,
+        'none, but the closing fence ends a line of text':
+            '## Intent\n\ndecision\n\n## Range\n\n```\n5 files changed, 3 deletions(-)```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
+        **{f'none, but {mark!r} opens a block and a later section has one':
+           f'## Intent\n\ndecision\n\n{mark} ```sh\n  ls\n  ```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
+           for mark in ('*', '+', '1.', '1)', '10.', '- -', '1. -')},
         'none, but a list item opens a block and a later section has one':
             '## Intent\n\ndecision\n\n- ```sh\n  ls\n  ```\n\n## Notes\n\n```\ncode\n```\n\n' + kept,
         'none, but an indented block holds one heading': '## Intent\n\n  ```\n## Callers\n  ```\n\ndecision\n\n' + kept,
         'none, but an indented block holds headings': '## Intent\n\n  ```md\n```python\n## Callers\n  ```\n\ndecision\n\n' + kept,
-    }.items():
+    }.items()):
         with case(f'fences: a hand-written file, open fence {name}'):
-            tree, ctx, base = branch('feat/open-' + re.sub(r'\W+', '-', name))
+            tree, ctx, base = branch(f'feat/open-{i}')
             ctx.write_text(text)
             text, intent = refreshed(tree, ctx, base)
             has(intent, 'decision')
@@ -680,10 +685,23 @@ def review_findings(tmp):
     with case('a quoted record heading stops the refresh instead of moving text'):
         tree, ctx, base = branch('feat/quoted')
         ctx.write_text('## Intent\n\ndecision\n\n```\n## Protected tests\n\nexample\n```\n\nout of scope\n')
-        before = ctx.read_bytes()
-        has(orch(tree, 'context', base, rc=1), 'Protected tests', 'Not rewritten')
-        assert ctx.read_bytes() == before
-        has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+        line = json.dumps({'branch': 'feat/quoted', 'commit': base, 'paths': ['app/test_calc.py']})
+        for text in (ctx.read_text(), '## Intent\n\n```\n## Range\n## Protected tests\n## Callers\n```\n\ndecision\n',
+                     f'## Intent\n\ndecision\n\n## Protected tests\n\n{line}\nstray\n'):
+            ctx.write_text(text)
+            has(orch(tree, 'context', base, rc=1), 'Protected tests', 'Not rewritten')
+            assert ctx.read_text() == text
+            has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+
+    with case('release: names what changed since the pin'):
+        tree, ctx, base = pinned('feat/told')
+        has(orch(tree, 'tests', '--release', *why), 'Released', 'No released file differs from that pin.')
+        orch(tree, 'tests', '--pin', base, '--', 'app/test_calc.py', 'app/calc.py')
+        sh("echo '# weaker' >> app/test_calc.py; git commit -qam weaker", tree)
+        has(orch(tree, 'tests', '--release', *why), 'CHANGED since that pin: app/test_calc.py (HEAD, index)\n')
+        orch(tree, 'tests', '--pin', sh('git rev-parse HEAD', tree), '--', 'app/calc.py')
+        ctx.write_text(ctx.read_text().replace(records(ctx)[-1], json.dumps({'branch': 'feat/told', 'commit': 'f' * 40, 'paths': ['app/calc.py']})))
+        has(orch(tree, 'tests', '--release', *why), 'Released', 'NOT COMPARED with that pin:')
 
     with case('--intent relative to a subfolder, with a context file'):
         tree, ctx, _ = branch('feat/rel')
@@ -691,6 +709,8 @@ def review_findings(tmp):
         sh('git add app/rel.md; git commit -qm rel', tree)
         orch(tree / 'app', 'start', '--here', '--intent', 'rel.md')
         has(ctx.read_text(), 'rel intent')
+        (tmp / 'late.md').write_text('## Goals\n\n- late\n')
+        has(orch(tree, 'start', '--here', '--spec', str(tmp / 'late.md'), '--keep-session'), 'WARNING: --spec was not copied')
 
     with case('--correct: a rename of an unprotected file to a protected name'):
         tree, ctx, _ = pinned('feat/mv')

@@ -106,12 +106,12 @@ def context_file(branch):
 
 
 def fence_after(fence, line):
-    """The marker of the code fence that is open after this line, or ''. Only a bare marker of its kind, as long, closes it."""
-    mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
+    """The marker of the code fence that is open after this line, or ''. A bare marker of its kind, as long, closes it, or one that ends a line of text."""
+    mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
     if not fence:
         return mark[1] if mark else ''
     end = line.strip()
-    return '' if end.startswith(fence) and set(end) == {fence[0]} else fence
+    return '' if end.endswith(fence) and (set(end) == {fence[0]} or not mark) else fence
 
 
 def closed(body):
@@ -159,8 +159,8 @@ def record_section(lines):
 def merge_context(ctx, new, add=None):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent is added to the old one."""
     count, record, rest = split_record(ctx)
-    if count > 1 or any(not x.startswith('{') for x in record):
-        sys.exit(f'{ctx}: "## {PIN_HEAD}" stands there more than once, or above text that is no record. Not rewritten: '
+    if count > 1 or count and not record or any(not x.startswith('{') for x in record):
+        sys.exit(f'{ctx}: "## {PIN_HEAD}" stands there more than once, or without a record, or above other text. Not rewritten: '
                  'ask the user to take the quoted heading out')
     old = sections(rest)
     more = sections(Path(add).read_text()) if add else {}
@@ -270,15 +270,20 @@ def append_record(ctx, new):
 
 
 def release(reason):
-    """Append an approved end of the pin. The pinned commit and files are not looked at: they may be gone."""
+    """Append an approved end of the pin, and name what changed since: a new pin would take that over unseen."""
     branch, ctx, old = load_pins()
     if not old:
         raise Blocked('there is no pin to release')
     if not (reason or '').strip():
         raise Blocked('--release needs a --reason')
     head = git('rev-parse', 'HEAD')
+    try:
+        found = compare(old['commit'], old['paths'])
+        state = 'CHANGED since that pin: ' + ', '.join(f"{p} ({', '.join(w)})" for p, w in found.items()) if found else 'No released file differs from that pin.'
+    except Blocked as e:  # the pinned commit may be gone, which is a reason to release
+        state = f'NOT COMPARED with that pin: {e}'
     append_record(ctx, {'branch': branch, 'commit': head, 'paths': [], 'reason': reason, 'removed': old['paths']})
-    print(f"Released {old['commit']}: {', '.join(old['paths'])}\nNothing is protected now.")
+    print(f"Released {old['commit']}: {', '.join(old['paths'])}\n{state}\nNothing is protected now.")
 
 
 def record(sha, a):
@@ -404,6 +409,8 @@ def start(a):
             return 1
         if a.intent:
             merge_context(ctx, {}, a.intent)
+        if spec:
+            print('WARNING: --spec was not copied, the context file exists: put its path and criteria in --intent')
         print(f"Context file: {ctx} (existed: read it{', your intent is added at the end of its Intent' if a.intent else ''})")
         return 0
     parts = sections(text)
