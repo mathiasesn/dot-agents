@@ -642,6 +642,41 @@ def review_findings(tmp):
         has(intent, 'original intent')
         assert 'replaced' not in intent, text
 
+    kept = '## Callers\n\ncaller x\n\n## PR discussion\n\nremark y\n'
+    for name, text in {
+        'in the commits': '## Intent\n\ndecision\n\n## Commits\n\nabc fix\n\n```\nopen\n\n' + kept,
+        'in Intent': '## Intent\n\ndecision\n\n~~~\nopen\n\n' + kept,
+        'after a closed one': '## Intent\n\n```\n## Callers\n```\n\ndecision\n\n```\nopen\n\n' + kept,
+        'above the first heading': '```\nstray\n\n## Intent\n\ndecision\n\n' + kept,
+        'none, but a list item opens a block': '## Intent\n\ndecision\n\n1. ```sh\n   ls\n   ```\n\n' + kept,
+        'none, but an indented block holds headings': '## Intent\n\n  ```md\n```python\n## Callers\n  ```\n\ndecision\n\n' + kept,
+    }.items():
+        with case(f'fences: a hand-written file, open fence {name}'):
+            tree, ctx, base = branch('feat/open-' + re.sub(r'\W+', '-', name))
+            ctx.write_text(text)
+            text, intent = refreshed(tree, ctx, base)
+            has(intent, 'decision')
+            has(text, '\n' + kept.strip())
+
+    with case('fences: an open fence in a commit body or an Intent does not reach what is added later'):
+        tree, ctx, base = branch('feat/later')
+        (tmp / 'open.md').write_text('## Intent\n\ndecision\n\n```\nopen\n')
+        (tmp / 'more.md').write_text('## Intent\n\nmore intent\n\n```\n## Callers\n```\n\n' + kept)
+        sh("git commit -q --allow-empty -m body -m '```'", tree)
+        orch(tree, 'context', base, '--add', str(tmp / 'open.md'))
+        orch(tree, 'context', base, '--add', str(tmp / 'more.md'))
+        text, intent = refreshed(tree, ctx, base)
+        has(intent, 'open\n```\n\nmore intent')
+        has(text, '\n## Callers\n\ncaller x\n', '\n## PR discussion\n\nremark y\n')
+
+    with case('a quoted record heading stops the refresh instead of moving text'):
+        tree, ctx, base = branch('feat/quoted')
+        ctx.write_text('## Intent\n\ndecision\n\n```\n## Protected tests\n\nexample\n```\n\nout of scope\n')
+        before = ctx.read_bytes()
+        has(orch(tree, 'context', base, rc=1), 'Protected tests', 'Not rewritten')
+        assert ctx.read_bytes() == before
+        has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+
     with case('--intent relative to a subfolder, with a context file'):
         tree, ctx, _ = branch('feat/rel')
         (tree / 'app/rel.md').write_text('rel intent\n')

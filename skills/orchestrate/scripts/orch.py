@@ -107,7 +107,7 @@ def context_file(branch):
 
 def fence_after(fence, line):
     """The marker of the code fence that is open after this line, or ''. Only a bare marker of its kind, as long, closes it."""
-    mark = re.match(r'\s*(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
+    mark = re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
     if not fence:
         return mark[1] if mark else ''
     end = line.strip()
@@ -121,10 +121,12 @@ def closed(body):
 
 
 def sections(text):
-    """{heading: body} of the ## sections, ignoring # lines inside code fences."""
-    found, name, fence = {}, None, ''
-    for line in text.splitlines():
-        fence = fence_after(fence, line)
+    """{heading: body} of the ## sections, ignoring # lines inside code fences. A fence that is never closed is plain text."""
+    found, name, fence, lines = {}, None, '', text.splitlines()
+    for i, line in enumerate(lines):
+        after = fence_after(fence, line)
+        never_closed = after and not fence and all(fence_after(after, x) for x in lines[i + 1:])
+        fence = '' if never_closed else after
         if not fence and line.startswith('## '):
             name = line[3:].strip()
             found[name] = []
@@ -157,8 +159,9 @@ def record_section(lines):
 def merge_context(ctx, new, add=None):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent is added to the old one."""
     count, record, rest = split_record(ctx)
-    if count > 1:
-        sys.exit(f'{ctx} has several "## {PIN_HEAD}" headings: not rewritten')
+    if count > 1 or any(not x.startswith('{') for x in record):
+        sys.exit(f'{ctx}: "## {PIN_HEAD}" stands there more than once, or above text that is no record. Not rewritten: '
+                 'ask the user to take the quoted heading out')
     old = sections(rest)
     more = sections(Path(add).read_text()) if add else {}
     if add and not more:
