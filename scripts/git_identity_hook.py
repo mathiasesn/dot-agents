@@ -34,9 +34,13 @@ def git(cwd, *args, env=None):
 
 def global_email(cwd, env=None):
     """The user.email git reads at global scope for this repo, included and XDG files too, or b""."""
-    out = subprocess.run(["git", "-C", cwd, "config", "-z", "--show-scope", "--includes", "--get-all",
-                          "user.email"], capture_output=True, check=False,
-                         env={**os.environ, **(env or {})}).stdout.split(b"\0")
+    def config(*args):
+        return subprocess.run(["git", "-C", cwd, "config", "--includes", *args, "user.email"],
+                              capture_output=True, check=False, env={**os.environ, **(env or {})})
+    r = config("-z", "--show-scope", "--get-all")
+    if r.returncode == 129:  # git before 2.26 has no --show-scope
+        return config("--global").stdout.strip()
+    out = r.stdout.split(b"\0")
     # -z output is scope, NUL, value, NUL: the last global value wins
     values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
     return values[-1].strip() if values else b""

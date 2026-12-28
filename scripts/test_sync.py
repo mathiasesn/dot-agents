@@ -1177,6 +1177,23 @@ class GitIdentityHookTest(unittest.TestCase):
                 self.assert_mismatch(self.commit("secretsubject", OTHER))
                 self.g("config", "--unset", "user.email")
 
+    def test_global_email_before_git_2_26(self):
+        self.fixture()
+        good, foreign = self.commit("good"), self.commit("secretsubject", OTHER)
+        old = self.dir / "old-git" / "git"
+        old.parent.mkdir()
+        old.write_text('#!/bin/sh\nfor a; do [ "$a" = --show-scope ] && exit 129; done\n'
+                       f'exec "{shutil.which("git")}" "$@"\n')
+        old.chmod(0o755)
+        self.env["PATH"] = f"{old.parent}{os.pathsep}{self.env['PATH']}"
+        self.home_config({".gitconfig": "[include]\n\tpath = id\n", "id": f"[user]\n\temail = {ME}\n"})
+        self.pre_push(self.line(good))
+        self.assert_mismatch(foreign)
+        self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
+        self.assertEqual(self.run_hook("SessionStart", cwd=self.work), "")
+        self.home_config({})
+        self.assertIn("set global user.email", self.pre_push(self.line(good), code=1))
+
     def test_claude_push_uses_email_of_pushed_repo(self):
         self.fixture()
         session = self.dir / "work"
