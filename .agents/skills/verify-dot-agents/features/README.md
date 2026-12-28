@@ -60,22 +60,23 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
-| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with its name | that the plugin loads or the rule applies |
-| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; every script a hook command names exists; user keys, servers and hooks kept | that a hook runs or enforces anything |
+| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with its name and source text | that the plugin loads or the rule applies |
+| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; user keys, servers and hooks unchanged | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
 | OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |
+
+In both install states nothing else is new or changed: every other new file, link or directory fails the run, and so does any change to your files, your links, file modes or the scratch source.
 
 No harness client is run: a link does not mean a client loaded the skill.
 
 ## Not mapped yet
 
 - `./sync.sh --only`, with or without `--dry-run`.
-- Generated Antigravity skills and agents beyond their name: description, body, tool mapping.
-- Installed files that no source file accounts for.
+- The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
 - Moving the repo to another path (tests only, Pi).
 - Removing or renaming a command, agent or workflow, including stale generated Antigravity files.
 - Legacy migrations: Antigravity `skills.json`, Pi's bare-root `mcp.json`, OpenCode's direct `mcp` entries.
-- The real `mcp.json` definitions: the run uses a fake server.
+- How the real `mcp.json` servers are converted: the run checks that the file is valid and installs a fake server.
 - Running the installed hooks, skill scripts, workflow or commands.

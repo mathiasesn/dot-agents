@@ -26,7 +26,7 @@ SKILL = ".agents/skills/verify-dot-agents"
 ALIAS = ".claude/skills/verify-dot-agents"
 ROOT = HELPER.parents[min(3, len(HELPER.parents) - 1)]
 DIRS = [".githooks", "agents", "commands", "instructions", "scripts", "skills", "workflows"]
-INPUTS = ["sync.sh", *DIRS, SKILL, ALIAS]
+INPUTS = ["sync.sh", "mcp.json", *DIRS, SKILL, ALIAS]
 SKIP = {".git", "__pycache__", ".env", ".env.local", "test_accounts.json", "release-test.config.json"}
 TIMEOUT = 120
 PROBE = {"command": "false", "args": ["local"]}
@@ -37,6 +37,7 @@ SEEDED_DIRS = [
     *SKILL_DIRS, "claude", "claude/commands", "claude/agents", "claude/workflows", "codex", "pi",
     "home/.config/opencode", "home/.config/opencode/commands", "home/.gemini/config", "home/.gemini/config/plugins",
 ]
+USER_FILES = ["user-notes.txt", "user-notes.md", "user-notes.js", "user-skill/SKILL.md"]
 USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
@@ -48,7 +49,13 @@ USER_JSON = {
         "mcp": {"servers": {"user-server": {"type": "local", "command": ["true"]}}}},
     "home/.gemini/config/skills.json": {"entries": [{"path": "/nonexistent/user-skills"}]},
 }
+MERGED = list(USER_JSON)[:4]
 CLAUDE_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", "REVIEW.md", "RTK.md"]
+HOOKS = [
+    ("git_identity_hook.py", "SessionStart", ""),
+    ("git_identity_hook.py", "PreToolUse", "Bash"),
+    ("secret_mention_hook.py", "UserPromptSubmit", ""),
+]
 LOGICAL = {
     "repo": "$REPO", "home": "$HOME", "claude": "$CLAUDE_CONFIG_DIR", "codex": "$CODEX_HOME",
     "pi": "$PI_CODING_AGENT_DIR", "blocklist": "$DOT_AGENTS_BLOCKLIST",
@@ -306,29 +313,16 @@ def prepare(base, files, canaries):
 
 
 def seed(base, canaries):
+    (base / "outside/kept").mkdir(parents=True)
     for d in SEEDED_DIRS:
-        (base / d).mkdir(parents=True, exist_ok=True)
-        (base / d / "user-notes.txt").write_text(canaries["file"])
-        (base / d / "user-dangling").symlink_to(base / "outside" / "missing")
+        (base / d / "user-skill").mkdir(parents=True)
+        for name in USER_FILES:
+            (base / d / name).write_text(canaries["file"])
+        (base / d / "user-link").symlink_to(base / "outside/kept")
+        (base / d / "user-dangling").symlink_to(base / "outside/missing")
     for rel, entries in USER_JSON.items():
         (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
-
-
-def contains(have, want):
-    if isinstance(want, dict):
-        return isinstance(have, dict) and all(k in have and contains(have[k], v) for k, v in want.items())
-    if isinstance(want, list):
-        return isinstance(have, list) and all(any(contains(y, x) for y in have) for x in want)
-    return have == want
-
-
-def lost_seeds(base, canaries):
-    lost = [f"{d}/user-notes.txt" for d in SEEDED_DIRS if text(base / d / "user-notes.txt") != canaries["file"]]
-    target = str(base / "outside" / "missing")
-    lost += [f"{d}/user-dangling" for d in SEEDED_DIRS if link(base / d / "user-dangling") != target]
-    lost += [rel for rel, entries in USER_JSON.items()
-             if not contains(load(base / rel), {"userKey": canaries["key"], **entries})]
-    return [logical(x) for x in lost]
+        (base / rel).chmod(0o600)
 
 
 def doctor(base, files):
@@ -342,7 +336,8 @@ def doctor(base, files):
     check(rec, "git common dir is the scratch repo's own", True, common == str(repo / ".git"))
     code, _, _ = run(["python3", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"], env, repo)
     check(rec, "child python3 is 3.11 or newer", 0, code)
-    check(rec, "copy matches the source hash", True, content_hash(repo, files) == SOURCE["content_sha256"])
+    copied = [f for f in files if f != "mcp.json"]
+    check(rec, "copy matches the source hash", True, content_hash(repo, copied) == content_hash(ROOT, copied))
     probe = base / "tmp" / "probe.sh"
     probe.write_text("#!/usr/bin/env bash\n")
     probe.chmod(0o700)
@@ -361,13 +356,13 @@ def doctor(base, files):
         raise Broken("doctor failed: " + "; ".join(failed(rec)))
 
 
-def step(base, ident, args, want=0):
+def step(base, ident, args, want=0, **fields):
     code, out, err = run(["./sync.sh", *args], child_env(base), base / "repo")
     lines = dict.fromkeys([k for k, _ in KINDS] + ["unrecognised"], 0)
     for line in (out + err).splitlines():
         if line.strip():
             lines[next((k for k, pattern in KINDS if re.match(pattern, line)), "unrecognised")] += 1
-    rec = record(ident, command=" ".join(["./sync.sh", *args]), state=base.name, exit=code,
+    rec = record(ident, command=" ".join(["./sync.sh", *args]), state=base.name, **fields, exit=code,
                  lines={k: n for k, n in lines.items() if n or k == "unrecognised"})
     check(rec, "exit code", want, "timeout" if code is None else code)
     if code != want:
@@ -380,14 +375,30 @@ def planned_or_done(out, prefix):
             if line.startswith((prefix + "link ", prefix + "write "))}
 
 
+def front_and_body(path):
+    parts = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*\n(.*)", text(path), re.DOTALL)
+    return parts.groups() if parts else ("", text(path))
+
+
 def agent_name(path):
-    front = re.match(r"---\s*\n(.*?)\n---", text(path), re.DOTALL)
-    name = front and re.search(r"^name:(.*)$", front[1], re.MULTILINE)
+    name = re.search(r"^name:(.*)$", front_and_body(path)[0], re.MULTILINE)
     return (name and name[1].strip().strip("\"'")) or path.stem
 
 
-def check_install(base, rec):
-    repo, env = base / "repo", child_env(base)
+def snapshot(base):
+    return inventory(base), git(child_env(base), base / "repo", "config", "--local", "--list").splitlines()
+
+
+def wired(settings):
+    return sorted(
+        (event, "" if group.get("matcher") in (None, "", "*") else group["matcher"], json.dumps(hook, sort_keys=True))
+        for event, groups in settings.get("hooks", {}).items() for group in groups for hook in group["hooks"]
+    )
+
+
+def check_install(base, rec, start, seeded):
+    repo = base / "repo"
+    (before, config), (after, new_config) = start, snapshot(base)
     src = {d: sorted(p.name for p in (repo / d).glob(pattern)) for d, pattern in (
         ("commands", "*.md"), ("agents", "*.md"), ("workflows", "*.js"))}
     src["skills"] = sorted(p.parent.name for p in (repo / "skills").glob("*/SKILL.md"))
@@ -411,95 +422,97 @@ def check_install(base, rec):
 
     plugin_rel = "home/.gemini/config/plugins/dot-agents"
     plugin = base / plugin_rel
-    generated = {f"skills/{Path(n).stem}/SKILL.md": Path(n).stem for n in src["commands"]}
-    generated |= {f"agents/{name}.md": name for name in (agent_name(repo / "agents" / n) for n in src["agents"])}
-    check(rec, "generated Antigravity files missing or without their name", [],
-          [logical(f"{plugin_rel}/{f}") for f, name in generated.items()
-           if f"\nname: {name}\n" not in text(plugin / f)])
-    hooks = load(base / "claude/settings.json", "hooks") or {}
-    for script, event, matcher in (
-        ("git_identity_hook.py", "SessionStart", None),
-        ("git_identity_hook.py", "PreToolUse", "Bash"),
-        ("secret_mention_hook.py", "UserPromptSubmit", None),
-    ):
-        path = shlex.quote(str(repo / "scripts" / script))
-        # a missing script must not block the client
-        hook = {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
-        check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
-              (repo / "scripts" / script).is_file()
-              and any(h == hook
-                      for e in hooks.get(event, [])
-                      if e.get("matcher") in ((matcher,) if matcher else (None, "", "*"))
-                      for h in e.get("hooks", [])))
-    named = {path for entries in hooks.values() for e in entries for h in e.get("hooks", [])
-             for path in re.findall(re.escape(f"{repo}/scripts/") + r"[\w./-]+", h.get("command", ""))}
-    check(rec, "scripts named by a hook command but missing", [],
-          sorted(logical(Path(p).relative_to(base)) for p in named if not Path(p).is_file()))
-
+    generated = {f"{plugin_rel}/skills/{Path(n).stem}/SKILL.md": (Path(n).stem, repo / "commands" / n)
+                 for n in src["commands"]}
+    generated |= {f"{plugin_rel}/agents/{agent_name(p)}.md": (agent_name(p), p)
+                  for p in (repo / "agents" / n for n in src["agents"])}
+    check(rec, "generated Antigravity files missing, or without their name or source text", [],
+          [logical(f) for f, (name, source) in generated.items()
+           if f"\nname: {name}\n" not in text(base / f) or not text(base / f).endswith(
+               front_and_body(source)[1].replace("$ARGUMENTS", "what the user asked for").lstrip())])
     rule = text(plugin / "rules/AGENTS.md")
-    # The installer rewords the run_in_background line for Antigravity.
-    lost = [n for n, line in enumerate(text(repo / "instructions/AGENTS.md").strip().splitlines(), 1)
-            if line not in rule.splitlines() and "run_in_background" not in line]
-    check(rec, "AGENTS.md lines missing from the Antigravity rule", [], lost)
+    body = text(repo / "instructions/AGENTS.md").strip().replace(
+        "use the Bash tool with `run_in_background: true`", "run it as a background task")
     for what, ok in {
         "Antigravity plugin name is dot-agents": load(plugin / "plugin.json", "name") == "dot-agents",
-        "Antigravity MCP config has the probe": load(plugin / "mcp_config.json", "mcpServers") == {"probe": PROBE},
-        "Antigravity always-on rule points to the copied REVIEW.md":
-            "trigger: always_on" in rule and str(repo / "instructions/REVIEW.md") in rule,
-        "Claude .claude.json has the probe": load(base / "claude/.claude.json", "mcpServers", "probe") == PROBE,
+        "Antigravity always-on rule has the text of AGENTS.md": rule.startswith(
+            f"---\ntrigger: always_on\n---\n\n{body}\n"),
+        "Antigravity always-on rule points to the copied REVIEW.md": str(repo / "instructions/REVIEW.md") in rule,
         "Codex full-review policy readable through the installed skill":
             "allow_implicit_invocation: false" in text(base / "codex/skills/full-review/agents/openai.yaml"),
-        "Pi mcp.json has the probe": load(base / "pi/mcp.json", "mcpServers", "probe") == PROBE,
-        "OpenCode opencode.json has the probe as a local command array":
-            load(base / "home/.config/opencode/opencode.json", "mcp", "servers", "probe")
-            == {"type": "local", "command": ["false", "local"]},
     }.items():
         check(rec, what, True, ok)
 
-    check(rec, "default paths used despite the overrides", [],
-          [logical(p) for p in ("home/.claude", "home/.claude.json", "home/.codex", "home/.pi")
-           if os.path.lexists(base / p)])
+    claude, settings, pi, opencode = [seeded.get(rel, {}) for rel in MERGED]
+    want = {
+        MERGED[0]: {**claude, "mcpServers": {**claude.get("mcpServers", {}), "probe": PROBE}},
+        MERGED[2]: {**pi, "mcpServers": {**pi.get("mcpServers", {}), "probe": PROBE}},
+        MERGED[3]: {**opencode, "$schema": "https://opencode.ai/config.json", "mcp": {"servers": {
+            **opencode.get("mcp", {}).get("servers", {}), "probe": {"type": "local", "command": ["false", "local"]}}}},
+        f"{plugin_rel}/mcp_config.json": {"mcpServers": {"probe": PROBE}},
+    }
+    check(rec, "MCP configs that are not the user's entries plus the probe", [],
+          [logical(rel) for rel, data in want.items() if load(base / rel) != data])
+    managed = []
+    for script, event, matcher in HOOKS:
+        path = shlex.quote(str(repo / "scripts" / script))
+        # a missing script must not block the client
+        hook = {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
+        managed.append({"hooks": {event: [{"matcher": matcher, "hooks": [hook]}]}})
+    installed = load(base / MERGED[1]) or {}
+    check(rec, "Claude settings run exactly the user's hooks and each managed hook once", True,
+          wired(installed) == sorted(wired(settings) + [w for m in managed for w in wired(m)]))
+    check(rec, "other Claude settings unchanged", True,
+          {**installed, "hooks": None} == {**settings, "hooks": None})
+    check(rec, "managed hook scripts missing", [],
+          sorted({s for s, _, _ in HOOKS if not (repo / "scripts" / s).is_file()}))
+
+    mirror = "repo/.git/info/blocked-patterns"
+    expected = {*links, *generated, *want, MERGED[1], mirror,
+                f"{plugin_rel}/plugin.json", f"{plugin_rel}/rules/AGENTS.md"}
+    parents = {str(p) for rel in expected for p in Path(rel).parents}
+    new = after.keys() - before.keys()
+    backups = {p for p in new if (p + "/").startswith("home/.dot-agents-backup/")}
+    check(rec, "new entries that nothing accounts for", [], sorted(map(logical, new - backups - expected - parents)))
+    check(rec, "config backups equal to the original, mode included", sorted(Path(r).name for r in MERGED if r in seeded),
+          sorted(Path(p).name if any(Path(r).name == Path(p).name and before[r][1::3] == after[p][1::3]
+                                     for r in MERGED if r in seeded) else f"other: {Path(p).name}"
+                 for p in backups if after[p][0] != "dir"))
+    rewritten = {*MERGED, "repo/.git/config"}
+    check(rec, "existing files, links or modes lost or changed", [],
+          sorted(logical(p) for p, old in before.items()
+                 if (after.get(p, ())[:2] != old[:2] if old[0] == "dir" or p in rewritten else after.get(p) != old)))
     check(rec, "destination entries named verify-dot-agents", [],
           [logical(p.relative_to(base).as_posix())
            for d in ("home", "claude", "codex", "pi") for p in walk(base / d)
            if p.name in ("verify-dot-agents", "verify-dot-agents.md")])
-    hooks = git(env, repo, "config", "--local", "--get", "core.hooksPath", ok=(0, 1)).strip()
-    check(rec, "scratch core.hooksPath is .githooks", True, hooks == ".githooks")
+    check(rec, "scratch Git config gained only core.hooksPath=.githooks", True,
+          sorted(new_config) == sorted([*config, "core.hookspath=.githooks"]))
     check(rec, "Git hooks missing or not executable", [],
           [n for n in ("commit-msg", "pre-commit") if not os.access(repo / ".githooks" / n, os.X_OK)])
-    mirror = repo / ".git/info/blocked-patterns"
     check(rec, "blocklist mirrored with mode 0600", True,
-          text(mirror) == text(base / "blocklist") and stat.S_IMODE(mirror.stat().st_mode) == 0o600)
+          text(base / mirror) == text(base / "blocklist") and stat.S_IMODE((base / mirror).stat().st_mode) == 0o600)
 
 
 def fresh(base, _canaries):
+    start = snapshot(base)
     rec, _, _ = step(base, "install", [])
-    check_install(base, rec)
+    check_install(base, rec, start, {})
 
 
 def positive(base, canaries):
     repo = base / "repo"
 
-    def kept(rec):
-        check(rec, "seeded user files, links and keys lost", [], lost_seeds(base, canaries))
-
-    before = inventory(base)
+    start = snapshot(base)
     preview, out, _ = step(base, "preview", ["--dry-run"])
-    check(preview, "entries changed", ([], [], []), diff(before, inventory(base)))
+    check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
     planned = planned_or_done(out, "  [dry-run] ")
     check(preview, "planned link and write lines", True, bool(planned))
-    kept(preview)
 
     rec, out, _ = step(base, "install", [])
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
     FULLY_CHECKED.add("preview")
-    check_install(base, rec)
-    saved = {p.name: load(p) for p in (base / "home/.dot-agents-backup").rglob("*.json")}
-    check(rec, "rewritten config files without a backup of the original", [],
-          [logical(rel) for rel, entries in USER_JSON.items()
-           if not rel.endswith("skills.json")  # the install has no reason to rewrite this one
-           and saved.get(Path(rel).name) != {"userKey": canaries["key"], **entries}])
-    kept(rec)
+    check_install(base, rec, start, {rel: {"userKey": canaries["key"], **e} for rel, e in USER_JSON.items()})
     FULLY_CHECKED.add("install")
 
     before = inventory(base)
@@ -507,7 +520,6 @@ def positive(base, canaries):
     check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
     check(rec, "output lines other than headings, warnings and Done.", 0,
           sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
-    kept(rec)
     FULLY_CHECKED.add("repeat")
 
     fixture = repo / "skills" / FIXTURE
@@ -522,7 +534,6 @@ def positive(base, canaries):
     check(rec, "entries added, removed, changed", (names, [], []), diff(before, inventory(base)))
     check(rec, "links with the exact target and a readable SKILL.md", 5,
           sum(link(base / x) == str(fixture) and FIXTURE in text(base / x / "SKILL.md") for x in links))
-    kept(rec)
     FULLY_CHECKED.add("add")
 
     (base / "aside").mkdir()
@@ -534,20 +545,23 @@ def positive(base, canaries):
     check(rec, "links left, by lstat", [], [logical(x) for x in links if os.path.lexists(base / x)])
     check(rec, "entries added, removed, changed", ([], names, []), diff(before, inventory(base)))
     check(rec, "unlink stale lines", 5, rec["lines"].get("unlink stale", 0))
-    kept(rec)
     FULLY_CHECKED.add("prune")
 
 
 def negative(base, _canaries):
-    config = base / "home/.config/opencode/opencode.json"
-    config.parent.mkdir(parents=True)
-    config.write_text("{")
-    before = inventory(base)
-    rec, out, err = step(base, "preflight", [], want=1)
-    check(rec, "stderr names opencode.json as invalid JSON", True,
-          any(x.startswith(f"error: {config}: invalid JSON: ") for x in err.splitlines()))
-    check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
-    check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
+    for rel in USER_JSON:
+        config = base / rel
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("{")
+        before = inventory(base)
+        rec, out, err = step(base, "preflight", [], want=1, malformed=logical(rel))
+        check(rec, "stderr names the file as invalid JSON", True,
+              any(x.startswith(f"error: {config}: invalid JSON: ") for x in err.splitlines()))
+        check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
+        check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
+        if failed(rec):
+            return
+        config.unlink()
     FULLY_CHECKED.add("preflight")
 
 
@@ -565,6 +579,10 @@ def verify(state, canaries):
     env = child_env(state / "source")
     (state / "source" / "home").mkdir(parents=True)
     files = identify(env)
+    servers = load(ROOT / "mcp.json", "mcpServers")
+    if not isinstance(servers, dict) or not all(
+            isinstance(s, dict) and ("command" in s or "url" in s) for s in servers.values()):
+        raise Broken("mcp.json is not valid JSON, or an entry of its mcpServers has no command or url")
     wiring = git_wiring(env)
     bases = [state / "positive", state / "negative", state / "fresh"]
     for base in bases:

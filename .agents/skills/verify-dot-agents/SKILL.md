@@ -28,7 +28,7 @@ cd "$copy" &&
 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-If the source has no `sync.sh` or lacks one of the copied directories, the run is exit 2, so check whether the change removed it.
+If the source has no `sync.sh` or lacks `mcp.json` or one of the copied directories, the run is exit 2, so check whether the change removed it.
 
 ## Doctor
 
@@ -36,13 +36,15 @@ Part of the same command, before anything is driven. First the prerequisites: th
 
 ## Drive
 
-The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server, gives every child an environment built from nothing and drives the [install journey](features/install.md).
+The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server (after checking that the real one parses and that each server has a command or url), gives every child an environment built from nothing and drives the [install journey](features/install.md).
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | `works`: every observation matched, including exit 1 for the malformed config. |
 | 1 | `broken`: a mismatch, an unexpected exit or a timeout, also from `./sync.sh --help`, scratch files it could not remove, or a report that could not be written safely. A `BROKEN:` line says why a run stopped early. |
 | 2 | `blocked, not tested`: unsafe or unmet setup, or interrupted. The `BLOCKED:` line says why. |
+
+The install check accounts for every new or changed file, so a change that installs something new on purpose is also `broken` until `check_install` in `verify.py` expects it. Update it in the same change. When you review such a change with an older helper, say which `FAIL` lines are the intended ones instead of reporting a plain `broken`.
 
 On failure, keep the first evidence directory and run the command once more to rule out a fluke. Report both runs: a passing retry never erases a failure. After exit 2, fix the setup, never the check.
 
@@ -70,7 +72,15 @@ The image is `full-review-runner:py3.12`. Build it from the trusted runner file 
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Fetch both commits with `git -c core.hooksPath=/dev/null fetch`, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
+Test the PR as merged into its base branch, so the helper from the base matches it and an older PR is not blamed for what its base gained. This prints the candidate SHA, then the base SHA:
+
+```bash
+git -c core.hooksPath=/dev/null fetch origin refs/pull/<number>/merge && git rev-parse FETCH_HEAD FETCH_HEAD^1
+```
+
+A PR that conflicts with its base has no current merge commit (`gh pr view <number> --json mergeable`): report NOT TESTED and ask for a rebase.
+
+Then run this from the repo root. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA>
@@ -85,13 +95,14 @@ then
     -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
     uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
   code=$?
-  if [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
-  else echo "exit=$code TAMPERED: read nothing under $out"; code=1; fi
-else echo "NOT TESTED: no export, or no copy of this skill on the base"; fi
+  if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
+  elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
+  else code=1; echo "exit=$code TAMPERED: read nothing under $out"; fi
+else echo "exit=$code NOT TESTED: no export, or no copy of this skill on the base"; fi
 (exit "$code")
 ```
 
-Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed: report NOT TESTED with that code.
+Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed or was killed, which the PR's code can also cause: report NOT TESTED with that code.
 
 The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
 
