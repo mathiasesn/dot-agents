@@ -551,11 +551,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     # accept: which files are tests, and flags that are given twice
     is_test = runpy.run_path(str(ORCH))['TEST'].search
     for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __fixtures__/a.json Tests/A/expected.json a/__image_snapshots__/a.png a/a.spec.ts-snapshots/a.txt spec/fixtures/out.txt spec/fixtures/out.md AppTests/__Snapshots__/t.1.txt a/__screenshots__/a.txt a/snapshots/out.md snapshot/a.json test_data/a.json test-data/a.txt a/testData/F.txt
-                   MyUITests/a.txt golden/a.txt CalcSpec.scala fooTest.ts test.js a.cy.ts E2E/a.txt __tests__/a.js e2e/a.py
+                   MyUITests/a.txt MyTestData/a.txt MySnapshots/a.txt MyScreenshots/a.txt spec/models/a.md golden/a.txt CalcSpec.scala fooTest.ts test.js a.cy.ts E2E/a.txt __tests__/a.js e2e/a.py
                    spec/calcSpec.js spec/unit/F.php spec/a.rb spec/fixtures/a.json conftest.py a/conftest.py a_test.go policy_test.yaml x.spec.ts x-test.js a_spec.rb src/ATest.java tests.py'''.split():
         assert is_test(path), path
     for path in '''docs/api-spec.md x-spec.mdx x-spec.rst x-spec.adoc docs/test_plan.md spec/overview.md spec/openapi.yaml spec/a.txt requirements-test.txt requirements_test.txt
-                   x-test.yaml tests/README.md tests/a/README latest/a.py contest/a.py specs/a.py attestation/a.py apiSpec.yaml tests.md'''.split():
+                   x-test.yaml tests/README.md tests/a/README latest/a.py contest/a.py testament/a.py specs/a.py attestation/a.py apiSpec.yaml tests.md'''.split():
         assert not is_test(path), path
     reset()
     (box / 'app/a_test.js').write_text('one\ntwo\nthree\nfour\n')
