@@ -343,7 +343,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git push -q origin feat/y; git reset -q --hard HEAD^', box)  # behind: the baseline is the PR's head
     has(orch(box, 'start', '--pr', '7', STUB_PR=json.dumps(mine)), f'Baseline: {tip}')
     sh('git reset -q --hard HEAD^; git commit -q --allow-empty -m apart', box)
-    has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine)), 'have different commits')
+    has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine)), 'have different commits, and this run stops here')
     sh(f'git reset -q --hard {tip}; git push -q origin :feat/y; git fetch -q -p', box)
     (tmp / 'bin/gh').rename(tmp / 'bin/gh.off')
     os.environ['PATH'], path = f"{tmp / 'bin'}:/usr/bin:/bin", os.environ['PATH']
@@ -382,7 +382,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     note.write_text('OTHER task\n')
     sh('git commit -q --allow-empty -m other', box)
     out = orch(box, 'start', '--here', '--intent', str(note), '--new-task')
-    assert 'Earlier runs' not in out and 'started anew' in out, out
+    assert 'Earlier runs' not in out and 'feat-y.md (new' in out, out
+    has((yctx.parent / 'feat-y.md.old').read_text(), 'TASK: top line')
     has(out, ' other\n', 'a new task, or a new round on a PR: HEAD')  # the commits are listed without a record too
     text = yctx.read_text()
     has(text, f"## Baselines\n\n{sh('git rev-parse HEAD', box)}\n\n## Intent\n\nOTHER task\n")
@@ -413,17 +414,39 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git switch -q work', trunk)
     # start: a new branch with the name of an old one
     (trunk / '.git/review-context/again.md').write_text('## Intent\n\nold task\n')
-    has(orch(trunk, 'start', '--branch', 'again'), 'started anew')
+    has(orch(trunk, 'start', '--branch', 'again'), 'again.md.old', 'again.md (new')
     assert 'old task' not in (trunk / '.git/review-context/again.md').read_text()
-    # start: a branch that shares the file with a living one, and a hook that leaves a file
+    has((trunk / '.git/review-context/again.md.old').read_text(), 'old task')
+    has(orch(trunk, 'start', '--branch', 'stack', rc=1), 'already checked out in')
+    # start: branches that would share a context file, and a name that is taken
     sh('git branch live/x', trunk)
-    (trunk / '.git/review-context/live-x.md').write_text('## Intent\n\nliving task\n')
-    has(orch(trunk, 'start', '--branch', 'live-x'), 'existed: read it')
-    has((trunk / '.git/review-context/live-x.md').read_text(), 'living task')
+    living = trunk / '.git/review-context/live-x.md'
+    living.write_text('living task\n')
+    has(orch(trunk, 'start', '--branch', 'live-x', rc=1), 'the branches live/x and live-x would share', 'pick another name')
+    has(orch(trunk, 'start', '--branch', 'live/x', rc=1), 'there is a branch live/x already')
+    assert living.read_text() == 'living task\n' and not (trunk / 'live-x').exists()
+    sh('git switch -q -c live-x', trunk)
+    has(orch(trunk, 'start', '--here', '--new-task', rc=1), 'would share', 'rename one of them')
+    sh('git switch -q work; git branch -D live-x', trunk)
+    (trunk / '.git/info/exclude').write_text('/again/\n/pr-tree/\n')
+    # start: a base with a name that a shell would run, and one that is not the first choice
+    sh("git push -q origin 'main:x;id' main:development; git fetch -q", trunk)
+    has(orch(trunk, 'start', '--here', STUB_VIEW=json.dumps(stacked | {'baseRefName': 'x;id'})), "Pass --base 'origin/x;id' to finish")
+    has(orch(trunk, 'start', '--here', '--base', 'main'), 'Pass --base origin/main to finish')
+    # start: a hook that leaves a file, or fails, once the branch is made
     (trunk / '.git/hooks').mkdir(exist_ok=True)
     (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\necho x > made-by-hook\n')
     (trunk / '.git/hooks/post-checkout').chmod(0o755)
-    has(orch(trunk, 'start', '--branch', 'hooked', rc=1), 'STOP: uncommitted changes', 'go on there with --here --new-task')
+    out = orch(trunk, 'start', '--branch', 'hooked', '--base', 'main', rc=1)
+    has(out, 'STOP: uncommitted changes', 'go on there with --here and the other flags of this call, --base main too')
+    out = orch(trunk / 'hooked', 'start', '--here', rc=1)
+    assert 'STOP: uncommitted' in out and 'is made' not in out, out
+    (trunk / '.git/hooks/post-checkout').write_text('#!/bin/sh\necho hook-says-no >&2\nexit 1\n')
+    (trunk / '.git/review-context/failed.md').write_text('old task\n')
+    has(orch(trunk, 'start', '--branch', 'failed', rc=1), 'git worktree add failed: hook-says-no\nThe worktree is made: go on there with --here and the other flags of this call\n')
+    has(orch(trunk / 'failed', 'start', '--here'), 'failed.md (new')
+    (trunk / 'in-the-way').write_text('x')
+    assert 'is made' not in orch(trunk, 'start', '--branch', 'in-the-way/x', rc=1)
     (trunk / '.git/hooks/post-checkout').unlink()
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
@@ -480,6 +503,16 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git init -q app/nested; git -C app/nested commit -q --allow-empty -m x', box)
     has(accept(new=[], rc=1), 'nested git repo: app/nested/: remove or ignore it')
     shutil.rmtree(box / 'app/nested')
+    sh('git init -q app/nested', box)  # without a commit git diff fails on it
+    has(accept(new=[], rc=1), 'nested git repo: app/nested/: remove or ignore it')
+    shutil.rmtree(box / 'app/nested')
+    # accept: git fails halfway, and the new file is not left announced in the index
+    (box / 'app/closed.txt').write_text('x')
+    (box / 'app/closed.txt').chmod(0)
+    if not os.access(box / 'app/closed.txt', os.R_OK):  # root can read it
+        accept('--new', 'app/closed.txt', rc=1)
+        assert not sh('git diff --name-only --diff-filter=A', box)
+    (box / 'app/closed.txt').unlink()
     accept('-m', 'lock')
     assert committed() == ['app/a.py', 'app/uv.lock'], committed()
     hook = box / '.git/hooks/pre-commit'
@@ -879,7 +912,7 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     chart = 'dependencies:\n  - name: x\n    version: 9.9.9\nversion: {}\n'
     files = {'Chart.yaml': chart, 'app/Chart.yaml': 'version: "{}"\n', 'plugin.json': '{{\n  "version": "{}"\n}}\n',
              'pyproject.toml': '[project]\nversion = "{}"\n', 'Cargo.toml': '[package]\nversion = "{}"\n', 'app/pyproject.toml': '[tool.poetry]\nversion = "{}"\n',
-             'specs/Cargo.toml': '[workspace.package]\nversion = "{}"\n'}
+             'app/plugin.json': chr(0xFEFF) + '{{"version": "{}"}}\n', 'specs/Cargo.toml': '[workspace.package]\nversion = "{}"\n'}
     # these are not versions of the package
     others = {'app/Cargo.toml': '[package]\nversion.workspace = true\n[dependencies.serde]\nversion = "{}"\n', 'app/package.json': '{{\n"engine": {{\n"version": "{}"\n}}\n}}\n',
               'app/composer.json': '["{}"]\n', 'specs/pyproject.toml': 'broken = \nversion = "{}"\n'}

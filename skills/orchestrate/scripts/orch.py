@@ -188,11 +188,19 @@ def whole_intent(text, generated=False):
     return '\n'.join('#' * (i in inner) + x for i, (x, _) in enumerate(lines))
 
 
-def merge_context(ctx, new, add=None, only_intent=False, spec='', fresh=False):
+def set_aside(ctx):
+    """An earlier task's context file is not that of the new one. It is moved, not removed."""
+    if ctx.exists():
+        old = ctx.with_name(ctx.name + '.old')
+        ctx.replace(old)
+        print(f'The context file of an earlier task is now {old}')
+
+
+def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent and the text above
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
-    spec goes into Intent too, in the place of an earlier text with the same first and last line. fresh starts the file anew."""
-    old = sections(whole_intent(ctx.read_text(), generated=True)) if ctx.exists() and not fresh else {}
+    spec goes into Intent too, in the place of an earlier text with the same first and last line."""
+    old = sections(whole_intent(ctx.read_text(), generated=True)) if ctx.exists() else {}
     more = sections(whole_intent(read(add))) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
@@ -315,6 +323,12 @@ def start(a):
     if theirs := strangers(refs, known, trusted):
         return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()), theirs,
                          '' if a.base else shlex.quote(pr['baseRefName']) if pr and f"origin/{pr['baseRefName']}" not in known else 'BRANCH')
+    ctx = context_file(branch)
+    if twin := next((x for x in git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n') if x != branch and context_file(x) == ctx), None):
+        sys.exit(f'the branches {twin} and {branch} would share the context file {ctx}, so nothing was started: '
+                 + ('pick another name' if a.branch else 'rename one of them, or delete it if it is no longer needed'))
+    go_on = ('\nThe worktree is made: go on there with --here and the other flags of this call'
+             + (f', --base {shlex.quote(a.base)} too' if a.base else ''))
     if a.here:
         tree = here
     else:
@@ -329,34 +343,36 @@ def start(a):
             main = Path(git('worktree', 'list', '--porcelain').split('\n')[0].removeprefix('worktree '))
             tree = main / branch
             if not a.pr:
+                if exists(f'refs/heads/{branch}'):
+                    sys.exit(f'there is a branch {branch} already: pick another name, or git switch {branch} and start --here')
+                set_aside(ctx)  # first of all: a git hook can stop this run once the branch is made
                 what = ['--no-track', '-b', branch, str(tree), base]
             elif exists(f'refs/heads/{branch}'):
                 what = [str(tree), branch]
             else:  # by its full name: with only the branch, git can take it from another remote
                 what = ['-b', branch, str(tree), f'origin/{branch}']
-            git('worktree', 'add', '-q', *what)
+            if (r := run('git', 'worktree', 'add', '-q', *what)).returncode:
+                sys.exit(f'git worktree add failed: {(r.stderr or r.stdout).strip()}' + (go_on if tree.exists() else ''))
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
         print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20])
-              + ('\nThe branch is made: go on there with --here --new-task' if a.branch else ''))
+              + (go_on if a.branch else ''))
         return 1
     if a.pr and try_git('rev-parse', '-q', '--verify', f'origin/{branch}') and (r := run('git', 'merge', '-q', '--ff-only', f'origin/{branch}', cwd=tree)).returncode:
-        sys.exit(f'{tree} and origin/{branch} have different commits, so nothing was started. Merge or rebase first: {r.stderr.strip()[:300]}')
+        sys.exit(f'{tree} and origin/{branch} have different commits, and this run stops here. Merge or rebase in that worktree, then start again: {r.stderr.strip()[:300]}')
     head = git('rev-parse', 'HEAD', cwd=tree)
     print(f'Worktree: {tree}\nBranch: {branch}\nBaseline: {head}')
     print(f"Base: {base}, {git('rev-list', '--count', f'{head}..{base}')} commits ahead of the baseline"
-          + (' (FETCH FAILED, may be old)' if fetched.returncode else '') + ('' if base in trunks()[:1] else f'. Pass --base {base} to finish'))
-    ctx = context_file(branch)
-    existed = ctx.exists()
+          + (' (FETCH FAILED, may be old)' if fetched.returncode else '') + ('' if base in trunks()[:1] else f'. Pass --base {shlex.quote(base)} to finish'))
     parts = sections(text)
     block = ''
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    # --branch made the branch just now: an old file is of another one with the same name, or of feat/x when this is feat-x.
-    others = [x for x in git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n') if x != branch]
-    fresh = a.new_task or (a.branch and branch.replace('/', '-') not in [x.replace('/', '-') for x in others])
+    if a.new_task:
+        set_aside(ctx)
+    existed = ctx.exists()
     # Not worked out here which one counts: after a rebase, a merge or a push to the base only the reader can tell.
-    starts = sections(whole_intent(ctx.read_text(), generated=True)).get('Baselines', '').split() if existed and not fresh else []
+    starts = sections(whole_intent(ctx.read_text(), generated=True)).get('Baselines', '').split() if existed else []
     own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
     if own or [x for x in starts if x != head]:
         print(''.join(f'{x}\n' for x in ['Earlier runs on this branch started at:', *(f'  {x}' for x in starts)] if starts)
@@ -365,8 +381,8 @@ def start(a):
               + (f"{try_git('merge-base', base, head)} if all these commits are of that task, which leaves out what came from {base}. Else " if own else '')
               + 'the commit before its first one, which can be in the base already\n'
               'If the context file is about another task, run this again with --here --new-task in the worktree')
-    merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block, fresh=fresh)
-    print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if fresh else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
+    merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block)
+    print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
         print('WARNING: the spec has no "Acceptance criteria" section')
     return 0
@@ -554,18 +570,20 @@ def accept(a):
             for s, p in files if (s == '??' or 'A' in s) and p in mine and p not in listed and not LOCKS.search(p)]
     if not mine:
         bad.append('no changes inside the scope')
-    new = [p for s, p in files if s == '??' and p in mine]
+    new = [p for s, p in files if s == '??' and p in mine and not p.endswith('/')]  # not a nested repo: git diff can fail on it
 
     def unstage():
         if new:
             run('git', 'reset', '-q', '--', *literal(new))
     if mine:
-        if new:
-            git('add', '-N', '--', *literal(new))
-        shown = [p for p in mine if not LOCKS.search(p)]
-        code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
-        bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
-        unstage()  # git checkout empties a file that is only announced
+        try:
+            if new:
+                git('add', '-N', '--', *literal(new))
+            shown = [p for p in mine if not LOCKS.search(p)]
+            code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
+            bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
+        finally:
+            unstage()  # git checkout empties a file that is only announced
         print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff (open new files yourself), or git show HEAD once it is committed]' if len(code) > a.max_diff else ''))
     if bad:
         print('\nREJECTED, nothing committed:\n' + '\n'.join(f'- {b}' for b in bad))
@@ -798,7 +816,7 @@ def overlaps(files, here):
 
 def version(ref, f):
     """The version of the package itself in a manifest, not that of a dependency."""
-    text = try_git('show', f'{ref}:{f}')
+    text = try_git('show', f'{ref}:{f}').removeprefix(chr(0xFEFF))  # a byte order mark
     if f.endswith('.yaml'):
         found = re.search(r'''^version:\s*["']?([^"'\s]+)''', text, re.MULTILINE)
         return found and found[1]
@@ -892,7 +910,7 @@ def main(argv=None):
     s.add_argument('--base', help='default: origin/development, else the default branch')
     s.add_argument('--spec')
     s.add_argument('--intent', help='markdown to add to the Intent section')
-    s.add_argument('--new-task', action='store_true', help='start the context file anew: it is about an earlier task on this branch')
+    s.add_argument('--new-task', action='store_true', help='move the context file aside and start a new one: it is about an earlier task on this branch')
     s.add_argument('--trust', action='append', default=[], help='email or GitHub login of someone whose code the user says is safe')
     s.add_argument('--keep-session', action='store_true', help='start even when the session is already large')
     s = sub.add_parser('accept')
