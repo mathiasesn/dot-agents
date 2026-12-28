@@ -19,7 +19,7 @@ echo "==> shellcheck"
 mapfile -t sh_files < <(
   find skills scripts -type f -name '*.sh' ! -path 'skills/*/evals/files/*' | sort
 )
-shellcheck -x -P .githooks .githooks/pre-commit .githooks/commit-msg .githooks/patterns.sh sync.sh "${sh_files[@]}"
+shellcheck -x -P .githooks .githooks/pre-commit .githooks/pre-push .githooks/commit-msg .githooks/patterns.sh sync.sh "${sh_files[@]}"
 
 echo "==> manual-only skills"
 # Codex ignores disable-model-invocation, so it needs its own setting.

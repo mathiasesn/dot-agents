@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Claude Code hook: keep commits under the global git identity.
+"""Keep commits under the global git identity: a Claude Code hook and a Git pre-push check.
 
+With --pre-push (run by .githooks/pre-push): read Git's ref updates on stdin and abort the push
+when a commit that is on no remote-tracking ref has another author email.
+
+Without arguments, a Claude Code hook that reads its event as JSON:
 SessionStart: drop a placeholder user.name/user.email (e.g. `t <a@b>`) that an agent
 left in the repo's own config, and warn when no global identity is set.
 PreToolUse(Bash): block `git push` when a commit it sends has another author email, and block setting a repo-level user.name/user.email (how `t <a@b>` leaks in).
@@ -26,6 +30,84 @@ def git(cwd, *args, env=None):
     r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=False,
                        env={**os.environ, **(env or {})})
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def global_email(cwd):
+    """The global user.email, or b"" when unset."""
+    r = subprocess.run(["git", "-C", cwd, "config", "--global", "user.email"],
+                       capture_output=True, check=False)
+    return r.stdout.strip() if r.returncode == 0 else b""
+
+
+def foreign(rows, me):
+    """The distinct labels of the (label, author email) rows whose email is not exactly me."""
+    return list(dict.fromkeys(label for label, email in rows if email != me))
+
+
+def fail(message):
+    sys.exit(f"ERROR: pre-push: {message}")
+
+
+def push_git(step, *args, stdin=None):
+    """git's stdout in bytes. A push sends the original objects and the check must not fetch."""
+    r = subprocess.run(["git", *args], input=stdin, capture_output=True, check=False,
+                       env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"})
+    if r.returncode:
+        fail(f"{step} failed; check the repo with `git fsck`, then push again")
+    return r.stdout
+
+
+def pre_push():
+    lines = sys.stdin.buffer.read().split(b"\n")
+    if not lines[-1]:
+        lines.pop()
+    if not lines:
+        return
+    fmt = push_git("reading the object format", "rev-parse", "--show-object-format")
+    width = 64 if fmt.strip() == b"sha256" else 40
+    zero, oid = b"0" * width, re.compile(rb"[0-9a-f]{%d}" % width)
+    updates = []  # (local oid, old remote oid)
+    for line in lines:
+        # from the right: the local ref is the user's own spelling, e.g. `HEAD@{1 day ago}`
+        fields = line.rsplit(b" ", 3)
+        if len(fields) != 4 or not (oid.fullmatch(fields[1]) and oid.fullmatch(fields[3])):
+            fail("reading the ref updates failed; push with git so it supplies them")
+        updates.append((fields[1], fields[3]))
+    if all(local == zero for local, _ in updates):
+        return
+    wanted = list(dict.fromkeys(o for update in updates for o in update if o != zero))
+    out = push_git("resolving the pushed objects", "cat-file", "--batch-check",
+                   stdin=b"".join(o + b"^{}\n" for o in wanted))
+    # "<oid> <type> <size>", or "<input> missing"
+    found = {o: row.split()[:2] for o, row in zip(wanted, out.split(b"\n"), strict=False)
+             if len(row.split()) == 3}
+    tips, olds = [], []
+    for local, old in updates:
+        if local != zero:
+            if local not in found:
+                fail("a pushed object is missing; check the repo with `git fsck`, then push again")
+            if old != zero and old not in found:
+                fail("a remote tip is not in this repo; run `git fetch`, then push again")
+            if found[local][1] == b"commit":
+                tips.append(found[local][0])
+        if old in found and found[old][1] == b"commit":
+            olds.append(b"^" + found[old][0])
+    if not tips:
+        return
+    out = push_git("listing the outgoing commits", "rev-list", "--stdin", "--format=%H%x00%ae",
+                   "--not", "--remotes", stdin=b"".join(rev + b"\n" for rev in tips + olds))
+    # rev-list puts a `commit <oid>` line, without NUL, before each formatted one
+    rows = [(commit[:12].decode(), email) for commit, nul, email in
+            (line.partition(b"\0") for line in out.split(b"\n")) if nul]
+    if not rows:
+        return
+    me = global_email(".")
+    if not me:
+        fail("set global user.email before pushing")
+    bad = foreign(rows, me)
+    if bad:
+        fail("outgoing author differs from global user.email\n" + " ".join(bad[:10])
+             + "\nInspect one with: git show -s --format='%h %ae' <id>")
 
 
 def is_placeholder(email):
@@ -137,9 +219,15 @@ def pushed_revs(args):
 
 
 def main():
+    if sys.argv[1:2] == ["--pre-push"]:
+        try:
+            pre_push()
+        except OSError:
+            fail("running git failed; make sure it is installed and on PATH")
+        return
     data = json.loads(sys.stdin.read() or "{}")
     cwd = data.get("cwd") or "."
-    me = git(cwd, "config", "--global", "user.email")
+    me = os.fsdecode(global_email(cwd))
     if data.get("hook_event_name") == "SessionStart":
         for scope in ("--local", "--worktree"):
             email = git(cwd, "config", scope, "user.email")
@@ -166,19 +254,20 @@ def main():
         return
     if not me:
         return
-    bad = []
+    rows = []
     for kind, d, env, args in found:
         if kind != "push":
             continue
         if git(d, "rev-parse", "--git-dir", env=env) is None:  # dir unknown or not a repo yet
             d, env = cwd, {}
-        log = ["log", "--format=%h %an <%ae>", "--not", "--remotes", "--not"]
+        log = ["log", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
-        bad += [line for line in authors.splitlines() if not line.endswith(f"<{me}>")]
+        rows += (line.partition("\0")[::2] for line in authors.splitlines())
+    bad = foreign(rows, me)
     if bad:
-        deny(f"Unpushed commits are not authored as {me}:\n" + "\n".join(list(dict.fromkeys(bad))[:10])
+        deny(f"Unpushed commits are not authored as {me}:\n" + "\n".join(bad[:10])
              + "\nUnset any repo-level user.name/user.email, then re-author them with "
              "`git rebase -x 'git commit --amend --no-edit --reset-author' <base>`. "
              "If the user says these authors are intended, ask them to push themselves.")

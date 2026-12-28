@@ -615,6 +615,80 @@ class Syncer:
             self.write_json(oc_path, oc)
 
 
+def git(env: dict[str, str], *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(REPO), *args], env=env, stdout=subprocess.PIPE, text=True, check=check
+    )
+
+
+def git_path(env: dict[str, str], *args: str) -> Path:
+    return REPO / git(env, "rev-parse", *args).stdout.removesuffix("\n")
+
+
+def activate_git_hooks(env: dict[str, str]):
+    """Point core.hooksPath at .githooks unless that would replace hooks the user already has."""
+    top = git_path(env, "--show-toplevel")
+    # An invalid .git makes git fall through to an enclosing repository.
+    if top.resolve() != REPO:
+        raise OSError(f"{REPO} is not the top of a Git checkout, git uses {top}")
+    # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
+    hooks = git_path(env, "--git-path", "hooks")
+    if hooks.resolve() == (REPO / ".githooks").resolve():
+        return
+    configured = git(env, "config", "--get", "core.hooksPath", check=False)
+    if configured.returncode not in (0, 1):
+        configured.check_returncode()
+    conflict = configured.returncode == 0 or hooks.is_symlink()
+    if not conflict:
+        try:
+            conflict = any(not p.name.endswith(".sample") for p in hooks.iterdir())
+        except FileNotFoundError:
+            pass
+    if conflict:
+        print(
+            "WARNING: preserving existing Git hooks; dot-agents hooks not activated",
+            file=sys.stderr,
+        )
+    else:
+        git(env, "config", "--local", "core.hooksPath", ".githooks")
+
+
+def setup_git():
+    try:
+        # Inherited GIT_DIR, GIT_CONFIG_* and the like would redirect git to another repo or config.
+        local_vars = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"], stdout=subprocess.PIPE, text=True, check=True
+        ).stdout.split()
+        env = {k: v for k, v in os.environ.items() if k not in local_vars}
+        activate_git_hooks(env)
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+    # Mirror ~/.config/dot-agents/blocked-patterns into .git/info/blocked-patterns
+    # so sandboxed commits inside the repo still enforce internal-name checks.
+    blocklist_src = Path(
+        os.environ.get(
+            "DOT_AGENTS_BLOCKLIST",
+            str(HOME / ".config" / "dot-agents" / "blocked-patterns"),
+        )
+    ).expanduser()
+    if blocklist_src.is_file():
+        try:
+            common = git_path(env, "--path-format=absolute", "--git-common-dir")
+            mirror = common / "info" / "blocked-patterns"
+            content = blocklist_src.read_text()
+            if not mirror.is_file() or mirror.read_text() != content:
+                mirror.parent.mkdir(parents=True, exist_ok=True)
+                mirror.write_text(content)
+                os.chmod(mirror, 0o600)
+        except (subprocess.CalledProcessError, OSError) as e:
+            print(
+                f"  WARNING: could not mirror blocked-patterns into .git/info: {e}",
+                file=sys.stderr,
+            )
+
+
 def main():
     ap = argparse.ArgumentParser(description="Sync dot-agents to local harnesses.")
     ap.add_argument("-n", "--dry-run", action="store_true", help="Show changes without writing")
@@ -642,49 +716,7 @@ def main():
             syncer.load_json(path)
 
     if not args.dry_run and (REPO / ".git").exists():
-        try:
-            current = subprocess.run(
-                ["git", "-C", str(REPO), "config", "--get", "core.hooksPath"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if current.returncode != 0 or current.stdout.strip() != ".githooks":
-                subprocess.run(
-                    ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"],
-                    check=True,
-                )
-        except (subprocess.CalledProcessError, OSError) as e:
-            print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
-            raise SystemExit(1) from None
-
-        # Mirror ~/.config/dot-agents/blocked-patterns into .git/info/blocked-patterns
-        # so sandboxed commits inside the repo still enforce internal-name checks.
-        blocklist_src = Path(
-            os.environ.get(
-                "DOT_AGENTS_BLOCKLIST",
-                str(HOME / ".config" / "dot-agents" / "blocked-patterns"),
-            )
-        ).expanduser()
-        if blocklist_src.is_file():
-            try:
-                common = subprocess.run(
-                    ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
-                mirror = Path(common) / "info" / "blocked-patterns"
-                content = blocklist_src.read_text()
-                if not mirror.is_file() or mirror.read_text() != content:
-                    mirror.parent.mkdir(parents=True, exist_ok=True)
-                    mirror.write_text(content)
-                    os.chmod(mirror, 0o600)
-            except (subprocess.CalledProcessError, OSError) as e:
-                print(
-                    f"  WARNING: could not mirror blocked-patterns into .git/info: {e}",
-                    file=sys.stderr,
-                )
+        setup_git()
 
     try:
         for h in targets:

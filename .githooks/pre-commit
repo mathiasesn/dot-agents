@@ -64,7 +64,7 @@ if [ "${#staged_py[@]}" -gt 0 ]; then
 fi
 
 # Lint staged shell scripts and git hooks (excluding synthetic eval fixtures).
-mapfile -t staged_sh < <(grep -E '(^sync\.sh$|\.sh$|^\.githooks/(pre-commit|commit-msg|patterns\.sh)$)' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
+mapfile -t staged_sh < <(grep -E '(^sync\.sh$|\.sh$|^\.githooks/(pre-commit|pre-push|commit-msg|patterns\.sh)$)' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
 if [ "${#staged_sh[@]}" -gt 0 ]; then
   if command -v shellcheck >/dev/null; then
     if ! shellcheck -x -P .githooks "${staged_sh[@]}"; then
