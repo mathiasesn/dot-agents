@@ -3073,6 +3073,30 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', '--submit', state, draft, token())
     assert code == 1 and 'Stage-only' in text and pr['body'] == 'Edited on GitHub', text
 
+    # So does one whose review the author submitted by hand, with the exact text, before the first plain post, and one
+    # whose creation got no answer. Finishing it frees the next round.
+    for stop in ('submit refused', 'lost id'):
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        tok = token()
+        fail_on.append(stop)
+        exits(go, 'post', '--submit', state, draft, tok)
+        if stop == 'submit refused':
+            reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+        assert not rnd.load(state)['stage_only']
+        assert go('post', state, draft, tok)[0] == 1 and rnd.load(state)['stage_only']
+        code, text = go('post', '--submit', state, draft, tok)
+        assert code == 1 and 'Stage-only' in text and pr['body'] == 'Body', (stop, text)
+        if stop == 'submit refused':
+            pr['body'] = 'New body'
+            assert go('post', state, draft, tok)[0] == 0
+            threads[0]['comments']['nodes'].append(say(61, 'ann', 'not quite'))
+            go('gather', url, dest)
+            write(submit_full.replace('New body', 'Next body').replace('=== summary\n', '=== summary\nNext. '))
+            code, text = go('post', '--submit', state, draft, token())
+            assert code == 0 and pr['body'] == 'Next body', text
+
     # So does a round started with --submit once a plain post has taken it over, also when that post stops partway.
     for stops in (False, True):
         world(one(), two())

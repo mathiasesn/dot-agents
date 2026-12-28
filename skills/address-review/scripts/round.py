@@ -1210,6 +1210,9 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
 def post(path, draft, approved, submit=False):
     state, replies, rest, rows, _ = read(path, draft, approved)
     require_account(state)  # recovery can skip the normal preflight
+    if not submit and (state.get('pending') or state.get('creating')):  # not once the review is known to be out: nothing left to stage
+        state['stage_only'] = True  # before anything can stop this run: Stage only is final from here
+        save(path, state)
     if state.get('pending'):
         by_hand = find_sent(state, snapshot.fetch_list(f"repos/{state['repo']}/pulls/{state['n']}/reviews"))
         if by_hand:
@@ -1225,9 +1228,6 @@ def post(path, draft, approved, submit=False):
         print('NOT READY: this round was started in Stage-only mode and cannot be upgraded to --submit. Finish it without --submit'
               + (f'; or, {WAY_OUT}, gather and check for fresh approval.' if state.get('pending') or state.get('creating') else '.'))
         return 1
-    if not submit and (state.get('pending') or state.get('creating')):
-        state['stage_only'] = True  # before anything can stop this run: Stage only is final from here
-        save(path, state)
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
         sent = None  # a new round, or check says why not

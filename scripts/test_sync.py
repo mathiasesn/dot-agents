@@ -704,6 +704,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
         start = time.monotonic()
         for lines in ("import os\n", "from a import b  # round (submit=1)\n"):
             self.assertEqual(self.run_hook("cat > x.py <<'E'\n" + lines * 10_000 + "E"), "")
+        self.assertIn("could not be previewed", self.run_hook("gh pr comment 1 --body 'round --submit " + "a" * 1_000_000 + "'"))
         self.assertLess(time.monotonic() - start, 10)  # took far longer when every import rescanned the rest
 
     def test_preview_is_what_post_publishes(self):

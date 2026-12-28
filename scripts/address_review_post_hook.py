@@ -105,7 +105,8 @@ def main():
         return
     parts = []
     try:
-        for paths in submit_calls(cmd, data.get("cwd") or "."):
+        # ponytail: shlex is quadratic in long words, so a huge command asks without a preview
+        for paths in submit_calls(cmd, data.get("cwd") or ".") if len(cmd) < 100_000 else ():
             parts.append(preview(*paths))
     except (Exception, SystemExit):  # parse_draft exits on an invalid draft; a failed preview must still ask
         parts.append(UNKNOWN)
