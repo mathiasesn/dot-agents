@@ -255,7 +255,8 @@ WARN claude: learn-from-prs Tier 3 staging unavailable — supply ~/.claude/eval
 - Exit code `0` means passes and warnings only, `1` at least one error, and `2` a usage error,
   such as an unknown harness or `--doctor` with `--dry-run`.
 - Everything is compared with the checkout you run it from, so an install from a second checkout
-  is reported as a mismatch.
+  is reported as a mismatch. Generated Antigravity files are the exception: they are checked for
+  presence and structure, not freshness.
 
 It repairs nothing, runs no hooks or Git, uses no network and prints no config values. A link
 reached through a linked parent directory counts as correct. A `PASS` does not certify that a

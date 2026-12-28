@@ -72,7 +72,7 @@ OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_COD
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 # (file under ~/.claude, what needs it)
 PRIVATE_FILES = (
-    ("TASK-CONTEXT.md", "plan-task, orchestrate, full-review, ship-spec"),
+    ("TASK-CONTEXT.md", "plan-task, orchestrate, full-review, ship-spec, handoff"),
     ("hooks/pr_post_guard.py", _GUARD),
     ("hooks/block-destructive-git.py", _GUARD),
     ("hooks/pr_code_container.py", "full-review, review-pr, blast-radius isolation guard"),
@@ -134,19 +134,19 @@ def shell_words(command: str) -> list[str | None] | None:
         pos = m.end()
 
 
-def matcher_covers(matcher: object, names: tuple[str, ...]) -> bool | None:
-    """Whether a hook matcher fires on every name; None when Python cannot tell.
+def matcher_matches(matcher: object, names: tuple[str, ...]) -> set[str] | None:
+    """Which of names a hook matcher fires on; None when Python cannot tell.
 
     https://code.claude.com/docs/en/hooks: empty or "*" matches all, a plain matcher lists
     exact names, and anything else is an unanchored regular expression.
     """
     if matcher in (None, "", "*"):
-        return True
+        return set(names)
     if not isinstance(matcher, str):
-        return False
+        return set()
     if re.fullmatch(r"[\w\- ,|]+", matcher, re.ASCII):
         listed = {item.strip() for item in re.split(r"[|,]", matcher)}
-        return all(name in listed for name in names)
+        return listed & set(names)
 
     def give_up(*_):
         raise TimeoutError
@@ -158,7 +158,7 @@ def matcher_covers(matcher: object, names: tuple[str, ...]) -> bool | None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # doctor keeps stderr empty
             # ponytail: Python's re stands in for JavaScript's; the dialects differ at the edges.
-            return all(re.search(matcher, name) for name in names)
+            return {name for name in names if re.search(matcher, name)}
     except (re.error, OverflowError, RecursionError, TimeoutError):
         return None
     finally:
@@ -217,6 +217,14 @@ def hook_target(command: str) -> tuple[str, int, list[str]] | None:
     if not env and program.startswith("/"):
         return program, os.X_OK, words[1:]
     return None
+
+
+def remedy(harness: str, path: Path) -> str:
+    """What to do about a path that blocked_dirs blames."""
+    if os.path.islink(path):
+        return "fix or remove that link"
+    var = OVERRIDES.get(harness)
+    return "fix or remove that override" if var and os.environ.get(var) else "move that directory"
 
 
 def under(path: Path, dirs: list[Path]) -> bool:
@@ -464,12 +472,14 @@ class Syncer:
         return links
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
-        """(directory, link to fix, reason) for the directories sync must not write through.
+        """(directory, path to fix, reason) for the directories sync must not write through.
 
         A dangling or looping link would crash it, and one into another checkout would have it
         replace that checkout's files.
         """
         root = self.root(harness)
+        var = OVERRIDES.get(harness)
+        override = var and os.environ.get(var)
         # (directory, the folder a checkout would fill it from), parents first
         dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
         if harness == "antigravity":
@@ -491,8 +501,10 @@ class Syncer:
             else:
                 if not in_other_checkout(d, source):
                     continue
-                link = next((p for p in (d, *d.parents) if os.path.islink(p)), d)
-                found = (d, link, "linked to another checkout")
+                # Blame only a link that itself leads there, not one higher up the path.
+                leads = (p for p in (*reversed(d.parents), d)
+                         if os.path.islink(p) and in_other_checkout(p, source))
+                found = (d, next(leads, root if override else d), "linked to another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked
@@ -1007,12 +1019,17 @@ class Doctor:
         return int(any(line.startswith("ERROR ") for line in self.findings))
 
     def check(self, h: str):
-        installed = self.check_install(h)
-        if h == "claude":
-            self.check_claude(installed)
-            self.check_private()
-        elif h != "codex":
-            self.check_configs(h, installed)
+        self.blocked = []
+        try:
+            installed = self.check_install(h)
+            if h == "claude":
+                self.check_claude(installed)
+            elif h != "codex":
+                self.check_configs(h, installed)
+        finally:
+            # It depends on nothing above, so a check that fails must not skip it.
+            if h == "claude":
+                self.check_private()
 
     @staticmethod
     def preview(h: str) -> str:
@@ -1024,12 +1041,11 @@ class Doctor:
         root = s.root(h)
         blocked = s.blocked_dirs(h)
         self.blocked = [d for d, _, _ in blocked]
-        for d, link, reason in blocked:
-            noun = "link" if os.path.islink(link) else "override"
+        for d, path, reason in blocked:
             self.add(
                 "ERROR", h,
                 f"managed links — {reason}: {self.dir_label(h, d)}; "
-                f"fix or remove that {noun} first, then {self.preview(h)}",
+                f"{remedy(h, path)} first, then {self.preview(h)}",
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
@@ -1056,17 +1072,30 @@ class Doctor:
         generated, broken, unchecked = [], {}, False
         if h == "antigravity":
             plugin = s.agy_plugin_dir()
-            agents = (s.agy_agent(path) for path in s.list_md("agents"))
+            agents = []
+            for path in s.list_md("agents"):
+                try:
+                    name, usable, *_ = s.agy_agent(path)
+                except (OSError, ValueError):
+                    unchecked = True
+                    self.add(
+                        "ERROR", h,
+                        "generated plugin — unreadable in this checkout: "
+                        f"agents/{printable(path.name)}; fix that file",
+                    )
+                    continue
+                if usable:
+                    agents.append(f"agents/{name}.md")
             generated = [
                 "plugin.json",
                 "mcp_config.json",
                 "rules/AGENTS.md",
                 *(f"skills/{cmd.stem}/SKILL.md" for cmd in s.list_md("commands")),
-                *(f"agents/{name}.md" for name, usable, *_ in agents if usable),
+                *agents,
             ]
             total = len(generated)
             generated = [item for item in generated if not self.hidden(plugin / item)]
-            unchecked = len(generated) < total
+            unchecked = unchecked or len(generated) < total
             for item in generated:
                 if reason := file_problem(plugin / item):
                     reason = "unreadable" if reason == "inaccessible" else reason
@@ -1127,7 +1156,8 @@ class Doctor:
         var = OVERRIDES.get(h)
         if var and os.environ.get(var) and root.is_relative_to(d):
             return f"${var}" if d == root else f"a parent of ${var}"
-        return f"~/{d.relative_to(HOME).as_posix()}" if d.is_relative_to(HOME) else "~"
+        # HOME itself, or a link above it.
+        return "~" if HOME.is_relative_to(d) else f"~/{d.relative_to(HOME).as_posix()}"
 
     def config_error(self, h: str, label: str, problem: str, step: str | None = None):
         if step is None:
@@ -1254,7 +1284,7 @@ class Doctor:
                 shaped[name] = groups
             elif event in managed_events:
                 bad_events.add(event)
-                self.config_error("claude", label, "wrong type")
+                self.config_error("claude", label, f"wrong type ({event})")
             else:
                 self.add("WARN", "claude", f"config — {label} {name} hooks have the wrong type, not checked")
         self.config_passed("claude", before, installed, json_path, settings_path)
@@ -1287,27 +1317,31 @@ class Doctor:
                     continue
                 # Sync looks registrations up by command only, so it leaves a wrong one as it is.
                 edit = f"remove that hook from {label}, then ./sync.sh --only claude"
-                names = (matcher,) if matcher else SESSION_SOURCES if event == "SessionStart" else ()
-                # (covers, has an if condition)
+                names = (matcher,) if matcher else SESSION_SOURCES if event == "SessionStart" else ("",)
+                no_matcher = event == "UserPromptSubmit"  # it ignores any string
+                # (the names it fires on, has an if condition)
                 usable = [
-                    (matcher_covers(m, names), conditional)
+                    (matcher_matches("" if no_matcher and isinstance(m, str) else m, names), conditional)
                     for m, kind, conditional in found
                     if kind == "command"
                 ]
+                # Registrations count together: each may cover only some of the names.
+                always = set().union(*(hit for hit, conditional in usable if hit and not conditional))
+                ever = set().union(*(hit for hit, _ in usable if hit))
                 if not found:
                     errors.append(f"not registered ({event}); {self.preview('claude')}")
                 elif not usable:
                     errors.append(f"wrong hook type ({event}); {edit}")
-                elif (True, False) in usable:
+                elif always >= set(names):
                     continue
-                elif any(covers is True for covers, _ in usable):
+                elif ever >= set(names):
                     # Claude Code evaluates "if" on tool events only and skips the hook elsewhere.
                     effect = (
                         "an if condition limits when it runs; check it by hand" if matcher
                         else f"it never runs with an if condition here; remove the if in {label}"
                     )
                     unverified.append(f"not verified ({event}): {effect}")
-                elif any(covers is None for covers, _ in usable):
+                elif any(hit is None for hit, _ in usable):
                     unverified.append(f"not verified ({event}): check its matcher by hand")
                 else:
                     errors.append(f"wrong matcher ({event}); {edit}")
@@ -1417,17 +1451,16 @@ def main():
     for h in targets:
         for path in syncer.json_configs(h):
             syncer.load_json(path)
-    blocked = [found for h in targets for found in syncer.blocked_dirs(h)]
+    blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
-        f"{level}: {link} is {reason}; fix or remove that "
-        f"{'link' if os.path.islink(link) else 'override'}, then preview and sync"
-        for _, link, reason in blocked
+        f"{level}: {path} is {reason}; {remedy(h, path)}, then preview and sync"
+        for h, _, path, reason in blocked
     ):
         print(line, file=sys.stderr)
     if blocked and not args.dry_run:
         raise SystemExit(1)
-    syncer.foreign = [d for d, _, reason in blocked if reason.endswith("checkout")]
+    syncer.foreign = [d for _, d, _, reason in blocked if reason.endswith("checkout")]
 
     if not args.dry_run and (REPO / ".git").exists():
         try:

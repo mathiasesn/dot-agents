@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -595,7 +596,7 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.found(lines, "PASS", "claude", "private prerequisites"), [])
         guard = ("ship-spec", "address-review", "review-pr", "triage")
         private = {
-            "TASK-CONTEXT.md": ("plan-task", "orchestrate", "full-review", "ship-spec"),
+            "TASK-CONTEXT.md": ("plan-task", "orchestrate", "full-review", "ship-spec", "handoff"),
             "hooks/pr_post_guard.py": guard,
             "hooks/block-destructive-git.py": guard,
             "hooks/pr_code_container.py": ("full-review", "review-pr", "blast-radius"),
@@ -610,6 +611,8 @@ class SyncTest(unittest.TestCase):
 
         settings = claude / "settings.json"
         original = settings.read_bytes()
+        # Where an added PreToolUse group lands: after however many sync registers.
+        added = f"group {len(json.loads(original)['hooks']['PreToolUse']) + 1}"
 
         def with_hooks(change, rc):
             data = json.loads(original)
@@ -631,7 +634,7 @@ class SyncTest(unittest.TestCase):
         with self.subTest("registered private target is missing"):
             lines = with_hooks(add(command("python3 ~/.claude/hooks/pr_post_guard.py")), rc=1)
             self.assert_line(lines, "ERROR", "claude", "user hook", "~/.claude/settings.json",
-                             "PreToolUse", "group 2", "hook 1", "missing or unreadable")
+                             "PreToolUse", added, "hook 1", "missing or unreadable")
 
         for name in private:
             path = claude / name
@@ -686,17 +689,21 @@ class SyncTest(unittest.TestCase):
             f"bash {gone}/hook.sh",
             f"sh '{gone}/hook.sh'",
             f'python3 "{spaced}/zz-absent.py"',
+            f"/usr/bin/env python3 {gone}/a.py",
+            f'"{spaced}/there.py"',  # run directly, but not executable
+            f'python3 "{spaced}"',  # a directory
+            f"python3 {gone}/{chr(0xd800)}.py",  # a path the filesystem cannot encode
         ):
             with self.subTest(missing=text):
                 lines = with_hooks(add(command(text)), rc=1)
-                self.assert_line(lines, "ERROR", "claude", "user hook", "group 2", "hook 1",
+                self.assert_line(lines, "ERROR", "claude", "user hook", added, "hook 1",
                                  "missing or unreadable")
                 self.assertNotIn("zz-absent", "".join(lines))
 
         with self.subTest("second hook of a group"):
             ok = command(f'python3 "{spaced}/there.py"')
             lines = with_hooks(add(ok, command(f"python3 {gone}/a.py")), rc=1)
-            self.assert_line(lines, "ERROR", "claude", "user hook", "group 2", "hook 2")
+            self.assert_line(lines, "ERROR", "claude", "user hook", added, "hook 2")
             self.assertEqual(self.found(lines, "ERROR", "claude", "hook 1"), [])
 
         with self.subTest("event outside the vendor list"):
@@ -719,13 +726,24 @@ class SyncTest(unittest.TestCase):
                 lines = with_hooks(add(hook), rc=0)
                 self.assertEqual([x for x in lines if not x.startswith("PASS ")], [])
 
-        for text in ('"$HOOK_RUNNER" --check', 'eval "$(cat somewhere)"', "test ! -f || || python3 ||"):
-            with self.subTest(opaque=text):
-                lines = with_hooks(add(command(text)), rc=0)
-                self.assert_line(lines, "WARN", "claude", "user hook", "group 2", "hook 1",
+        missing = command(f"python3 {gone}/a.py")
+        for hook in (
+            command('"$HOOK_RUNNER" --check'),
+            command('eval "$(cat somewhere)"'),
+            command("test ! -f || || python3 ||"),
+            command(f"test ! -f {gone}/a || python3 {gone}/b"),  # not the wrapper sync writes
+            command('python3 "/nonexistent/$OTHER/x.py"'),
+            command("python3 #/nonexistent.py"),
+            command("python3 \0/nonexistent.py"),
+            {**missing, "args": []},
+            {**missing, "shell": "bash"},
+        ):
+            with self.subTest(opaque=hook):
+                lines = with_hooks(add(hook), rc=0)
+                self.assert_line(lines, "WARN", "claude", "user hook", added, "hook 1",
                                  "not verified")
                 self.assertEqual(self.errors(lines), [])
-                self.assertNotIn(text, "".join(lines))
+                self.assertNotIn(hook["command"], "".join(lines))
 
     def test_doctor_selection_and_drift(self):
         every = ["antigravity", "claude", "codex", "pi", "opencode"]
@@ -735,9 +753,8 @@ class SyncTest(unittest.TestCase):
             errors = self.errors(lines)
             self.assertEqual([x.split(":")[0] for x in errors],
                              [f"ERROR {h}" for h in harnesses], lines)
-            for h, line in zip(harnesses, errors, strict=True):
-                self.assertIn("not installed", line)
-                self.assertIn(f"./sync.sh --only {h}", line)
+            for h in harnesses:
+                self.assert_line(errors, "ERROR", h, "not installed", f"./sync.sh --only {h}")
             self.assertEqual({x.split()[1] for x in lines}, {f"{h}:" for h in harnesses})
 
         # Selection on an empty home.
@@ -950,6 +967,14 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(self.errors(lines), [])
                 claude_settings.write_bytes(original)
 
+        for broken in ({"PreToolUse": 5}, {"PreToolUse": 5, "SessionStart": [1]}):
+            with self.subTest("malformed managed events are named", events=list(broken)):
+                lines = self.doctor_with_settings(lambda d, bad=broken: d["hooks"].update(bad), rc=1)
+                for event in broken:
+                    self.assertEqual(len(self.found(lines, "ERROR", "claude", "wrong type",
+                                                    f"({event})")), 1, lines)
+                self.assertEqual(self.found(lines, "PASS", "claude", "Git identity hook"), [])
+
         # Merged MCP entries are compared by equality; unrelated ones are not looked at.
         for h, path, keys in (
             ("claude", claude_json, ("mcpServers",)),
@@ -1002,7 +1027,7 @@ class SyncTest(unittest.TestCase):
         lines = self.doctor(*only, env=env, cwd=out / "work")
         self.assertEqual(self.errors(lines), [])
         # Literal ~/.claude references are not covered by a custom root.
-        self.assert_line(lines, "WARN", "claude", "ship-spec", "~/.claude/commands/orchestrate.md")
+        self.assert_line(lines, "WARN", "claude", "ship-spec", "~/.claude/skills/full-review/SKILL.md")
         self.assert_line(lines, "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
         (out / "cc" / "TASK-CONTEXT.md").write_text("x")
         self.assert_line(self.doctor(*only, env=env, cwd=out / "work"),
@@ -1266,6 +1291,43 @@ class SyncTest(unittest.TestCase):
         # Python warns about this one; the warning must not reach stderr.
         lines_for("PreToolUse", "[[a]|Bash", 0)
 
+        # SessionStart registrations are judged together: (matcher, keys of the hook).
+        first, rest, cond = ("startup|resume", {}), "clear|compact|fork", {"if": "Bash(foo *)"}
+        for registrations, rc, verdict in (
+            ((first, (rest, {})), 0, None),
+            ((("^(startup|resume)$", {}), ("clear, compact,fork", {})), 0, None),
+            ((("(", {}), ("*", {})), 0, None),
+            ((first, ("clear|compact", {})), 1, "wrong matcher"),
+            ((first, (rest, {"type": "prompt"})), 1, "wrong matcher"),
+            ((first, ("clear", cond)), 1, "wrong matcher"),
+            ((first, (rest, cond)), 0, "never runs"),
+            ((("startup|resume", cond), (rest, cond)), 0, "never runs"),
+            ((first, ("(", {})), 0, "check its matcher by hand"),
+            ((first, ("(", cond)), 0, "check its matcher by hand"),
+        ):
+            def split(data, registrations=registrations):
+                command = data["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+                data["hooks"]["SessionStart"] = [
+                    {"matcher": matcher, "hooks": [{"type": "command", "command": command, **keys}]}
+                    for matcher, keys in registrations]
+
+            with self.subTest(split=registrations):
+                lines = self.doctor_with_settings(split, rc=rc)
+                passed = self.found(lines, "PASS", "claude", "Git identity hook")
+                self.assertEqual(bool(passed), verdict is None, lines)
+                if verdict:
+                    self.assert_line(lines, "ERROR" if rc else "WARN", "claude",
+                                     "Git identity hook", verdict, "SessionStart")
+
+    def test_matcher_cancels_its_alarm(self):
+        spec = importlib.util.spec_from_file_location("sync_under_test", SYNC)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.matcher_matches("^Bash$", ("Bash",))
+        left = signal.getitimer(signal.ITIMER_REAL)[0]
+        signal.setitimer(signal.ITIMER_REAL, 0)  # or a leftover kills the whole run
+        self.assertEqual(left, 0)
+
     def test_doctor_switched_off_hooks(self):
         self.sync("--only", "claude")
         roles = ("Git identity hook", "Secret mention hook")
@@ -1427,6 +1489,9 @@ class SyncTest(unittest.TestCase):
         self.sync()
         installed = self.home
         other = self.other_checkout()
+        # Things a preview would offer to remove if it looked inside the other checkout.
+        (other / "skills" / "gone").symlink_to(self.repo / "skills" / "gone")
+        (other / "agents" / "theirs.txt").write_text("theirs")
         theirs = self.tree(other)
         for harness, path, broken_label, other_label in self.BLOCKABLE:
             for kind, reason in (("dangling", "dangling"), ("looping", "looping"),
@@ -1460,18 +1525,20 @@ class SyncTest(unittest.TestCase):
                         ("managed links", True),
                         ("generated plugin", path.startswith(".gemini")),
                         ("private prerequisites", path == ".claude"),
+                        ("config", path in (".gemini", ".gemini/config", self.AGY)),
                     ):
                         if gone:
                             self.assertEqual(self.found(lines, "PASS", harness, feature), [])
                     if path == ".claude":
                         self.assertEqual(self.found(lines, "WARN", harness, "supply"), [])
                     self.assertEqual(self.tree(self.home, self.repo), before)
-
-                    link.unlink()  # the doctor's step
-                    self.previewed(*only)
-                    self.sync(*only)
-                    self.assertEqual(self.errors(self.doctor(*only)), [])
                     self.assertEqual(self.tree(other), theirs)
+
+                    # Removing the link leaves the same state whatever it was: repair once a path.
+                    if kind == "dangling":
+                        link.unlink()  # the doctor's step
+                        self.sync(*only)
+                        self.assertEqual(self.errors(self.doctor(*only)), [])
 
     def test_blocked_directory_stops_every_harness(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
@@ -1500,7 +1567,12 @@ class SyncTest(unittest.TestCase):
         other = self.other_checkout()
         nested = self.repo / ".worktrees" / "feature"
         shutil.copytree(other, nested)
-        theirs = self.tree(other, nested)
+        real = self.tempdir()
+        shutil.copytree(other, real / "other")
+        (real / "codex").symlink_to(other)
+        alias = self.tempdir() / "alias"  # an unrelated link higher up the path
+        alias.symlink_to(real)
+        theirs = self.tree(other, nested, real / "other")
         inside = other / "instructions"  # named directly, no link
         dangling = self.home / "dangling"
         dangling.symlink_to("nowhere")
@@ -1508,20 +1580,24 @@ class SyncTest(unittest.TestCase):
         parent.symlink_to("nowhere")
         foreign = self.home / "foreign"
         foreign.symlink_to(os.path.relpath(other, self.home))
-        for var, value, reason, noun in (
-            ("CODEX_HOME", dangling, "dangling", "link"),
-            ("CODEX_HOME", parent / "codex", "dangling", "link"),
-            ("CODEX_HOME", foreign, "linked to another checkout", "link"),
-            ("CODEX_HOME", inside, "linked to another checkout", "override"),
-            ("CODEX_HOME", nested, "linked to another checkout", "override"),
+        for var, value, reason, noun, link in (
+            ("CODEX_HOME", dangling, "dangling", "link", dangling),
+            ("CODEX_HOME", parent / "codex", "dangling", "link", parent),
+            ("CODEX_HOME", foreign, "linked to another checkout", "link", foreign),
+            ("CODEX_HOME", inside, "linked to another checkout", "override", inside),
+            ("CODEX_HOME", nested, "linked to another checkout", "override", nested),
+            ("CODEX_HOME", alias / "other" / "instructions", "linked to another checkout",
+             "override", alias / "other" / "instructions"),
+            ("CODEX_HOME", alias / "codex" / "instructions", "linked to another checkout",
+             "link", alias / "codex"),
         ):
-            with self.subTest(value=value.name):
+            with self.subTest(value=value):
                 env = {var: str(value)}
                 errors = self.refused("--only", "codex", env=env)
-                link = parent if value.parent == parent else value
-                self.assertIn(f"{link} is {reason}", errors[0])
+                self.assertIn(f"{link} is {reason}; fix or remove that {noun},", errors[0])
                 lines = self.doctor("--only", "codex", env=env, rc=1)
-                label = "a parent of $CODEX_HOME" if link != value else "$CODEX_HOME"
+                above = reason == "dangling" and link != value
+                label = "a parent of $CODEX_HOME" if above else "$CODEX_HOME"
                 self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: {label};",
                                  f"remove that {noun} first")
                 self.assertNotIn(str(value), "".join(lines))
@@ -1531,7 +1607,23 @@ class SyncTest(unittest.TestCase):
                     env = {}
                 self.sync("--only", "codex", env=env)
                 self.assertEqual(self.errors(self.doctor("--only", "codex", env=env)), [])
-        self.assertEqual(self.tree(other, nested), theirs)
+
+        # Without an override, the managed directory is what to move.
+        with self.subTest("HOME inside another checkout"):
+            env = {"HOME": str(alias / "other")}
+            errors = self.refused("--only", "codex", env=env)
+            self.assertIn(f"{alias / 'other' / '.codex'} is linked to another checkout; "
+                          "move that directory,", errors[0])
+            lines = self.doctor("--only", "codex", env=env, rc=1)
+            self.assert_line(lines, "ERROR", "codex", "~/.codex;", "move that directory first")
+        self.assertEqual(self.tree(other, nested, real / "other"), theirs)
+
+        broken = self.tempdir() / "broken"  # the rows above removed their links
+        broken.symlink_to("nowhere")
+        for home in (broken, broken / "home"):  # a broken HOME, or one under a broken link
+            with self.subTest(home=home.name):
+                lines = self.doctor("--only", "codex", env={"HOME": str(home)}, rc=1)
+                self.assert_line(lines, "ERROR", "codex", "managed links — dangling: ~;")
 
     def test_linked_directories_that_stay_valid(self):
         dotfiles = self.tempdir()  # same folder names as a checkout, but it is not one
@@ -1551,8 +1643,13 @@ class SyncTest(unittest.TestCase):
         opencode = self.home / ".config" / "opencode"
         opencode.mkdir(parents=True)
         (opencode / "commands").symlink_to(plain / "commands")
+        piped = self.tempdir()  # reading its scripts/sync.py would block forever
+        for name in ("skills", "scripts"):
+            (piped / name).mkdir()
+        os.mkfifo(piped / "scripts" / "sync.py")
+        (opencode / "skills").symlink_to(piped / "skills")
         for args in (("--dry-run",), ()):
-            self.assertNotIn(" is ", self.sync(*args).stderr)
+            self.assertNotIn(" is ", self.sync(*args, timeout=30).stderr)
         self.assertEqual(self.errors(self.doctor()), [])
 
     def test_doctor_pi_unreadable_paths(self):
@@ -1579,6 +1676,32 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "ERROR", "pi", "managed links", "inaccessible", "skills/handoff")
             self.assert_line(lines, "PASS", "pi", "config")
             self.assert_line(lines, "WARN", "pi", "AGENTS.md", "user-owned")
+
+    def test_doctor_unreadable_repo_inputs(self):
+        self.sync("--only", "antigravity")
+        agent = self.repo / "agents" / "broken.md"
+        agent.write_bytes(bytes([255, 254]))
+
+        def one_error(kind):
+            with self.subTest(agent=kind):
+                lines = self.doctor("--only", "antigravity", rc=1)
+                self.assertEqual(len(self.errors(lines)), 1, lines)
+                self.assert_line(lines, "ERROR", "antigravity", "generated plugin",
+                                 "agents/broken.md", "in this checkout")
+                self.assert_line(lines, "PASS", "antigravity", "managed links")
+                self.assert_line(lines, "PASS", "antigravity", "config")
+                self.assertEqual(self.found(lines, "PASS", "antigravity", "generated plugin"), [])
+
+        one_error("not UTF-8")
+        agent.write_text("body")
+        with self.unreadable(agent):
+            one_error("unreadable")
+
+        with self.subTest("a failing claude check keeps the private one"), self.unreadable(
+                self.repo / "agents"):
+            lines = self.doctor("--only", "claude", rc=1)
+            self.assert_line(lines, "ERROR", "claude", "could not inspect")
+            self.assert_line(lines, "WARN", "claude", "supply ~/.claude/TASK-CONTEXT.md")
 
     def test_doctor_plugin_manifest_shape(self):
         self.sync("--only", "antigravity")
