@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -214,12 +215,15 @@ class RecallTests(unittest.TestCase):
             self.row("yes", cwd=self.other),
             self.row("", toolUseResult={"answers": {"Which?": "SQLite"}}),
             self.row("done", origin={"kind": "task-notification"}, promptSource="system"),
-            self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"}),
         )
         for reply in replies:
             with self.subTest(reply):
                 self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), brief, reply, self.row("Did it.", kind="assistant"))
                 self.assertIn("Did it.", self.recall()[1])
+        # A background task that ends while the brief is being written does not end the brief.
+        ended = self.row("", kind="attachment", attachment={"type": "queued_command", "commandMode": "task-notification", "prompt": "done"})
+        self.log("a", self.row("add the export"), asked, self.row(skill("/recall")), ended, self.row("Brief two.", kind="assistant"))
+        self.assertIn("agent's last words: Should I push it?", self.recall()[1])
         for typed in ("$recall", "[$recall](/x/SKILL.md) the export", "/recall"):
             with self.subTest(typed):
                 self.codex("cdx", self.repo, self.event("user_message", message="migrate it"), self.event("agent_message", message="Drop it?"),
@@ -248,12 +252,12 @@ class RecallTests(unittest.TestCase):
     def test_a_topic_leaves_out_prs_of_sessions_that_only_mention_it(self):
         link = {"type": "pr-link", "timestamp": STAMP, "prNumber": 7, "prRepository": "me/app", "prUrl": "https://github.com/me/app/pull/7"}
         self.log("a", self.row("rename the logger"), link, self.row("then the csv"))
-        with mock.patch.object(r, "fetch_prs", return_value=[self.pr(7)]):
+        with mock.patch.object(r, "fetch_prs", return_value=[self.pr(7), self.pr(9, "OPEN")]):
             for args, listed in (((), True), (("--topic", "csv"), False), (("--topic", "#7"), True), (("--topic", "change"), True)):
                 with self.subTest(args):
                     out = self.recall(*args, live=True)[1]
                     self.assertEqual("- #7 " in out, listed)
-                    self.assertEqual("without the topic in their title or branch: #7" in out, not listed)
+                    self.assertEqual("without the topic in their title or branch: #7, #9" in out, args == ("--topic", "csv"))
             # The only PR of a session about the topic is on it too. One of many may not be.
             for links, listed in (([link], True), ([link, {**link, "prNumber": 8}], False)):
                 with self.subTest(links=len(links)):
@@ -785,6 +789,19 @@ class RecallTests(unittest.TestCase):
         os.chdir(self.tmp / "tree")
         self.log("c", self.row("asked in a neighbour", cwd=projects / "other"))
         self.assertNotIn("asked in a neighbour", self.recall()[1])
+
+    def test_a_submodule_is_listed_once(self):
+        self.commit("init")
+        whole = self.tmp / "whole"
+        self.git("init", "-q", str(whole))
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.repo), "sub", cwd=whole)
+        os.chdir(whole / "sub")
+        self.assertEqual(r.worktrees()[0], [str(whole / "sub")])
+        # A worktree whose folder was deleted by hand is still one of the repo's.
+        os.chdir(self.repo)
+        self.git("worktree", "add", "-q", str(self.tmp / "deleted"), "-b", "deleted")
+        shutil.rmtree(self.tmp / "deleted")
+        self.assertIn(str(self.tmp / "deleted"), r.worktrees()[0])
 
     def test_a_failed_worktree_list_is_said(self):
         self.log("a", self.row("hello there"))

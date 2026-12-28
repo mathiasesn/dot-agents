@@ -144,7 +144,8 @@ def worktrees() -> tuple[list[str], list[str]]:
             # In the hub/.bare + hub/<branch> layout, sessions run in hub. Never take in all of $HOME.
             parent = Path(path).parent
             hubs.append(str(parent) if Path(path).name in (".bare", ".git") and parent != Path.home() else path)
-        elif path:
+        # In a submodule, git lists its folder in .git here. The next line adds the real one.
+        elif path and (is_checkout(path) or not os.path.isdir(path)):
             trees.append(path)
     trees += filter(None, [run("git", "rev-parse", "--show-toplevel")])
     if listed is None and trees:
@@ -357,8 +358,8 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
             custom = row.get("customTitle") or custom
         elif kind == "pr-link":
             (session if stamp >= since else before).prs[(str(row.get("prRepository", "")).lower(), row.get("prNumber"))] = None
-        note = row.get("attachment") or {}
-        if "task-notification" in ((row.get("origin") or {}).get("kind"), note.get("commandMode")):
+        # Only between turns. One that arrives during a turn is an attachment, and what follows can still be the brief.
+        if (row.get("origin") or {}).get("kind") == "task-notification":
             events.append((stamp, "notice", "", None))  # what the agent says next is about its own work again
         typed = queued_message(row) if kind == "attachment" else ""
         if not (typed or kind in ("user", "assistant")) or row.get("isSidechain"):
@@ -808,8 +809,8 @@ def live_prs(fetched, numbers: set, topic, since: str, elsewhere=(), about=()) -
         return pr["number"] in numbers or pr["state"] == "OPEN" or pr["updatedAt"] >= since
 
     out = [pr_line(pr) for pr in fetched if wanted(pr)] or ["- none"]
-    if off := sorted(pr["number"] for pr in fetched if pr["number"] in numbers and not wanted(pr)):
-        out.append(f"- linked by these sessions, but without the topic in their title or branch: {', '.join(f'#{n}' for n in off)}")
+    if off := sorted(pr["number"] for pr in fetched if (pr["number"] in numbers or pr["state"] == "OPEN") and not wanted(pr)):
+        out.append(f"- your open ones and those these sessions linked, without the topic in their title or branch: {', '.join(f'#{n}' for n in off)}")
     if missing := [*(f"#{n}" for n in sorted(numbers - {pr["number"] for pr in fetched})), *sorted(elsewhere)]:
         out.append(f"- not read, check by hand: {', '.join(missing)}")
     if sum("author" not in pr for pr in fetched) >= PR_LIMIT:

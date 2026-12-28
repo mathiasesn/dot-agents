@@ -209,13 +209,29 @@ class MineSessionsTests(unittest.TestCase):
             ("API_KEY_PROD=fakevalue1", "API_KEY_PROD [masked]"),
             ("password = " + " + ".join(["'part'"] * 150) + "\nuser: bob", "password [masked]\nuser: bob"),
             ("\"say 'x' token=aB3\" -H \"a b\"", "\"say 'x' token [masked]\" -H \"a b\""),
-            ("a `Cookie: a=b` is sent; go on", "a `[masked]` is sent; go on"),
+            ("a `Cookie: a=b` is sent; go on", "a `Cookie: a=[masked]` is sent; go on"),
             ("run `f --token abc` or `g h`", "run `f --token [masked]` or `g h`"),
             ('password = a or "' + "a word " * 100 + '"', "password [masked]"),
             ('password = f("' + "a word " * 100 + '", "a b")', "password [masked]"),
+            ('{"url":"http://host:8080","email":"a@b.com"}', '{"url":"http://host:8080","email":"a@b.com"}'),
+            ("curl http://localhost:3000?next=a@b.com", "curl http://localhost:3000?next=a@b.com"),
+            ("token: abc 'see below\nStep 2\nit's done", "token [masked]\nStep 2\nit's done"),
+            ('token: abc "see below\n\nStep 2\n5" wide', 'token [masked]\n\nStep 2\n5" wide'),
+            ("DB_PASS=abc", "DB_PASS [masked]"),
+            ("token_count = len(x) + 1  # why?", "token_count = len(x) + 1  # why?"),
+            ("<total_tokens>12</total_tokens>", "<total_tokens>12</total_tokens>"),
+            ("send <token> to it", "send <token> to it"),
+            ("ssh://some-long-user-name@host/x", "ssh://some-long-user-name@host/x"),
+            ('url = "?token=", "a b"', 'url = "?token [masked], "a b"'),
+            ("all_passes = 3", "all_passes = 3"),
+            ("max_tokens = a or 4096  # why?", "max_tokens = a or 4096  # why?"),
+            ("tests pass: 12, bypass: 3", "tests pass: 12, bypass: 3"),
+            ("Cookie: id=abc; b=c and fails", "Cookie: id=[masked] and fails"),
+            ("<token>a b</token> go on", "<token [masked]</token> go on"),
             ('password = "x" or "y"\nuser = "bob"', 'password [masked]\nuser = "bob"'),
             ('f(token=a or "x")\ng()', "f(token [masked])\ng()"),
-            ("password: hunter2 or ask Bob", "password [masked] or ask Bob"),
+            ("password: hunter2 or ask Bob\ngo on", "password [masked]\ngo on"),
+            ("password: hunter2, or ask Bob", "password [masked] or ask Bob"),
             ("TOKEN=abc && git push", "TOKEN [masked] && git push"),
             ('f(token="x"); g("a b")', 'f(token [masked]); g("a b")'),
             ("password: x if it's y that's all", "password [masked] if it's y that's all"),
@@ -300,6 +316,27 @@ class MineSessionsTests(unittest.TestCase):
             ("the password is no-fakevalue1", "fakevalue1"),
             ("password: |\n  a b\n\n  fakevalue1", "fakevalue1"),
             ('password: str | None="my fakevalue1"', "fakevalue1"),
+            ('password = getenv("P") ?: "my fakevalue1"', "fakevalue1"),
+            ("password = a or fakevalue1", "fakevalue1"),
+            ("password = a and fakevalue1", "fakevalue1"),
+            ("password = a if b else fakevalue1", "fakevalue1"),
+            ("password = await fakevalue1", "fakevalue1"),
+            ("password = new fakevalue1", "fakevalue1"),
+            ('password = x ?\n  "my fakevalue1" : y', "fakevalue1"),
+            ('password = "a" . "my fakevalue1"', "fakevalue1"),
+            ('url = "?password="+"my fakevalue1"', "fakevalue1"),
+            ('5 " wide, password="my fakevalue1"', "fakevalue1"),
+            ('url = "?password="."my fakevalue1"', "fakevalue1"),
+            ("DB_PASS=fakevalue1", "fakevalue1"),
+            ('{"name": "DB_PASSWORD", "value": "my fakevalue1"}', "fakevalue1"),
+            ("- name: DB_PASSWORD\n  value: fakevalue1", "fakevalue1"),
+            ("<password>my fakevalue1</password>", "fakevalue1"),
+            ('password: Option<String> = Some("my fakevalue1")', "fakevalue1"),
+            ("Authorization: ApiKey fakevalue1", "fakevalue1"),
+            ("clone https://fakevalue1fakevalue1@host/x", "fakevalue1"),
+            ("sshpass -p 'my fakevalue1' ssh", "fakevalue1"),
+            ('echo "DB_PASSWORD=my fakevalue1" >> .env', "fakevalue1"),
+            ("password=`my fakevalue1` ok", "fakevalue1"),
             ('token = getenv("T") or "-----BEGIN ' + "PRIVATE KEY-----\nabc\nfakevalue1", "fakevalue1"),
             ('password = env.P ||\n  "my fakevalue1"', "fakevalue1"),
             ('password = env.P\n  || "my fakevalue1"', "fakevalue1"),
@@ -405,7 +442,7 @@ class MineSessionsTests(unittest.TestCase):
                 self.assertNotIn(secret, out)
 
     def test_a_long_separator_line_is_masked_fast(self):
-        start = time.perf_counter()
+        start = time.process_time()  # not the time other programs take
         m.redact("-" * 20_000)
         m.redact("secret_" * 5_000)
         m.redact("token: str[]" * 5_000)
@@ -433,7 +470,9 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token: " + '"a"' * 10_000)
         m.redact("token: " + 'a"' * 10_001)
         m.redact("token: '" + "\\" * 20_001)
-        self.assertLess(time.perf_counter() - start, 2)
+        for head, unit in (("password=x", "\n "), ("token = abc", "\n"), ("password=x", '\\"'), ("token: a or ", "\n ")):
+            m.redact(head + unit * 20_000 + "y")
+        self.assertLess(time.process_time() - start, 5)
 
     def test_empty_period_and_missing_root(self):
         self.assertEqual(self.run_main({"a": []})[0], 1)

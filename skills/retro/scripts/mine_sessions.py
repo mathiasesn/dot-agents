@@ -35,7 +35,7 @@ APP_TEXT = re.compile(r"<(?:artifact-content|bash|local-command)-|\[Request inte
 PROSE = r"\s*(?!(?:bearer|basic)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)"
 # A type hint: str, str | None, Dict[str, str]. From the first bracket to the last is one piece: matching each pair can take forever.
 NAMES = r"[\w.]+(?:\s*\|\s*[\w.]+)*"
-TYPE = NAMES + r"(?:\[[^\n]{0,200}\](?:\s*\|\s*" + NAMES + r")?)?"
+TYPE = NAMES + r"(?:(?:\[[^\n]{0,200}\]|<[^\n]{0,200}>)(?:\s*\|\s*" + NAMES + r")?)?"
 # With its prefix (f"") or escaped as in JSON (\\"a\\"). Strings in a row are one value, and so is """text""".
 STRING = re.compile(r"(?:[BFRUbfru]{0,2}(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')|\\\"(?:\\\\\\\"|(?!\\\").)*\\\")+", re.DOTALL)
 OR = r"(?:\s+or\s+|\s*(?:\|\||\?\?)\s*)"
@@ -49,14 +49,16 @@ QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
-# What joins a value to the next one in code. A word (or, if) or a call only does so with a string after it.
+# What joins a value to the next one in code. Prose after "password: x or" is masked with it.
 JOINED = re.compile(
-    r"[ \t]*(?:\\?\r?\n[ \t]*)?(?:\|\||\?\?|\?[ \t]|\+|(?:&&?|%)\s*(?=[\"'`]))|\.\w+\(|[ \t]+(?=[\"'])"
-    r"|(?=\s*[^\n]{0,500}?(?:\n\s*)?[\"'`])(?:[ \t]*(?:\\?\r?\n[ \t]+)?(?:or\b|and\b|if\s[^\n]{1,200}?\selse\b)|(?<=\w)[ \t]+\(|(?<=\bawait)[ \t]|(?<=\bnew)[ \t])"
+    r"[ \t]*(?:\\?\r?\n[ \t]*)?(?:\|\||\?\?|\?(?=[\s:])|\+|(?:&&?|[%.])\s*(?=[\"'`]))|\.\w+\(|[ \t]+(?=[\"'])"
+    r"|(?:[ \t]*(?:\\?\r?\n[ \t]+)?(?:or\b|and\b|if\s[^\n]{1,200}?\selse\b)|(?<=\w)[ \t]+\(|(?<=\bawait)[ \t]|(?<=\bnew)[ \t])"
 )
+# A string in code. A lone quote or an apostrophe must not reach to the next one, paragraphs later.
+CODE_STRING = r"[BFRUbfru]{0,2}(?:\"\"\".*?\"\"\"|'''.*?'''|\"(?:\\.|[^\"\\\n]|\n(?![ \t]*\r?\n))*\"|'(?:\\.|[^'\\\n])*')"
 # The rest of a line of code, with the lines its strings and operators go on to. A + in the first column is a line of a diff.
 LINE = re.compile(
-    r"(?:[\"'`]?" + PRIVATE_KEY + r"|(?<!\w)" + STRING.pattern + "|" + TEMPLATE.pattern
+    r"(?:[\"'`]?" + PRIVATE_KEY + r"|(?<![\w\\])" + CODE_STRING + "|" + TEMPLATE.pattern
     + r"|(?:\|\||\?\?|&&|[+?:%(\[{\\]|\b(?:or|and|if|else)\b)[ \t]*\r?\n|\r?\n[ \t]*(?:\|\||\?\?|&&|[?:][ \t]|(?:or|and|if|else)\b)|\r?\n[ \t]+\+|[^\n])*",
     re.DOTALL,
 )
@@ -64,7 +66,7 @@ LINE = re.compile(
 VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
-SECRET_NAME = r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+SECRET_NAME = r"(?:password|passwd|passphrase|(?<=[_-])pass(?![A-Za-z])|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
 LIST_ITEM = re.compile(r"^\s*\d+[.)]\s", re.MULTILINE)
 NO = re.compile(r"^(no|nope|none|not|skip|stop|cancel|hold)\b|\b(don['’]?t|do not|never)\b", re.IGNORECASE)
@@ -77,13 +79,16 @@ SECRET = re.compile(
     r"|\bhooks\.slack\.com/(?:services|workflows|triggers)/\S+"
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer\s+)\S{8,}"
-    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token)\s+)\S+"
+    r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token|api-?key|key|digest)\s+)\S+"
     r"|(?<!\S)(?:-u|--user)[\s=]*[\"']?[^\s:]+:\S+"
     # A call with a secret's name and a string: getenv("DB_PASSWORD", "x"), config("DB_PASSWORD", default="x").
     r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,[^\"'()]{0,100}?(?=\b[bfru]{1,2}[\"']|[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
+    # {"name": "DB_PASSWORD", "value": "x"}, also over two lines of YAML, <password>x</password> and sshpass -p x.
+    r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
+    r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p\s*"
     r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+|[!&][\w/-]+[ \t]+)?)(?=\S))|://[^/\s:@]*:[^/\s]+@|(?<=aws_secret_access_key )\S{16,}|(?<=aws_session_token )\S{16,}|\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=[^\s;\"'`]+(?:;\s*[^\s;=\"']+=[^\s;\"'`]*)*",
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))\s*(?:(?:\\[\"']|`)?(?:bearer|basic)\s+|[!&][\w/-]+[ \t]+)?)(?=\S))|://[^/\s:@]*:(?!\d{1,5}[\"'`?#,;)>\]}])[^/\s]+@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?<=aws_secret_access_key )\S{16,}|(?<=aws_session_token )\S{16,}|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)[^\s;\"'`]+(?:;\s*[^\s;=\"']+=[^\s;\"'`]*)*",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -164,11 +169,13 @@ def value_end(text: str, label: re.Match) -> int:
     opened = [quote for quote in QUOTED.findall(before) if len(quote) == 1] if re.search("[\"'`]", before) else []
     closing = re.compile(r"(?<!\\)" + opened[-1]).search(text, start + 1, start + VALUE_CHARS) if opened else None
     limit = closing.start() if closing else len(text)
-    if opened and text[start] == opened[-1] and text[start - 1] == "=" and re.compile(r"\s|\Z").match(text, start + 1):
+    if opened and text[start] == opened[-1] and text[start - 1] == "=" and not re.compile(r"\w").match(text, start + 1):
         # That string ends right after the label: "?token=" + "x".
         end, limit = start + 1, len(text)
-    elif closing and text[start - 1] == "`":
-        end = limit
+    elif closing and (text[start - 1] == "`" or re.search(r"[\"'`][\w-]*=\Z", before)):
+        end = limit  # `x y`, "TOKEN=x y"
+    elif label[0].startswith("<"):
+        return text.index("</", start)
     elif string := STRING.match(text, start) or TEMPLATE.match(text, start):
         end = string.end()
     else:
@@ -194,8 +201,10 @@ def redact(text: str) -> str:
             # "is the token expired?" is still a question when its last word is masked.
             asks = "?" if re.search(r"\?[^\w\s]*\Z", text[max(found.start(), end - 20) : end]) else ""
             # The name stays, so --topic still finds it.
-            name = re.search(SECRET_NAME + r"\w{0,100}", found["label"], re.IGNORECASE) if found["label"] else None
-            out += [text[at : found.start() + name.end()] + " " if name else text[at : found.start()], "[masked]", asks]
+            named = re.compile(SECRET_NAME + r"\w{0,100}", re.IGNORECASE)
+            name = named.search(text, found.start(), found.end()) if found["label"] else None
+            kept = name.end() if name else max(found.start(), found.end("keep"))
+            out += [text[at:kept] + " " * bool(name), "[masked]", asks]
         at = end
     return "".join([*out, text[at:]])
 
