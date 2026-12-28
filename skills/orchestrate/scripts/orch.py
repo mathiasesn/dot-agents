@@ -5,11 +5,11 @@
 # ///
 """The bookkeeping of /orchestrate, one call per step.
 
-    uv run --no-config --script orch.py start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
-    uv run --no-config --script orch.py accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
-    uv run --no-config --script orch.py context BASELINE [--add FILE]
-    uv run --no-config --script orch.py mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
-    uv run --no-config --script orch.py finish BASELINE [--base REF] [--allow TEXT]...
+    orch.sh start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
+    orch.sh accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
+    orch.sh context BASELINE [--add FILE]
+    orch.sh mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
+    orch.sh finish BASELINE [--base REF] [--allow TEXT]...
 
 start makes or finds the worktree and the review context file. accept checks one subtask's changes and commits them.
 context fills in the parts of the context file that git knows. mutate breaks the code in scratch copies and reports
@@ -40,10 +40,13 @@ SPEC_PARTS = ('Goals', 'Non-goals', 'Constraints', 'Acceptance criteria', 'Test 
 LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum)$')
 MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
 DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
-TEST = re.compile(r'^(?!.*\.(md|mdx|rst|txt|adoc)$)(.*/)?((tests?|__tests__|e2e)/.*|spec/.*\.rb|test_[^/]*|[^/]*[._-](test|spec)\.(?!ya?ml$|json$|toml$)\w+'
-                  r'|[^/]*_test\.\w+|tests\.py|[^/]*Tests?\.(java|kt|cs|swift|scala|php))$')
+DOCS = 'mdx?|rst|adoc'  # documents can be named like a test, as in api-spec.md
+TEST = re.compile(r'^(.*/)?((tests?|testdata|__tests__|__snapshots__|e2e)/(?!(.*/)?README[^/]*$).+'  # expected output too
+                  rf'|spec/(?!.*\.({DOCS}|txt)$)(?![^/]*\.(ya?ml|json|toml)$).+|test_(?![^/]*\.({DOCS})$)[^/]*|[^/]*_test\.(?!({DOCS}|txt)$)\w+'
+                  rf'|[^/]*([.-]test|[._-]spec)\.(?!({DOCS}|txt|ya?ml|json|toml)$)\w+'
+                  r'|[^/]+\.snap|conftest\.py|tests\.py|[^/]*Tests?\.(java|kt|cs|swift|scala|php))$')
 # Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
-SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(ing)?\b'
+SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|incomplete|runif|\.only\b|\bonly:|\bfocus|\bexplicit\b|\.fail(s|ing)?\b|\bassum'
                   r'|\b[xf](it|test|describe|context|scenario|feature|example|specify)\b(?!\s*=)|enabled\s*=\s*false|__test__\s*=|collect_ignore'
                   r'|[@\[]ignore\b|,\s*ignore\s*[(=\])]|\.ignore\(|\bignore:|go:build', re.IGNORECASE)
 LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
@@ -172,11 +175,21 @@ def closed(text):
     return f'{text}\n{fence}' if fence else text
 
 
+def whole_intent(text):
+    """A PR body in Intent can have ## headings of its own, before the script's first section: make them ###."""
+    lines = list(fences(text))
+    heads = [(i, x[3:].strip()) for i, (x, fence) in enumerate(lines) if not fence and x.startswith('## ')]
+    begin = next((i for i, name in heads if name == 'Intent'), len(lines))
+    end = max((i for i, name in heads if name == 'Range'), default=0)
+    inner = {i for i, _ in heads if begin < i < end}
+    return '\n'.join('#' * (i in inner) + x for i, (x, _) in enumerate(lines))
+
+
 def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent and the text above
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
     spec goes into Intent too, in the place of an earlier text with the same first and last line."""
-    old = sections(ctx.read_text()) if ctx.exists() else {}
+    old = sections(whole_intent(ctx.read_text())) if ctx.exists() else {}
     more = sections(read(add)) if add else {}
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
@@ -279,8 +292,8 @@ def start(a):
                 return not_yours(f"PR #{pr['number']} of this branch is by {author(pr)}", [author(pr)])
         refs = ['HEAD']
     else:
-        refs = [x for x in (f'origin/{branch}', branch) if exists(x)] if a.pr else [base]
-        if not refs:  # git worktree add would take the branch from any other remote
+        refs = [x for x in (f'origin/{branch}', f'refs/heads/{branch}') if exists(x)] if a.pr else [base]
+        if not refs:
             sys.exit(f'origin has no branch {branch}, so nothing was started')
     # Before anything is checked out or merged: git hooks can be in the repo. A base that the user named is their choice,
     # but one that a PR names can be a colleague's branch.
@@ -301,8 +314,13 @@ def start(a):
         if not tree:
             main = Path(git('worktree', 'list', '--porcelain').split('\n')[0].removeprefix('worktree '))
             tree = main / branch
-            new = [] if a.pr else ['--no-track', '-b', branch]
-            git('worktree', 'add', '-q', *new, str(tree), branch if a.pr else base)
+            if not a.pr:
+                what = ['--no-track', '-b', branch, str(tree), base]
+            elif exists(f'refs/heads/{branch}'):
+                what = [str(tree), branch]
+            else:  # by its full name: with only the branch, git can take it from another remote
+                what = ['-b', branch, str(tree), f'origin/{branch}']
+            git('worktree', 'add', '-q', *what)
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
         print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20]))
         return 1
@@ -356,15 +374,19 @@ def diff_lines(text):
 def flags(*span, allow=()):
     """Lines that make a test weaker, or that must not be committed. allow: texts of skips and leftovers that are meant to be there."""
     found = []
-    for p, s, x in diff_lines(git_diff(*span)):
-        kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
+
+    def show(line):
+        return ''.join(c if c.isprintable() or c == '\t' else '?' for c in line.strip()[:140])
+    # --text: git shows no lines of a file that it takes for binary. A line that is not text can hold any word by chance.
+    for p, s, x in diff_lines(git_diff('--text', *span)):
+        kind = '' if chr(0xFFFD) in x else 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
         if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
-            found.append(f'{kind}: {p}: {x.strip()[:140]}')
+            found.append(f'{kind}: {p}: {show(x)}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
     gone = {}
-    for p, s, x in diff_lines(git_diff(*span, moves='--no-renames')):
+    for p, s, x in diff_lines(git_diff('--text', '--diff-filter=a', *span, moves='--no-renames')):
         if s == '-' and TEST.search(p) and x.strip():
-            gone.setdefault(p, []).append(x.strip()[:140])
+            gone.setdefault(p, []).append(show(x))
     for p, lines in gone.items():
         found += [f'test changed: {p}: {x}' for x in lines[:3]] + ([f'test changed: {p}: and {len(lines) - 3} more lines'] if len(lines) > 3 else [])
     return found
@@ -476,6 +498,8 @@ def verdict(rc, out, red=None):
 
 def accept(a):
     os.chdir(git('rev-parse', '--show-toplevel'))
+    if a.message and any(try_git('rev-parse', '-q', '--verify', x) for x in ('MERGE_HEAD', 'CHERRY_PICK_HEAD')):
+        sys.exit('a merge or cherry-pick is in progress, and git commits only all of it: check it, then run git commit --no-edit')
     scope, pending = [repo_path(s) for s in a.scope], [repo_path(s) for s in a.pending]
     bad = []
     for cmd, red in [*((c, None) for c in a.run), *a.red]:

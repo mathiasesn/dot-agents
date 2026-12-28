@@ -289,6 +289,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=into), 'from another shared branch, add: --base release')
     has(whose(rc=3, STUB_VIEW=json.dumps(view | {'author': {'login': 'me'}, 'baseRefName': 'release'})), 'add: --base release')
     has(whose(rc=3), 'add: --base BRANCH')
+    has(whose(rc=3, STUB_VIEW=json.dumps(view | {'author': {'login': 'me'}, 'baseRefName': 'main'})), 'add: --base BRANCH')
+    has(whose(rc=3, STUB_VIEW=json.dumps(view | {'author': {'login': 'me'}, 'baseRefName': 'a$b'})), "add: --base 'a$b'")
+    assert 'add: --base' not in orch(box, 'start', '--here', '--base', 'main', rc=3)
     orch(box, 'start', '--pr', '7', '--base', 'release', STUB_PR=into)
     # start: nothing of theirs is checked out or merged before the check, since a hook can be in the repo
     ran = tmp / 'hook-ran'
@@ -302,6 +305,12 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(box, 'start', '--pr', '7', rc=3, STUB_PR=json.dumps(pr)), 'PR #7 is by other')
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'elsewhere'})), 'origin has no branch elsewhere')
     orch(box, 'start', '--pr', '7', '--trust', 'other', STUB_PR=json.dumps(pr | {'author': {'login': 'Other'}}))
+    # start: the branch of origin, also when git prefers another remote
+    sh(f'''git push -q origin HEAD:feat/two; git clone -q --bare {tmp}/b.git ../up.git; git remote add up ../up.git
+           git commit -q --allow-empty -m up; git push -q up HEAD:feat/two; git reset -q --hard HEAD~1; git fetch -q --all; git config checkout.defaultRemote up''', box)
+    orch(box, 'start', '--pr', '7', STUB_PR=json.dumps(mine | {'headRefName': 'feat/two'}))
+    assert sh('git rev-parse feat/two origin/feat/two', box).split() == [tip, tip]
+    sh('git worktree remove feat/two; git branch -D feat/two; git push -q origin :feat/two; git remote remove up; git config --unset checkout.defaultRemote', box)
     sh('git worktree add -q -b feat/gone ../gone; mv ../gone ../gone2', box)
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'feat/gone'})), 'git worktree prune')
     has(orch(box, 'start', '--branch', 'feat/gone', rc=1), 'git switch feat/gone and start --here')
@@ -455,7 +464,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
                 pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
                 test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
                 @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
-                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|it.~fails("a")|~assumeTrue(false);|xf~eature "x"|xex~ample "x"|xsp~ecify "x"|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
     test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
@@ -515,14 +524,32 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     reset()
 
     # accept: which files are tests, and flags that are given twice
-    for path, test_file in {'docs/api-spec.md': 0, 'app/x-test.yaml': 0, 'spec/overview.json': 0, 'requirements-test.txt': 0, '__tests__/a.js': 1, 'e2e/a.py': 1, 'spec/a.rb': 1,
-                            'app/x.spec.ts': 1, 'src/ATest.java': 1}.items():
-        (box / path).parent.mkdir(exist_ok=True)
-        (box / path).write_text('on\n')
-        sh('git add -A; git commit -qm file', box)
-        (box / path).write_text('off\n')
-        assert ('test changed' in accept(scope='.', rc=test_file)) == bool(test_file), path
-        sh('git reset -q --hard HEAD~1', box)
+    is_test = runpy.run_path(str(ORCH))['TEST'].search
+    for path in '''tests/a.py tests/golden/out.md tests/golden/out.txt tests/CMakeLists.txt test_usage.txt a/__snapshots__/A.txt a/A.snap a/testdata/x.golden __tests__/a.js e2e/a.py
+                   spec/calcSpec.js spec/unit/F.php spec/a.rb spec/fixtures/a.json conftest.py a/conftest.py a_test.go policy_test.yaml x.spec.ts x-test.js a_spec.rb src/ATest.java tests.py'''.split():
+        assert is_test(path), path
+    for path in '''docs/api-spec.md x-spec.mdx x-spec.rst x-spec.adoc docs/test_plan.md spec/overview.md spec/openapi.yaml spec/a.txt requirements-test.txt requirements_test.txt
+                   x-test.yaml tests/README.md tests/a/README latest/a.py'''.split():
+        assert not is_test(path), path
+    reset()
+    (box / 'app/a_test.js').write_text('one\ntwo\nthree\nfour\n')
+    (box / 'app/b_test.js').write_text('one\n')
+    (box / 'tests').mkdir()
+    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xff\r-x\n')
+    (box / '.gitattributes').write_text('b_test.js -diff\n')
+    assert 'test ' not in accept('--new', 'app/a_test.js', 'app/b_test.js', 'tests/a.png', '.gitattributes', '-m', 'files', scope='.')
+    (box / 'app/a_test.js').write_text('fit = 1\n')
+    has(accept(rc=1), 'app/a_test.js: and 1 more lines')
+    assert 'test skipped' not in accept('--tests-change')
+    reset()
+    (box / 'app/b_test.js').write_text('xit()\n')
+    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xfe\r-y\n')
+    has(accept(scope='.', rc=1), 'test skipped: app/b_test.js: xit()', 'test changed: app/b_test.js: one', 'test changed: tests/a.png: ')
+    reset()
+    # accept: a merge is committed as a whole
+    sh('git switch -qc side; echo side > side.txt; git add -A; git commit -qm side; git switch -q -; git merge -q --no-ff --no-commit side', box)
+    has(accept('-m', 'x', scope='.', rc=1), 'git commit --no-edit')
+    sh('git merge --abort; git branch -D side; git reset -q --hard HEAD~1', box)
     for name in ('b1', 'b2', 'b3', 'b4'):
         (box / name).write_text('x')
     has(accept('--scope', 'b2', '--pending', 'b3', '--pending', 'b4', '--new', 'b1', '--new', 'b2', scope='b1', new=[]), 'All checks pass')
@@ -533,7 +560,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept('--red', "printf\ta\\\\040b;false", ' ', rc=1), 'does not have')
     # accept: the reader of the output leaves, and a hook gets the caller's Python
     (box / 'app/long.txt').write_text('line of text\n' * 1500)
-    sh(f"{sys.executable} {ORCH} accept --scope app --new app/long.txt -m long | true", box)
+    out, into = os.pipe()
+    os.close(out)
+    assert subprocess.run([sys.executable, str(ORCH), 'accept', '--scope', 'app', '--new', 'app/long.txt', '-m', 'long'], cwd=box, stdout=into, check=False).returncode == 0
+    os.close(into)
     assert committed() == ['app/a.py', 'app/long.txt'], committed()
     sh('git reset -q --hard HEAD~1', box)
 
@@ -627,6 +657,7 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     # finish: renames, accents and long lists in overlapping PRs, whose PR it is, leftovers
     (box / 'app/café.py').write_text(f'C = 1  # {MARK}\n')
     (box / 'specs/new.md').write_text('x')
+    (box / 'app/test_a.py').write_text('from a import A\nassert A\n')  # accept saw it: finish does not repeat it
     sh('git add -A; git commit -qm more; git push -q origin HEAD:refs/pull/9/head HEAD:refs/pull/11/head', box)
 
     def pr(number, who, path, **more):
@@ -714,6 +745,14 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     out = orch(box, 'finish', first, '--base', 'rel', '--allow', MARK, rc=1)
     has(out, *[f'- {name}: version 1.0.1 is already on the base' for name in files])
 
+    # context: a PR body with headings of its own in Intent
+    kept = yctx.read_text()
+    yctx.write_text('## Intent\n\nT\n\n## Summary\n\nbody-summary\n\n## Commits\n\nbody-commits\n\n## Range\n\nold\n\n## Callers\n\nc\n')
+    orch(box, 'context', first)
+    text = yctx.read_text()
+    has(text, '### Summary\n\nbody-summary\n\n### Commits\n\nbody-commits\n\n## Range', '\n## Commits', '\n## Callers\n\nc\n')
+    yctx.write_text(kept)
+
     # context: a path from the current folder
     (box / 'app/here.md').write_text('## Callers\n\nfrom-app\n')
     orch(box / 'app', 'context', first, '--add', 'here.md')
@@ -750,4 +789,12 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
         hook.chmod(0o755)
         r = subprocess.run(['uv', 'run', '-q', '--script', str(ORCH), 'accept', '--scope', 'app', '-m', 'hook'], cwd=box, capture_output=True, text=True, check=False, env=env)
         assert 'Committed' in r.stdout, r.stdout + r.stderr
+        # orch.sh: uv must not run the .venv of a branch. Offline and with an empty cache, uv stops after it picked a Python.
+        (box / '.venv/bin').mkdir(parents=True)
+        (box / '.venv/pyvenv.cfg').write_text('home = /usr/bin\n')
+        (box / '.venv/bin/python').write_text(f'#!/bin/sh\ntouch {tmp}/venv-ran\nexec {sys.executable} "$@"\n')
+        (box / '.venv/bin/python').chmod(0o755)
+        subprocess.run([ORCH.with_name('orch.sh'), '--help'], cwd=box, capture_output=True, check=False, env=env | {'UV_CACHE_DIR': str(tmp / 'uv'), 'UV_OFFLINE': '1'})
+        assert not (tmp / 'venv-ran').exists()
+        has(subprocess.run([ORCH.with_name('orch.sh'), 'accept', '--help'], cwd=box, capture_output=True, text=True, check=False, env=env).stdout, '--tests-change')
 print('ok')
