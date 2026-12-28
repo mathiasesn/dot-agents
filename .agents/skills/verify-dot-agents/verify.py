@@ -385,7 +385,7 @@ def planned_or_done(out, prefix):
 
 
 def front_and_body(path):
-    parts = re.match(r"---[ \t]*\n(.*?)\n---[ \t]*\n(.*)", text(path), re.DOTALL)
+    parts = re.match(r"---\s*\n(.*?)\n---\s*\n?(.*)", text(path), re.DOTALL)
     return parts.groups() if parts else ("", text(path))
 
 
@@ -501,7 +501,7 @@ def check_install(base, rec, start, seeded, updated=False):
           sorted(Path(p).name if any(Path(r).name == Path(p).name and before.get(r, ())[1::3] == after[p][1::3]
                                      for r in rewrites) else f"other: {Path(p).name}"
                  for p in backups if after[p][0] != "dir"))
-    rewritten = {*rewrites, "repo/.git/config"}
+    rewritten = {*rewrites, "repo/.git/config", *([mirror] if updated else [])}
     check(rec, "existing files, links or modes lost or changed", [],
           sorted(logical(p) for p, old in before.items() if p not in STALE
                  and (after.get(p, ())[:2] != old[:2] if old[0] == "dir" or p in rewritten else after.get(p) != old)))
@@ -542,6 +542,8 @@ def lifecycle(base, seeded):
         with source.open("a") as f:
             f.write(f"\n{FIXTURE}\n")
     (repo / "mcp.json").write_text(json.dumps({"mcpServers": {"probe": UPDATED_PROBE}}) + "\n")
+    with (base / "blocklist").open("a") as f:
+        f.write(f"{FIXTURE}\n")
     start = snapshot(base)
     rec, _, _ = step(base, "update", [])
     check_install(base, rec, start, seeded, updated=True)
@@ -580,13 +582,15 @@ def negative(base):
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(bad)
         before = inventory(base)
-        rec, out, err = step(base, "preflight", [], want=1, malformed=f"{logical(rel)} holds {bad}")
-        check(rec, "stderr names the file and what is wrong", True,
-              any(x.startswith(f"error: {config}: {error}") for x in err.splitlines()))
-        check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
-        check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
-        if failed(rec):
-            return
+        for args in ["--dry-run"], []:
+            malformed = ", ".join([f"{logical(rel)} holds {bad}", *args])
+            rec, _, err = step(base, "preflight", args, want=1, malformed=malformed)
+            check(rec, "stderr names the file and what is wrong", True,
+                  any(x.startswith(f"error: {config}: {error}") for x in err.splitlines()))
+            check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
+            check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
+            if failed(rec):
+                return
         if good is None:
             config.unlink()
             os.removedirs(config.parent)
@@ -749,8 +753,8 @@ def main():
         ignore_signals()
         left = cleanup(run_dir / "state", made) if made else []
 
-    label = "BROKEN" if broken else "BLOCKED"
     broken = broken or any(failed(r) for r in STEPS if r["feature"] != "doctor") or bool(left and not blocked)
+    label = "BROKEN" if broken else "BLOCKED"
     verdicts = {i: verdict(i) for i in IDS}
     code = 1 if broken else 2 if blocked or set(verdicts.values()) != {"works"} else 0
     overall = ["works", "broken", "blocked, not tested"][code]
