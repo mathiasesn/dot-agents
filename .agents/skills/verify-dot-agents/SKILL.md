@@ -1,0 +1,79 @@
+---
+name: verify-dot-agents
+description: "Verify dot-agents, the sync CLI (./sync.sh) that installs skills, commands, agents, instructions and MCP config into five coding harnesses, by running it in a throwaway copy with a temporary HOME and reading back the files. Use to verify or review any change to sync.py, sync.sh, the distributed files or the install lifecycle."
+---
+
+# Verify dot-agents
+
+One short command drives the real `./sync.sh` through preview, install, repeat, add, prune and a malformed-config failure. The [feature map](features/README.md) lists what each step proves and which focused tests to add for a change.
+
+A temporary HOME is **not a sandbox**: the code under test runs as you and can reach anything you can. Run code you did not write only as in [Another author's PR](#another-authors-pr).
+
+## Launch
+
+Nothing stays running and nothing needs a login or a download. From the repo root of a clean checkout or a clean export:
+
+```bash
+uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+```
+
+Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo.
+
+With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash:
+
+```bash
+copy=$(mktemp -d) &&
+git ls-files -coz --exclude-standard | tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
+cd "$copy" &&
+uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+```
+
+## Doctor
+
+Part of the same command, before anything is driven: the paths are isolated, the scratch repo has its own Git directory, `python3` is new enough, the copy matches the source hash and `./sync.sh --help` runs without changing anything. A failure is exit 2.
+
+## Drive
+
+The helper takes no options. It copies the distributed files into a private run directory, replaces `mcp.json` with a fake server, gives every child an environment built from nothing and drives the [install journey](features/install.md).
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `works`: every observation matched, including exit 1 for the malformed config. |
+| 1 | `broken`: a mismatch, an unexpected exit or a timeout. |
+| 2 | `blocked, not tested`: unsafe or unmet setup, or interrupted. The `BLOCKED:` line says why. |
+
+On failure, keep the first evidence directory and run the command once more to rule out a fluke. Report both runs: a passing retry never erases a failure. After exit 2, fix the setup, never the check.
+
+## Evidence
+
+The first line of stdout is `evidence: <dir>`, for every run that got as far as creating its run directory. `<dir>/report.json` holds the verdict per feature ID, the source identity, and for each step the command, exit code, counts of output lines per kind and expected against actual observations. It holds logical paths only (`$HOME`, `$REPO`, ...) and never raw output, config or environment. The run directory is under `TMPDIR`: copy the report elsewhere if it must survive cleanup of `/tmp`. Do not commit it.
+
+In your report give the command, the exit code, the evidence path, the failed checks, and say that no harness client was run.
+
+## Cleanup
+
+The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTERM, and keeps the evidence. A `LEFTOVER <path>` line names anything it could not remove: report it. There is nothing else to stop.
+
+## Another author's PR
+
+Take the skill and helper from the trusted base and run the PR's code only in the networkless runner. If you cannot (no Docker, no image, no copy of this skill on the base), report **NOT TESTED** and why. Never fall back to the host.
+
+The image is `full-review-runner:py3.12`. Build it from the trusted runner file if `docker image inspect full-review-runner:py3.12` fails:
+
+```bash
+docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
+```
+
+Then, from the repo root. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes:
+
+```bash
+export=$(mktemp -d) && out=$(mktemp -d) &&
+git archive <candidate SHA> -- sync.sh scripts .githooks skills commands agents instructions workflows | tar -xf - -C "$export" &&
+git archive <base SHA> -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export" &&
+docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w /w full-review-runner:py3.12 \
+  uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+echo "exit=$? evidence under $out"
+```
+
+The printed `/out/...` evidence path is the same path under `$out` on the host.
