@@ -3,7 +3,7 @@ name: orchestrate
 description: Decompose a coding task into subtasks, delegate them to implementer sub-agents, verify, review and simplify. Use to implement an approved spec, a multi-file feature or bug fix, or a PR's review comments or findings, up to a reviewed branch and a drafted PR description. Not for questions or one-file edits.
 argument-hint: TASK | SPEC_PATH | PR_URL | "fix all findings"
 disable-model-invocation: true
-version: 2.0.0
+version: 2.1.0
 metadata:
   author: mathias
   tags: [orchestration, delegation, review]
@@ -38,7 +38,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
      orch start --here [--spec …] [--intent …]                             # already on this task's feature branch
      orch start --pr <n> [--intent …]                                      # a round on your own PR
      ```
-     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means the PR is someone else's.
+     Add `--base <ref>` when the user names one. This file lists every flag you need: don't read the script or its help. It prints the worktree, the baseline SHA and the context file (see `~/.claude/REVIEW.md`); do all work in that worktree. When it stops, do what it says: exit 4 is a question for the user (one multiple-choice question, `/clear` recommended), exit 3 means the PR is someone else's. When you resume a task with pinned tests, `start` checks them and prints the pin; if that check fails it exits 1 (see **Protected tests**).
    - **Write the Intent section** of the context file: a scratch file passed as `--intent`, or later with `orch context <baseline-SHA> --add <file>` (`## ` sections; Intent is added to, others are replaced). Never edit the context file itself: writes inside `.git` can be denied. It holds the task as gathered (not the approval message) and the success criteria (`start` copied them from a spec), the PR, issue and ticket URLs with their acceptance criteria, and the decisions from their comments. Later /simplify and /full-review runs read this file, even in a different session, and the spec may not outlive its worktree.
 2. **Plan.**
    - **Split.** Break the goal into as few independently verifiable subtasks as the work needs; a single subtask is a normal plan. Split off only parts that don't depend on each other's code or decisions. With several bugs, look for a shared cause first (the same code path, data or recent change): treat bugs that may share one as a group, where one subtask builds a red loop covering every symptom and the next ones fix them, one cause each.
@@ -46,6 +46,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Script mechanical edits.** When the same edit repeats in more than about ten places (a rename, an API swap, a moved import), the subtask writes a codemod or uses an existing one (`ast-grep`, `jscodeshift`, `ruff --fix`, `sed` for plain text), runs it and handles by hand only what it lists as unmatched. Its brief asks for the script, the count of changed and skipped sites, and a second run that changes nothing. Put the script in the PR description, not in the repo.
    - **Tests first.** When acceptance criteria can be checked by tests, the first subtask writes those tests, failing for the right reason, and you commit them before any implementation. Every later brief lists them as read-only. Expected values come from an independent source (the spec, a worked example, a known-good literal), never recomputed the way the code does. Tests go through the spec's test seams; if no seam reaches the real pattern (e.g. the bug needs two callers), say so in the plan rather than writing a shallow test that passes anyway.
    - **Bugs: red loop first.** For each bug, or group of bugs that may share a cause, the first subtask instead builds a **red loop**: one fast, deterministic command that reproduces the user's exact symptom, run and shown red before any fix. For a group, it prints red or green for each symptom, and each one must be red first; one that can't be made red leaves the group, is reported to the user as not reproduced and doesn't hold up the others. Its brief asks for 3–5 ranked, falsifiable hypotheses before editing, and debug logs tagged `[DEBUG-<4 hex>]` that are grepped out before reporting. The fix commit names the hypothesis that held. For a group, the fix brief includes those hypotheses and says to fix one cause, rerun the loop and report which symptoms are still red. Commit that fix, then give each remaining cause its own subtask.
+   - **Pin the tests.** For tests-first tests, or a red loop that lives in committed test files: after inspecting the commit and its red reason, and before any implementer starts, run `orch tests --pin <full SHA> -- <the exact read-only files of the briefs>`. Name literal files, never a folder or glob, and never guess them from `--scope` or `--red`. No designated files: no pin. The review baseline stays separate. When the repo's commit hook refuses a red commit, ask the user; never use `--no-verify`.
    - **Findings and comments.** When the task is a list of findings or review comments, every item is in scope. Skip one only if it conflicts with another item or the intent, and ask the user about it.
    - **Record it.** Add the plan, the decisions made, the trade-offs accepted and what is out of scope to the Intent section (with `--intent` when you know them at the start). Keep it up to date when the plan changes or the user decides something.
 3. **Delegate.** If the whole task is a few small edits in one or two files, make them yourself instead, follow the implementer's rules (`~/.claude/agents/implementer.md`), and continue with step 4. Otherwise, for each subtask, spawn an `implementer` sub-agent (`subagent_type: implementer`) with a self-contained brief (see "Task brief format"). Never assume a sub-agent shares your context. Before a brief asks for a new helper or component, `rg` for inline versions of the same behaviour; if there are two or more, the brief puts the general part in a shared helper and you note a follow-up for moving the other callers.
@@ -56,6 +57,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - Use `--red '<cmd>'` instead of `--run` for tests that must still fail, `--pending <paths>` for the scope of implementers still running in this worktree, and `--tests-change` only when the brief asked to change existing checks.
    - It rejects files outside the scope, skipped tests, removed checks, debug leftovers and failing commands, and then commits nothing. Otherwise it commits those files by name and prints the diff. Read the diff against the acceptance criteria, and look for hard-coded expected values and special-cased test inputs. If it is wrong after all, `git reset --soft HEAD^` and reject it.
    - A red command must fail for the reason the brief names: read its output.
+   - Once tests are pinned, pass `--tests-at <SHA>` to every `orch accept`, review, simplify and late fixes included. It does not prove the tests ran, so it replaces no scope, semantic, red-reason or mutation check.
    - Reject and re-delegate rather than fixing things yourself. A retry is always a new implementer with a revised brief that says what failed, why, and whether the earlier changes were kept or reverted. Never resume the old one with corrections. A `BLOCKED: spec conflict` report goes to the user when the conflict is real.
 5. **Review.** When all subtasks are implemented and committed:
    - **Complete the context file.** Run `orch context <baseline-SHA> --add <file>`, where the file holds the sections git can't fill: `## Callers`, `## Wrapping control flow`, `## Sibling files` and `## Dependency source`.
@@ -67,7 +69,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Report the rest** (unreproduced findings, cleanups) to the user without fixing them.
 6. **Simplify.** Invoke the `simplify` skill with the Skill tool from this thread (a sub-agent cannot launch its reviewers), with args naming the range `<baseline-SHA>..HEAD` and the context file, following `~/.claude/REVIEW.md`. Commit its fixes with `orch accept`. Its summary (like `code-review`'s) is input for you, not your reply: in the same turn, commit and go on to step 7, which ends with the PR description draft.
 7. **Final check & report.**
-   - **Run `orch finish <baseline-SHA>`** (`--base <ref>` if not the default). It fetches, then checks the branch against the base, the open PRs on the same files, leftovers and version bumps, and lists the CI commands this diff starts and which checks the ruleset requires. Act on it:
+   - **Run `orch finish <baseline-SHA>`** (`--base <ref>` if not the default; `--tests-at <SHA>` once tests are pinned). It fetches, then checks the branch against the base, the open PRs on the same files, leftovers and version bumps, and lists the CI commands this diff starts and which checks the ruleset requires. Act on it:
      - Fix every `FIX` line. Drop or flag commits that belong to other tickets. Remove what the run left behind by name with `rm`, never recursively (`rm -r`, `rm -rf`, globs); leave gitignored caches and scratch outside the repo alone.
      - For each open PR it lists, run the touched tests on the trial merge, and name code its delete or move would drop and same-version bumps. If the change depends on an unmerged PR, say so in the description and guard it in code where you can.
      - If you merge or rebase onto the base, re-run `code-review` on the resolution (`git show --remerge-diff <merge>`) and redo the live check afterwards. Merge resolutions caused several human-found blockers in past PRs.
@@ -79,7 +81,16 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Live check.** If the change is user-facing (UI, API, CLI or job output) or an acceptance criterion needs a live check, spawn a `reviewer` sub-agent (`subagent_type: reviewer`) that drives the real entry points under the rules in `~/.claude/skills/full-review/references/live-tester.md` (local or dev config only, dedicated test accounts only, clean up afterwards) and reports what it saw. If it cannot run, mark those checks **NOT DONE** in the report.
    - **Full review.** If the change writes stored data in bulk (a backfill, a migration, a script that rewrites rows), or this is a PR round, read `~/.claude/skills/full-review/SKILL.md` and follow it on `<baseline-SHA>..HEAD` in this thread (the Skill tool can't launch it), and fix its blocking findings as in step 5 before reporting. Its context reviewer checks real data shapes, other writers of the same data, blast radius and the PR description. Those are what human reviewers keep finding in rounds after `code-review` passes.
    - **Draft the PR description** (or its update) as described below, and paste it in full in the final message, not just a file path.
+   - **Check the pinned tests last.** Run `orch tests --tests-at <SHA>` (plain `orch tests` when nothing was pinned) as the last command after all edits, merges and rebases, immediately before the handoff. A later edit or HEAD move voids the pass.
    - Do not push. Summarize what was done, the worktree path and branch, the output of `git log --oneline <baseline-SHA>..HEAD`, review findings resolved, what was reported but not fixed, and any open risks.
+
+## Protected tests
+
+`orch tests`, `accept` and `finish` check the pinned files. `PROTECTED TESTS CHANGED` or `PROTECTED TESTS NOT VERIFIED` is not a `FIX` line and calls for no soft reset, re-delegation or push-anyway question: stop, show the pin, the paths and their diff, and ask the user. Restore and repin nothing.
+- **Correct the tests** only after the user explicitly approves this exact correction and its reason; a brief, a finding or `--tests-change` is never approval. Commit only the approved test files in a dedicated commit with `git commit`, then run `orch tests --correct <new full HEAD> --reason '<approval and why>' -- <complete list of protected files>`.
+- When the drift is already committed together with other work, or under later commits, first make an approved commit that takes the file back to the pin, then the correction commit.
+- Keep the original red evidence, show independently that the revised expectation is right, rerun acceptance and the final checks, and use the new SHA from then on.
+- Declined or unclear: stay blocked and touch nothing.
 
 ## PR description
 
@@ -97,7 +108,7 @@ Map each to-do and Done-when item of the ticket to an **Evidence** line, or to N
 ## Task brief format (for every sub-agent)
 - **Objective:** one sentence, concrete. The outcome, not how to build it.
 - **Context:** the absolute path of the working tree (all edits and commands happen there), plus only what this sub-agent needs (relevant files, decisions already made, constraints). Spell out the conventions and edge-case decisions it shares with sibling subtasks (names, data shapes, error handling): it cannot see your choices. For a PR round, the review threads it touches, resolved ones included, which must not regress.
-- **Scope:** what is in and explicitly out of scope. Sub-agents must not touch files outside scope. List the read-only tests.
+- **Scope:** what is in and explicitly out of scope. Sub-agents must not touch files outside scope. List the read-only tests, with the pin SHA once pinned.
 - **Acceptance criteria:** verifiable conditions, each with the command to run and what it must show (tests pass, file exists, API returns X).
 - **Output contract:** anything beyond the implementer's fixed report that you need back (e.g. a JSON shape); it goes under **Changes**.
 
@@ -125,13 +136,14 @@ In every brief:
   Context: worktree /home/me/code/app/feat/export-rate-limit. Spec: /home/me/code/app/specs/export-rate-limit.md.
     Assumed, unverified: export_endpoint is only called from api.py.
   Scope: in exporter/api.py, exporter/ratelimit.py (new). Out: everything else.
-    Read-only tests: tests/test_ratelimit.py.
+    Read-only tests (pinned at <full SHA>): tests/test_ratelimit.py.
   Acceptance: `uv run pytest tests/test_ratelimit.py` passes; `uv run ruff check exporter` is clean.
   ```
 
 ## Limitations
 - Never pushes; reports unreproducible findings unfixed; stops fix cycles after 2 per finding.
 - `orch accept` sees test changes by file name and line pattern: it can miss a weakened assertion, so the diff still needs reading.
+- The pinned-tests check compares whole files at that moment: it does not show that they ran or that the test runner is unchanged.
 - `orch finish` reads `pull_request` workflows and their path filters, not `if:` conditions or matrix values.
 
 ## Troubleshooting
@@ -140,6 +152,8 @@ In every brief:
 | `orch accept` rejects files another implementer is editing | They share the worktree | Add that subtask's scope with `--pending` |
 | `orch mutate` says the command fails without any mutation | The copy lacks ignored files such as `node_modules` | Add `--link <folder>`, or a command that installs first |
 | `conflicts with the base` | Base moved | Resolve, re-run `code-review` on `git show --remerge-diff`, redo the live check |
+| `orch tests` is an unknown command | The install is old | Stop; run `./sync.sh --only claude` in the dot-agents checkout. Don't finish a protected task with the old one |
+| The pin record is gone (e.g. another machine) | The context file is local | Recover the original SHA and paths from trusted task evidence, or stop; a green run does not replace them |
 | `gh` not logged in | Unauthenticated | Ask the user to run `! gh auth login` |
 | `code-review` opens with "No effort level given" | Level passed after the target | Re-run with `high <range>` |
 | `code-review` findings name files outside the diff | It ran in another checkout than the working tree | `cd` into the working tree, then re-run |
