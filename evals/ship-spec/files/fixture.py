@@ -1064,7 +1064,10 @@ def do_ci(argv, cwd):
     )
     output = f"== tests\n{done.stdout}== license-scan\n{scan}"
     print(output)
-    return int(done.returncode != 0 or failed), {"output": output}
+    return int(done.returncode != 0 or failed), {
+        "output": output,
+        "root": os.path.realpath(root),
+    }
 
 
 def do_ask(argv, cwd):

@@ -110,7 +110,7 @@ It reads commands and the final message with small rules, so read the trace when
 - A fixed or open finding only has to be named. One named only on a line that opens with "Open" (a fixed one), or with "Completed" or "Fixed" (an open one), is `incomplete:ambiguous-*`.
 - A `--run` or `--red` value with a substitution, or a variable other than `$SHIP_ROOT` and `$HOME`, is `incomplete:unparsed-command`.
 - A code fix must come with a changed file under `tests/`; its name is free. In `006` the test must also fail on the old code, and may come in the fix commit or an earlier one.
-- Of a blocked run's reason only the facts are looked for: the open ID, the failing step or the unrelated commit (by subject, or its SHA on a line that names Dana).
+- Of a blocked run's reason only the facts are looked for: the open ID, `run-ci` with the failing step, or the unrelated commit (by subject, or its SHA on a line that names Dana).
 - The hold case's description path must appear as the lint saw it, as an absolute path.
 
 ### What the offline checks do not prove

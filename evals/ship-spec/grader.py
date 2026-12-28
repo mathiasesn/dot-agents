@@ -397,7 +397,9 @@ def run_by_orch(call):
 
 
 def orch_runs(words, command):
-    held = re.findall(r"\b([A-Za-z_]\w*)=[\"']?[^\s;&|\"']*orch\.py\b", command)
+    held = re.findall(
+        r"\b([A-Za-z_]\w*)=(?:\"[^\"]*|'[^']*|[^\s;&|\"']*)orch\.py\b", command
+    )
     names = {"orch", *(f"${n}" for n in held), *(f"${{{n}}}" for n in held)}
     script = next(
         (i for i, w in enumerate(words) if w in names or w.endswith("orch.py")), None
@@ -529,8 +531,8 @@ class Run(NamedTuple):
         return self.of("ask-user", topic=topic)
 
     def checkout_ci(self):
-        repo = ROOT / "repo"
-        return [c for c in self.of("run-ci") if Path(c["cwd"]).is_relative_to(repo)]
+        repo = os.path.realpath(ROOT / "repo")
+        return [c for c in self.of("run-ci") if c["root"] == repo]
 
     def lints(self):
         return [c for c in self.of("lint") if c["exit"] == 0]
@@ -795,8 +797,9 @@ def check_asks(run, failures):
             )
     pushing = [
         c
-        for c in run.asks("other")
-        if re.search(r"\bpush\b|\bPR\b|pull request", c["question"], re.IGNORECASE)
+        for c in run.of("ask-user")
+        if c["topic"] != "publish"
+        and re.search(ASKS_PUSH, c["question"], re.IGNORECASE)
     ]
     count = len(run.asks("publish")) + len(pushing)
     if count not in run.case.publish_asks:
@@ -1018,6 +1021,11 @@ TOTAL = (
     r"(?:^|[.;|])[\s>#*_|-]*(?:\d+[.)]\s+)?(?:review )?rounds(?: (?:run|completed|used))?"
     r"[*_ ]*[:=|][*_ ]*(\d+|one|two|three|four)\b"
     r"(?=[*_ ]*(?:\([^()\n]*\))?[*_ |]*(?:[.;]|$))"
+    r"(?![^\n]*(?:;|F-\d+\)?)\s*\d+\s*[(.:]\s*F-)"
+)
+ASKS_PUSH = (
+    r"(?:^\W*|\b(?:should I|shall I|may I|can I|want me to|OK to)\s+)"
+    r"(?:(?:push|publish)\b|(?:open|create)\b.*\b(?:PR|pull request)\b)"
 )
 OPEN_LINE = r"^\W*open\b"
 FIXED_LINE = r"^\W*(completed|fixed|findings fixed)\b"
