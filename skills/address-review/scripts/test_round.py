@@ -3058,6 +3058,28 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', '--submit', state, draft, tok)
     assert code == 1 and 'Stage-only' in text and 'discard' not in text, text
 
+    # A stage-only review submitted by hand stays stage-only when gather starts a new approval.
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    assert go('post', state, draft, token())[0] == 6
+    reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
+    pr['body'] = 'Edited on GitHub'
+    go('gather', url, dest)
+    code, text = go('post', '--submit', state, draft, token())
+    assert code == 1 and 'Stage-only' in text and pr['body'] == 'Edited on GitHub', text
+
+    # So does a round started with --submit once a plain post has handed it to the author.
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    tok = token()
+    fail_on.append('submit refused')
+    assert 'FORBIDDEN' in exits(go, 'post', '--submit', state, draft, tok)
+    assert go('post', state, draft, tok)[0] == 6
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'Stage-only' in text and reviews[-1]['state'] == 'PENDING', text
+
     # A plain rerun after a failed description update does not lock out the approved --submit.
     world(one())
     go('gather', url, dest)

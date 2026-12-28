@@ -4,7 +4,7 @@
 Even if `python3` or `round.py` is allowlisted, publishing a review and updating a PR
 description require an interactive confirmation showing the drafted summary and description.
 
-Whether to ask is decided on the raw text, so no shell syntax can hide a call; mentioning the
+Whether to ask is decided on the raw text, so wrappers, line breaks and quoting cannot hide a call; mentioning the
 command (echo, rg, a commit message) asks too. Parsing only builds the preview.
 """
 import json
@@ -46,7 +46,10 @@ def submit_calls(cmd, cwd):
             cwd = os.path.join(cwd, os.path.expanduser(expand(toks[i + 1])))
         elif tok == "post" and i and os.path.basename(expand(toks[i - 1])) == "round.py":
             end = next((j for j in range(i, len(toks)) if set(toks[j]) <= set(PUNCTUATION)), len(toks))
-            args = [a for raw in toks[i + 1:end] for a in (expand(raw).split() if raw.startswith("$") else [expand(raw)])]
+            args = []
+            for raw in toks[i + 1:end]:
+                arg = expand(raw)  # one variable can hold several arguments, or one path with spaces
+                args += arg.split() if raw.startswith("$") and not os.path.exists(os.path.join(cwd, arg)) else [arg]
             paths = args[args.index("--") + 1:] if "--" in args else [a for a in args if a != "--submit"]
             if "--submit" in args and len(paths) >= 2:
                 calls.append(tuple(os.path.join(cwd, os.path.expanduser(p)) for p in paths[:2]))
@@ -81,7 +84,7 @@ def main():
     if not isinstance(data, dict):
         return
     cmd = str((data.get("tool_input") or {}).get("command") or "").replace("\\\n", "")
-    if not GATED.match(cmd):
+    if not GATED.match(re.sub(r"""["'\\]""", "", cmd)):  # --sub"mit" is still --submit
         return
     parts = []
     try:

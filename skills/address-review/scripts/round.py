@@ -686,7 +686,7 @@ def gather(arg, dest):
                 'submitted': {**old['submitted'], 'stale': True} if old.get('submitted') else None,
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
-                'stage_only': stage_only(old) and bool(old.get('pending') or old.get('creating') or (old.get('submitted') and round_id)),
+                'stage_only': stage_only(old) and bool(old.get('pending') or old.get('creating') or old.get('submitted')),
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'by_hand')}})
     # All sessions must see the same atomic replacements, not independent copies of pending IDs.
     if os.path.realpath(path) != checkpoint:
@@ -1269,7 +1269,7 @@ def post(path, draft, approved, submit=False):
         bad = []
         approved_head = approved.partition(':')[0]
         if submit and state.get('done'):
-            bad.append('this round is already finished: run gather and check again before updating the PR description')
+            bad.append('this round is already finished: the author applies the description edit in GitHub')
         elif pr['state'] != 'OPEN':
             bad.append(f"the PR is {pr['state'].lower()} now: ask the author whether they still want this edit. They apply it on GitHub, or take \"=== description\" out; then run check and post again")
         elif out('branch', '--show-current') != state['pr']['headRefName']:

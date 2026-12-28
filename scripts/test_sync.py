@@ -660,6 +660,7 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "rtk proxy python3 round.py post --submit pr-59.json draft.md tok",
             "2>/dev/null nice -n 5 env -i python3 -X dev round.py post --submit pr-59.json draft.md tok",
             'out="$(python3 round.py post --submit pr-59.json draft.md tok)"',
+            "python3 round.py post --sub\"mit\" pr-59.json draft.md tok",
         ):
             out = self.run_hook(cmd, cwd=self.dir if "cd " not in cmd else Path("/tmp"))
             self.assertTrue(out, cmd)
@@ -679,6 +680,8 @@ class AddressReviewPostHookTest(unittest.TestCase):
             "python3 -c 'import round; round.post(\"a\", \"b\", \"c\", submit=True)'",
             "python3 -I round.py post --submit 'unterminated",
             "python3 -c'import round; round.post(1, 2, 3, submit=True)'",
+            "python3 -c 'import round; round.submit_review(1, 2, 3)'",
+            "python3 round.py post --sub\\mit pr-59.json draft.md tok",
             "# it's\npython3 round.py post --submit pr-59.json draft.md tok\n# don't",
             "echo `python3 round.py post --submit pr-59.json draft.md tok`",
             "echo round.py post --submit",
@@ -698,6 +701,9 @@ class AddressReviewPostHookTest(unittest.TestCase):
         self.assertNotIn("updates PR description", reason("=== summary\nS\n```\n=== description\n```\n"))
         self.assertIn("x" * 600 + "... [truncated]", reason("=== summary\n" + "x" * 601))
         self.assertIn("could not be previewed", reason("no markers"))
+        spaced = self.dir / "with space.md"
+        spaced.write_text("=== summary\nSpaced\n")
+        self.assertIn("Spaced", reason("", f'D="{spaced}"; python3 round.py post --submit pr-59.json "$D" tok'))
         both = "python3 round.py post --submit pr-59.json draft.md tok; python3 -c 'round --submit'"
         shown = reason("=== summary\nS\n", both)
         self.assertIn("acme/shop#59", shown)
