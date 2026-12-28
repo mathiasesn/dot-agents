@@ -26,6 +26,7 @@ SKILL = ".agents/skills/verify-dot-agents"
 ALIAS = ".claude/skills/verify-dot-agents"
 ROOT = HELPER.parents[min(3, len(HELPER.parents) - 1)]
 DIRS = [".githooks", "agents", "commands", "instructions", "scripts", "skills", "workflows"]
+INSTALLED = ["commands/*.md", "agents/*.md", "workflows/*.js", "skills/*/SKILL.md"]
 PRIVATE = {".env", ".env.local", "test_accounts.json", "release-test.config.json"}
 TIMEOUT = 120
 PROBE = {"command": "false", "args": ["local"]}
@@ -39,7 +40,7 @@ SEEDED_DIRS = [
 ]
 STALE = [f"{d}/zz-stale" for d in (
     *SKILL_DIRS, "claude/commands", "claude/agents", "claude/workflows", "home/.config/opencode/commands")]
-USER_FILES = ["user-notes.txt", "user-notes.md", "user-notes.js", "user-skill/SKILL.md"]
+USER_FILES = ["zz-user-notes.txt", "zz-user-notes.md", "zz-user-notes.js", "zz-user-skill/SKILL.md"]
 USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
@@ -293,6 +294,10 @@ def identify(env):
     files = source_files(env)
     if private := [rel for rel in files if PRIVATE & set(rel.split("/"))]:
         raise Blocked(f"private files are never copied, so the source would be incomplete: {', '.join(private[:10])}")
+    # what sync.py finds by listing directories, whatever git ignores; a tracked link can stand for a whole skill
+    found = [p.relative_to(ROOT) for pattern in INSTALLED for p in ROOT.glob(pattern)]
+    if hidden := [rel.as_posix() for rel in found if not {rel.as_posix(), rel.parent.as_posix()} & set(files)]:
+        raise Blocked(f"./sync.sh installs files that git ignores, remove or commit them first: {', '.join(hidden[:10])}")
     for rel in files:
         path = ROOT / rel
         if path.is_symlink():
@@ -322,12 +327,12 @@ def prepare(base, files, canaries):
 def seed(base, canaries):
     (base / "outside/kept").mkdir(parents=True)
     for d in SEEDED_DIRS:
-        (base / d / "user-skill").mkdir(parents=True)
+        (base / d / "zz-user-skill").mkdir(parents=True)
         for name in USER_FILES:
             (base / d / name).write_text(canaries["file"])
-        (base / d / "user-link").symlink_to(base / "outside/kept")
-        (base / d / "user-dangling").symlink_to(base / "outside/missing")
-        (base / d / "user-sibling").symlink_to(base / "repo-old/missing")
+        (base / d / "zz-user-link").symlink_to(base / "outside/kept")
+        (base / d / "zz-user-dangling").symlink_to(base / "outside/missing")
+        (base / d / "zz-user-sibling").symlink_to(base / "repo-old/missing")
     for rel in STALE:
         (base / rel).symlink_to(base / "repo" / Path(rel).parent.name / "zz-stale")
     for rel, target in LINKED.items():
