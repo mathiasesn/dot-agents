@@ -262,7 +262,7 @@ version is another local branch or SHA.
 
 ```bash
 /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-  bash --noprofile --norc <<'EOF'
+  bash <<'EOF'
 set -euo pipefail
 umask 077
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -365,8 +365,7 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
    `./sync.sh --dry-run`, then `./sync.sh`, from that checkout in your normal shell. A rename counts
    as a removal plus an addition. For Antigravity only the skills are live: its plugin manifest, MCP
    config, rules, commands and agents are generated.
-3. Sync merges MCP servers into Claude Code, Pi and OpenCode, and hooks into Claude Code. Look for old
-   entries there and delete them by hand. A Pi `AGENTS.md` or `prompts` of your own stays as it is.
+3. Delete old MCP servers and Claude Code hook entries by hand: sync merges into those files.
 
 </details>
 
