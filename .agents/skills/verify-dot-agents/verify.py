@@ -385,17 +385,14 @@ def step(base, ident, args, want=0, **fields):
     return rec, out, err
 
 
-def planned_or_done(out, prefix):
-    return {line.removeprefix(prefix) for line in out.splitlines()
-            if line.startswith((prefix + "link ", prefix + "write ", prefix + "unlink stale "))}
-
-
 def previewed_step(base, ident):
     start = snapshot(base)
     preview, planned, _ = step(base, "preview", ["--dry-run"], before=f"before {ident}")
     check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
     rec, done, _ = step(base, ident, [])
-    planned, done = planned_or_done(planned, "  [dry-run] "), planned_or_done(done, "  ")
+    # every announced change counts, also of a kind that this install never makes
+    planned = {line.removeprefix("  [dry-run] ") for line in planned.splitlines() if line.startswith("  [dry-run] ")}
+    done = {line.removeprefix("  ") for line in done.splitlines() if line.startswith(("  link ", "  write ", "  unlink stale "))}
     check(preview, "lines planned or done but not both", 0, len(planned ^ done))
     return rec, start, planned
 
@@ -750,11 +747,12 @@ def main():
             raise Blocked("TMPDIR is inside the source")
         run_dir = Path(tempfile.mkdtemp(prefix="verify-dot-agents-")).resolve()
         (run_dir / "evidence").mkdir()
+        state = run_dir / "scratch state"  # the space catches a path that is used without quotes
         sealed = identity((run_dir / "evidence").lstat())
         print(f"evidence: {run_dir / 'evidence'}", flush=True)
-        (run_dir / "state").mkdir()
-        made = identity((run_dir / "state").lstat())
-        verify(run_dir / "state", canaries)
+        state.mkdir()
+        made = identity(state.lstat())
+        verify(state, canaries)
     except Blocked as e:
         blocked = str(e)
     except Broken as e:
@@ -765,7 +763,7 @@ def main():
         blocked = f"helper error: {type(e).__name__}"
     finally:
         ignore_signals()
-        left = cleanup(run_dir / "state", made) if made else []
+        left = cleanup(state, made) if made else []
 
     broken = broken or any(failed(r) for r in STEPS if r["feature"] != "doctor") or bool(left and not blocked)
     label = "BROKEN" if broken else "BLOCKED"

@@ -54,7 +54,7 @@ Whether a skill may be invoked implicitly: the `manual-only skills` section of `
 env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" ./scripts/check.sh
 ```
 
-The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `node` and `uv` or `python3`; `skillevaluator` is used when present. The smoke run needs none of these extras: do not install them for it. The runner image lacks `ruff`, `shellcheck` and `node`: for another author's PR report `check.sh` as NOT TESTED.
+The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `node` and `uv` or `python3`; `skillevaluator` is used when present. The smoke run needs none of these extras: do not install them for it. The runner image lacks `ruff`, `shellcheck` and `node`: for another author's PR report `check.sh` as NOT TESTED, and the lint checks of `pre-commit` too, because `HookTest.test_pre_commit_ruff_and_shellcheck` passes there without checking anything.
 
 ## Installed, not proved
 
@@ -77,6 +77,7 @@ No harness client is run: a link does not mean a client loaded the skill.
 - Running `./sync.sh` from a linked Git worktree, where the blocklist mirror goes into the shared Git directory: the scratch repo is a plain one.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
+- Adding a command, agent or workflow to an existing install: the `add` step adds only a skill.
 - Replacing a link at a destination that points somewhere else (tests only: `test_relink_logs_old_target`).
 - Replacing the older unguarded hook entry (tests only: `test_missing_hook_script_blocks_nothing`).
 - Moving the repo to another path (tests only, Pi).
