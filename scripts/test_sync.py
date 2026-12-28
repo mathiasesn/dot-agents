@@ -1103,6 +1103,7 @@ class SyncTest(unittest.TestCase):
         ran = scratch / "hook-ran"
         inert = f"open({str(ran)!r}, 'w').close()\n"
         for path in (repo / "scripts" / "git_identity_hook.py",
+                     repo / "scripts" / "address_review_post_hook.py",
                      repo / "scripts" / "secret_mention_hook.py", out / "user_hook.py"):
             path.write_text(inert)
 
@@ -1719,6 +1720,17 @@ class SyncTest(unittest.TestCase):
             self.assertIn(f"{worktree / 'home' / '.config'} is linked to another checkout; "
                           "fix or remove that link", errors[0])
             (worktree / "home" / ".config").unlink()
+            self.sync("--only", "opencode", env=env)
+        with self.subTest("a clone below a harmless link to HOME"):
+            checkout = self.tempdir() / "checkout"
+            shutil.copytree(self.repo, checkout, symlinks=True)
+            (checkout / ".config").symlink_to(checkout)
+            shutil.copytree(self.repo, checkout / "opencode" / "skills", symlinks=True)
+            env = {"HOME": str(checkout)}
+            clone = checkout / ".config" / "opencode" / "skills"
+            errors = self.refused("--only", "opencode", env=env)
+            self.assertIn(f"{clone} is linked to another checkout; move that directory", errors[0])
+            clone.rename(self.tempdir() / "aside")
             self.sync("--only", "opencode", env=env)
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"

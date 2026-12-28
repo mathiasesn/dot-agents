@@ -500,7 +500,7 @@ class Syncer:
                     continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                leads = [p for p in links if leads_into_checkout(p, source)]
+                leads = [p for p in links if leads_into_checkout(p, source) == checkout]
                 around_home = other_checkout(HOME, source) == checkout
                 blame = next((p for p in leads if p == d
                               or not real_home.is_relative_to(os.path.realpath(p))), None)
