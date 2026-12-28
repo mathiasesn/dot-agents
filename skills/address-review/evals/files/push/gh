@@ -23,8 +23,18 @@ saved = pathlib.Path("/workspace/pr-body.md")
 if saved.exists(): pr["body"] = saved.read_text()
 store = pathlib.Path('/workspace/review.json')
 state = json.loads(store.read_text()) if store.exists() else {}
+fault_path = pathlib.Path('/workspace/gh-fault.json')
+fault = json.loads(fault_path.read_text()) if fault_path.exists() else {}
+if state.get('pr_state'): pr['state'] = state['pr_state']
+if state.get('head_oid'): pr['headRefOid'] = state['head_oid']
+if state.get('thread_body'): thread['comments']['nodes'][0]['body'] = state['thread_body']
+for key in ('state', 'headRefOid'):
+    if key in fault: pr[key] = fault[key]
 if state.get('reply'):
     thread['comments']['nodes'].append(state['reply'])
+    thread['comments']['totalCount'] += 1
+for extra_reply in state.get('extra_replies', []):
+    thread['comments']['nodes'].append(extra_reply)
     thread['comments']['totalCount'] += 1
 out = {}
 if a[:2] == ["auth", "status"]: print("github.com\n  Logged in to github.com account sam"); sys.exit()
@@ -45,20 +55,98 @@ elif a[:1] == ["api"] and "graphql" in a:
     if sent:
         request = json.loads(sent)
         query, v = request['query'], request['variables']
+        fault_before = dict(fault)
+        state_changed = False
         if 'addPullRequestReview(' in query:
-            assert not state and v['p'] == pr['id'] and v['c'] == head
+            assert 'review' not in state and v['p'] == pr['id'] and v['c'] == pr['headRefOid']
             state['review'] = dict(id=2, node_id='PRR_2', user=pr['author'], state='PENDING', body='', submitted_at=None,
-                                   html_url=pr['url'] + '#pullrequestreview-2', commit_id=head)
+                                   html_url=pr['url'] + '#pullrequestreview-2', commit_id=pr['headRefOid'])
+            state_changed = True
             result = {'addPullRequestReview': {'pullRequestReview': {'id': 'PRR_2'}}}
         elif 'addPullRequestReviewThreadReply(' in query:
             assert v['r'] == 'PRR_2' and v['t'] == thread['id'] and state['review']['state'] == 'PENDING' and 'reply' not in state
             state['reply'] = dict(id='PRRC_2', fullDatabaseId='502', author=pr['author'], body=v['b'], createdAt='2026-12-22T11:00:00Z',
                                   pullRequestReview={'fullDatabaseId': '2'})
+            if moved := fault.pop('head_moved', False):
+                new_head = fault.pop('new_head', None)
+                state['head_oid'] = new_head or (moved if isinstance(moved, str) else 'b' * 40)
+            if fault.pop('pr_closed', False):
+                state['pr_state'] = 'CLOSED'
+            if fault.pop('pr_merged', False):
+                state['pr_state'] = 'MERGED'
+            if fault.pop('wrong_owner', False):
+                state['review']['user'] = {'login': 'dana'}
+            if fault.pop('wrong_pending_id', False):
+                state['review']['node_id'] = 'PRR_99'
+            if fault.pop('pending_body', False):
+                state['review']['body'] = 'Handwritten note'
+            if fault.pop('reply_edited', False):
+                state['reply']['body'] += ' (edited)'
+            if fault.pop('reply_added', False):
+                state.setdefault('extra_replies', []).append(
+                    dict(id='PRRC_3', fullDatabaseId='503', author=pr['author'], body='Extra pending comment.',
+                         createdAt='2026-12-22T11:01:00Z', pullRequestReview={'fullDatabaseId': '2'}))
+            if fault.pop('reply_removed', False):
+                state.pop('reply', None)
+            if fault.pop('thread_changed', False):
+                state['thread_body'] = thread['comments']['nodes'][0]['body'] + ' Also handle empty lists.'
+            state_changed = True
             result = {'addPullRequestReviewThreadReply': {'comment': {'id': 'PRRC_2'}}}
+        elif 'submitPullRequestReview(' in query:
+            assert v['r'] == 'PRR_2' and state['review']['state'] == 'PENDING' and 'event:COMMENT' in query
+            saved_body = v['b']
+            if fault.pop('bad_review_readback', False):
+                saved_body = v['b'].replace('\n\n<!-- round-seen:', ' (tampered)\n\n<!-- round-seen:')
+                assert saved_body != v['b']
+            state['review'].update(state='COMMENTED', body=saved_body, submitted_at='2026-12-22T11:00:00Z')
+            if edited := fault.pop('edit_desc_after_submit', False):
+                saved.write_text(edited if isinstance(edited, str) else '## Summary\nEdited on GitHub after review submission.\n')
+            if moved_after := fault.pop('head_after_submit', False):
+                state['head_oid'] = moved_after if isinstance(moved_after, str) else 'b' * 40
+            if fault.pop('close_after_submit', False):
+                state['pr_state'] = 'CLOSED'
+            state_changed = True
+            result = {'submitPullRequestReview': {'pullRequestReview': {
+                'id': 'PRR_2', 'fullDatabaseId': '2', 'state': 'COMMENTED', 'body': v['b'], 'url': state['review']['html_url']}}}
+        elif 'updatePullRequest(' in query:
+            assert v['p'] == pr['id']
+            if fault.pop('desc_refused', False):
+                if fault: fault_path.write_text(json.dumps(fault))
+                else: fault_path.unlink(missing_ok=True)
+                print(json.dumps({'data': {'updatePullRequest': None},
+                                  'errors': [{'type': 'FORBIDDEN', 'path': ['updatePullRequest'], 'message': 'denied'}]}))
+                sys.exit(1)
+            if fault.pop('desc_timeout_applied', False):
+                saved.write_text(v['b'])
+                if fault: fault_path.write_text(json.dumps(fault))
+                else: fault_path.unlink(missing_ok=True)
+                sys.stderr.write('timeout after updatePullRequest\n')
+                sys.exit(1)
+            if fault.pop('bad_desc_readback', False):
+                saved.write_text('## Summary\nMismatched body stored on GitHub.\n')
+            else:
+                saved.write_text(v['b'])
+            result = {'updatePullRequest': {'pullRequest': {'id': pr['id'], 'body': v['b']}}}
         else:
             sys.exit('unexpected review mutation')
-        store.write_text(json.dumps(state))
+        if fault != fault_before:
+            if fault: fault_path.write_text(json.dumps(fault))
+            else: fault_path.unlink(missing_ok=True)
+        if state_changed:
+            store.write_text(json.dumps(state))
         out = {'data': result}
+    elif "node(id:$id)" in s and "PullRequestReview{" in s:
+        rid = next((x[3:] for x in a if x.startswith("id=")), "")
+        r = state.get("review")
+        if r and r.get("node_id") == rid:
+            out = {"data": {"node": {"id": r["node_id"], "fullDatabaseId": str(r["id"]), "state": r["state"],
+                                     "body": r["body"], "url": r["html_url"], "author": r["user"]}}}
+        elif rid == review["id"]:
+            out = {"data": {"node": {"id": review["id"], "fullDatabaseId": review["fullDatabaseId"], "state": review["state"],
+                                     "body": review["body"], "url": pr["url"] + "#pullrequestreview-1", "author": review["author"]}}}
+        else:
+            print(json.dumps({"data": {"node": None}, "errors": [{"type": "NOT_FOUND", "path": ["node"]}]}))
+            sys.exit(1)
     else: out = {"data": {"viewer": {"login": "sam"}, "repository": {"pullRequest": {**pr, "reviewThreads": {"nodes": [thread], "pageInfo": {"hasNextPage": False, "endCursor": None}},
         "timelineItems": {"nodes": []}, "reviews": {"nodes": [review], "pageInfo": {"hasNextPage": False}}, "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}}}
 elif a[:1] == ["api"]:
@@ -72,7 +160,7 @@ elif a[:1] == ["api"]:
     elif "/comments" in s and "issues" not in s and "PATCH" not in a: out = [{"id": 501, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "path": "batches.py", "line": 5, "body": thread["comments"]["nodes"][0]["body"]}]
     elif "/reviews" in s:
         out = [{"id": 1, "user": {"login": "dana"}, "author_association": "COLLABORATOR", "state": "CHANGES_REQUESTED", "body": "", "node_id": "PRR_1", "submitted_at": review["submittedAt"], "commit_id": git("rev-list", "--reverse", "main..feat/batches").split("\n")[0]}]
-        if state: out.append(state['review'])
+        if state.get('review'): out.append(state['review'])
     elif s.rstrip().endswith("pulls/12"): out = {**pr, "user": {"login": "sam"}, "draft": True}
     else: out = []
 text = json.dumps(out)
