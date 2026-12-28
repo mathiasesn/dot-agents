@@ -6,6 +6,7 @@
 """Runs orch.py against throwaway repos, with a stub gh."""
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -271,6 +272,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     for sha in (tip, own):
         has(whose(rc=3, STUB_SEARCH=found(sha, 'other')), stop)
     whose(STUB_SEARCH=found(tip, 'other', '2026-01-01'))
+    has(whose(rc=3, STUB_SEARCH=json.dumps(json.loads(found(own, 'me', '2026-01-01')) | json.loads(found(tip, 'other')))), stop)  # a merged PR of ours vouches for nothing
     whose(STUB_SEARCH=found(tip, 'me'))
     has(whose(rc=3, STUB_SEARCH=json.dumps(json.loads(found(tip, 'me')) | json.loads(found(own, 'other')))), stop)  # stacked on our own PR
     sh(f'git reset -q --hard {tip}; git remote set-url origin {tmp}/b.git', box)
@@ -423,6 +425,19 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(accept(scope='my tests', rc=1), 'test skipped: my tests/x é.test.js')
     reset()
 
+    # accept: the user's own diff settings don't hide a line, and a long diff is cut
+    (box / '.git/info/attributes').write_text('app/plain.py diff=x\n')
+    sh("git config diff.x.textconv 'echo same #'", box)
+    (box / 'app/plain.py').write_text(f'# {MARK}\n')
+    sh('git add -A; git commit -qm plain', box)
+    (box / 'app/plain.py').write_text(f'# {MARK}\n# {MARK} again\nlast = 1\n')
+    has(accept(rc=1), 'leftover: app/plain.py')
+    out = accept('--allow', MARK, '--max-diff', '20')
+    has(out, 'diff cut at 20')
+    assert 'last = 1' not in out, out
+    (box / '.git/info/attributes').unlink()
+    sh('git config --remove-section diff.x; git reset -q --hard HEAD~1', box)
+
     # accept: a check that leaves the test files is gone, one that moves between them is not
     test.unlink()
     has(accept(rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
@@ -531,6 +546,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(out, 'same files: 2', '#9 T | app/old.py | merges cleanly | NOT YOURS (by other)', '#11 T | app/café.py | merges cleanly\n')
     assert '#12' not in out and 'spec committed' not in out, out
     has(finish(pr(13, 'me', 'app/old.py')), 'NOT CHECKED: fetch failed')
+    has(finish(*[pr(n, 'me', 'app/old.py') for n in range(20, 36)]), 'and 1 more, NOT CHECKED: #35')
     moved = pr(9, 'me', 'x', files=[{'path': 'x', 'changeType': 'RENAMED'}])
     long = [{'path': str(i)} for i in range(100)]
     for p in (moved, pr(9, 'me', 'x', changedFiles=150), pr(9, 'me', 'x', files=long)):
@@ -588,6 +604,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'package.json').write_text('{\n"version": "1",\n"private": true\n}\n')
     sh('git commit -qam private', box)
     assert 'is already on the base' not in orch(box, 'finish', first, '--base', 'rel', '--allow', MARK)
+
+    parts = runpy.run_path(str(ORCH))
+    assert parts['verdict'](None, '', False) == parts['verdict'](None, '', True) == 'timed out'
+    assert parts['closed']('````\n```\nx') == '````\n```\nx\n````'  # a shorter fence closes nothing
 
     # uv puts the script's own Python first on PATH: the commands must not get it
     if shutil.which('uv'):

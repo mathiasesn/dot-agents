@@ -64,9 +64,9 @@ def git_diff(*args, moves='-M'):
     return git('diff', '--no-color', '--no-ext-diff', '--no-textconv', moves, '--src-prefix=a/', '--dst-prefix=b/', *args)
 
 
-def names(span, *opts):
+def names(span):
     """The changed files, with both sides of a rename."""
-    return [f for f in git('diff', '--no-renames', '--name-only', '-z', *opts, span).split('\0') if f]
+    return [f for f in git('diff', '--no-renames', '--name-only', '-z', span).split('\0') if f]
 
 
 def literal(paths):
@@ -690,7 +690,7 @@ def finish(a):
     if m.returncode:
         bad.append('conflicts with the base: ' + ', '.join(m.stdout.split('\n')[1:]).strip(', '))
     bad += [f'uncommitted: {s.strip()} {p}' for s, p in changed() if tracks_specs() or not is_new_spec(s, p)]
-    bad += [f'spec committed: {f}' for f in names(f'{fork}..HEAD', '--diff-filter=A') if f.startswith('specs/') and not tracks_specs(fork)]
+    bad += [f'spec committed: {f}' for f in files if f.startswith('specs/') and not tracks_specs(fork)]
     bad += [x for x in flags(f'{fork}..HEAD', allow=a.allow) if not x.startswith('check removed')]
     for f in files:
         if (MANIFEST.search(f) and f.endswith(('.toml', '.json'))) or f.endswith(('Chart.yaml', 'plugin.json')):
