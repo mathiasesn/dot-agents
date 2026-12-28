@@ -511,6 +511,151 @@ exec {shutil.which('git')} "$@"
         orch(tree, 'finish', base, '--tests-at', new)
 
 
+def review_findings(tmp):
+    """The release of a pin, the record rules, code fences in the context file, and where the commands run."""
+    repo = tmp / 'p'
+    why = ['--reason', 'user approved: end it']
+
+    def branch(name):
+        orch(repo, 'start', '--branch', name)
+        tree = repo / name
+        return tree, repo / '.git/review-context' / f"{name.replace('/', '-')}.md", sh('git rev-parse HEAD', tree)
+
+    def pinned(name):
+        tree, ctx, base = branch(name)
+        orch(tree, 'tests', '--pin', base, '--', 'app/test_calc.py')
+        return tree, ctx, base
+
+    def stub_pr(name):
+        return json.dumps({'number': 7, 'author': {'login': 'me'}, 'headRefName': name, 'baseRefName': 'main', 'isCrossRepository': False})
+
+    def works(tree, base):
+        has(orch(tree, 'tests'), 'No protected tests.')
+        (tree / 'app/next.py').write_text('X = 1\n')
+        has(orch(tree, 'accept', '--scope', 'app', '-m', 'feat: next'), 'Committed')
+        orch(tree, 'finish', base)
+
+    with case('checked from the main checkout and a subfolder'):
+        tree, ctx, base = pinned('feat/where')
+        sh("echo '# late' >> app/test_calc.py; git commit -qam late", tree)
+        want = {'app/test_calc.py': ['HEAD', 'index']}
+        assert drift(orch(repo, 'start', '--pr', '7', rc=1, STUB_PR=stub_pr('feat/where')), base) == want
+        assert drift(orch(tree / 'app', 'tests', rc=1), base) == want
+
+    with case('release: the pin of an earlier task'):
+        tree, ctx, base = pinned('feat/again')
+        has(orch(tree, 'tests', '--pin', base, '--', 'app/test_calc.py', rc=1), 'NOT RECORDED:', '--correct', '--release')
+        sh("echo '# later' >> app/test_calc.py; git commit -qam later", tree)
+        head = sh('git rev-parse HEAD', tree)
+        before = ctx.read_bytes()
+        for args in (['--', 'app/test_calc.py'], ['--pin', head], ['--correct', head], ['--tests-at', base]):
+            has(orch(tree, 'tests', '--release', *why, *args, rc=2), 'usage:')
+        for reason in ([], ['--reason', ''], ['--reason', '  ']):
+            not_recorded(tree, ctx, '--release', *reason)
+        assert ctx.read_bytes() == before
+        first = records(ctx)
+        orch(tree, 'tests', '--release', *why)
+        second = records(ctx)
+        assert second[:1] == first and len(second) == 2, second
+        assert json.loads(second[1]) == {'branch': 'feat/again', 'commit': head, 'paths': [], 'reason': why[1],
+                                         'removed': ['app/test_calc.py']}, second
+        for sha in (base, head):
+            has(orch(tree, 'tests', '--tests-at', sha, rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+        not_recorded(tree, ctx, '--release', *why)  # nothing left to release
+        not_recorded(tree, ctx, '--correct', head, *why, '--', 'app/test_calc.py')
+        has(orch(repo, 'start', '--pr', '7', STUB_PR=stub_pr('feat/again')), 'No protected tests.')
+        works(tree, base)
+        head = sh('git rev-parse HEAD', tree)
+        orch(tree, 'tests', '--pin', head, '--', 'app/test_calc.py')
+        assert records(ctx)[:2] == second and len(records(ctx)) == 3, records(ctx)
+        unchanged(orch(tree, 'tests', '--tests-at', head), head, ['app/test_calc.py'])
+
+    with case('release: every pinned test deleted on purpose'):
+        tree, ctx, base = pinned('feat/gone')
+        sh("git rm -q app/test_calc.py; git commit -qm 'approved: delete'", tree)
+        orch(tree, 'tests', rc=1)
+        first = records(ctx)
+        orch(tree, 'tests', '--release', *why)
+        assert records(ctx)[:1] == first, records(ctx)
+        works(tree, base)
+
+    with case('release: only a readable record of this branch, its commit may be gone'):
+        tree, ctx, base = pinned('feat/lost')
+        text = ctx.read_text()
+        for broken in (text.replace(base, base[:12]), text.replace('"feat/lost"', '"feat/other"')):
+            ctx.write_text(broken)
+            not_recorded(tree, ctx, '--release', *why)
+        ctx.write_text(text)
+        sh('git checkout -q --detach', tree)
+        not_recorded(tree, ctx, '--release', *why)
+        sh('git checkout -q feat/lost', tree)
+        ctx.write_text(text.replace(base, 'f' * 40))
+        orch(tree, 'tests', rc=1)
+        orch(tree, 'tests', '--release', *why)
+        has(orch(tree, 'tests'), 'No protected tests.')
+
+    with case('record rules'):
+        tree, ctx, base = pinned('feat/rules')
+        text, line = ctx.read_text(), records(ctx)[0]
+        pin = json.loads(line)
+        fix = pin | {'reason': 'r', 'removed': []}
+        end = fix | {'paths': []}
+        for name, rows in {
+            'first with an empty reason': [pin | {'reason': ''}],
+            'first with removed only': [pin | {'removed': ['app/test_gone.py']}],
+            'first with removed not a list': [pin | {'removed': 5}],
+            'first is a correction': [fix],
+            'first is a release': [end],
+            'a second pin': [pin, pin],
+            'a correction with a reason only': [pin, pin | {'reason': 'r'}],
+            'a correction after a release': [pin, end, fix],
+            'two releases': [pin, end, end],
+        }.items():
+            with case(f'record rules: {name}'):
+                ctx.write_text(text.replace(line, '\n'.join(map(json.dumps, rows))))
+                has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS NOT VERIFIED:', 'malformed')
+
+    def refreshed(tree, ctx, base):
+        """The context file after two refreshes, which must agree, and its Intent."""
+        orch(tree, 'context', base)
+        once = ctx.read_text()
+        orch(tree, 'context', base)
+        assert ctx.read_text() == once, f'{once}\n=== then ===\n{ctx.read_text()}'
+        assert once.splitlines().count('## Range') == 1, once
+        return once, once.split('\n## Range\n')[0]
+
+    with case('fences: headings in a hand-written Intent'):
+        tree, ctx, base = branch('feat/fence')
+        block = '```md\n## Summary\n\n{} body\n```'
+        ctx.write_text('\n\n'.join(['## Intent', 'decision', block.format('first'), 'between', block.format('second'),
+                                    '````md\n```\n## Range\n```\n````', '```inline``` code', 'out of scope', '~~~~\nleft open']) + '\n')
+        sh("echo '# x' >> app/calc.py; git commit -qam work", tree)
+        text, intent = refreshed(tree, ctx, base)
+        has(intent, 'decision', 'first body', 'between', 'second body', 'out of scope', 'left open\n~~~~')
+        assert '## Summary' not in text.splitlines() and '\\\\#' not in text, text
+
+    with case('fences: headings in a commit body'):
+        tree, ctx, base = branch('feat/body')
+        ctx.write_text('## Intent\n\noriginal intent\n')
+        sh("git commit -q --allow-empty -m body -m '## Intent' -m replaced -m '## Range' -m '```'", tree)
+        text, intent = refreshed(tree, ctx, base)
+        has(intent, 'original intent')
+        assert 'replaced' not in intent, text
+
+    with case('--intent relative to a subfolder, with a context file'):
+        tree, ctx, _ = branch('feat/rel')
+        (tree / 'app/rel.md').write_text('rel intent\n')
+        sh('git add app/rel.md; git commit -qm rel', tree)
+        orch(tree / 'app', 'start', '--here', '--intent', 'rel.md')
+        has(ctx.read_text(), 'rel intent')
+
+    with case('--correct: a rename of an unprotected file to a protected name'):
+        tree, ctx, _ = pinned('feat/mv')
+        sh('git mv app/calc.py app/test_moved.py; git commit -qm mv', tree)
+        not_recorded(tree, ctx, '--correct', sh('git rev-parse HEAD', tree), *why, '--', 'app/test_calc.py', 'app/test_moved.py',
+                     names=['app/calc.py'])
+
+
 with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     tmp = Path(tmp)
     (tmp / 'bin').mkdir()
@@ -608,4 +753,5 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(out, 'conflicts with the base: app/calc.py', 'version 1.0.1 is already on the base', '#9 Other | app/calc.py | CONFLICTS in app/calc.py', 'uncommitted: ?? left.log')
     assert '#10' not in out
     protected_tests(tmp)
+    review_findings(tmp)
 print('ok')

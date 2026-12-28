@@ -10,12 +10,14 @@
     uv run --script orch.py context BASELINE [--add FILE]
     uv run --script orch.py mutate FILE.json --run CMD [--cwd DIR] [--link PATH...]
     uv run --script orch.py finish BASELINE [--base REF]
-    uv run --script orch.py tests [--tests-at SHA | --pin SHA -- PATH... | --correct SHA --reason TEXT -- PATH...]
+    uv run --script orch.py tests [--tests-at SHA | --pin SHA -- PATH... | --correct SHA --reason TEXT -- PATH...
+                                    | --release --reason TEXT]
 
 start makes or finds the worktree and the review context file. accept checks one subtask's changes and commits them.
 context fills in the parts of the context file that git knows. mutate breaks the code in scratch copies and reports
 which tests notice. finish checks the branch against the base, the open PRs and the CI workflows.
-tests records the acceptance tests that must stay as they are, and checks them. start, accept and finish check them too;
+tests records the acceptance tests that must stay as they are, checks them, and ends that with --release when the user
+approves. start, accept and finish check them too;
 accept and finish take --tests-at SHA, the pin they must find. A changed or unverifiable test means: stop and ask.
 Nothing here pushes, or writes to GitHub. Exit 1: something must be fixed. Exit 2: bad arguments.
 Exit 3: the PR is someone else's. Exit 4: the session is too large to start in.
@@ -23,6 +25,7 @@ Exit 3: the PR is someone else's. Exit 4: the session is too large to start in.
 import argparse
 import concurrent.futures
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -102,13 +105,27 @@ def context_file(branch):
     return Path(common) / 'review-context' / f"{branch.replace('/', '-')}.md"
 
 
-def sections(text, fences=True):
-    """{heading: body} of the ## sections, ignoring # lines inside code fences. The context file is read without fences: see merge_context."""
-    found, name, fenced = {}, None, False
+def fence_after(fence, line):
+    """The marker of the code fence that is open after this line, or ''. Only a bare marker of its kind, as long, closes it."""
+    mark = re.match(r'\s*(`{3,}(?=[^`]*$)|~{3,})', line)  # ```x``` inside a line of text opens nothing
+    if not fence:
+        return mark[1] if mark else ''
+    end = line.strip()
+    return '' if end.startswith(fence) and set(end) == {fence[0]} else fence
+
+
+def closed(body):
+    """The body with its open code fence closed, so that it cannot swallow what follows."""
+    fence = functools.reduce(fence_after, body.splitlines(), '')
+    return f'{body}\n{fence}' if fence else body
+
+
+def sections(text):
+    """{heading: body} of the ## sections, ignoring # lines inside code fences."""
+    found, name, fence = {}, None, ''
     for line in text.splitlines():
-        if fences and line.lstrip().startswith(('```', '~~~')):
-            fenced = not fenced
-        if not fenced and line.startswith('## '):
+        fence = fence_after(fence, line)
+        if not fence and line.startswith('## '):
             name = line[3:].strip()
             found[name] = []
         elif name:
@@ -142,17 +159,17 @@ def merge_context(ctx, new, add=None):
     count, record, rest = split_record(ctx)
     if count > 1:
         sys.exit(f'{ctx} has several "## {PIN_HEAD}" headings: not rewritten')
-    old = sections(rest, fences=False)
+    old = sections(rest)
     more = sections(Path(add).read_text()) if add else {}
     if add and not more:
         more = {'Intent': Path(add).read_text().strip()}
     if more.pop(PIN_HEAD, None) is not None:
         print(f'WARNING: the "## {PIN_HEAD}" section of {add} is ignored')
-    intent = '\n\n'.join(x for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
+    intent = '\n\n'.join(closed(x) for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
     ctx.parent.mkdir(exist_ok=True)
     parts = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
     # no body, fenced or not, may hold a line that the next read takes for a heading
-    parts = {k: '\n'.join('\\' + x if x.startswith('## ') else x for x in v.splitlines()) for k, v in parts.items()}
+    parts = {k: '\n'.join('\\' + x if x.startswith('## ') else x for x in closed(v).splitlines()) for k, v in parts.items()}
     ctx.write_text('\n\n'.join(f'## {k}\n\n{v}' for k, v in parts.items()) + '\n' + (record_section(record) if count else ''))
 
 
@@ -161,7 +178,7 @@ class Blocked(Exception):
 
 
 def load_pins():
-    """(branch, context file, records) of the checked out branch."""
+    """(branch, context file, the active pin or None) of the checked out branch."""
     branch = git('branch', '--show-current')
     if not branch:
         raise Blocked('detached HEAD')
@@ -176,20 +193,22 @@ def load_pins():
     def strings(x):
         return isinstance(x, list) and all(isinstance(s, str) for s in x)
 
-    pins = []
-    for i, line in enumerate(lines):
+    pin = None
+    for line in lines:
         try:
             r = json.loads(line)
+            # with a reason and removed paths: a correction or, with no paths, a release of the pin. Without both: a new pin.
             ok = (isinstance(r['branch'], str) and re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', r['commit']) and strings(r['paths'])
-                  and r['paths'] and (not i or r['reason'].strip() and strings(r['removed'])))
+                  and (pin and r['reason'].strip() and strings(r['removed']) if 'reason' in r or 'removed' in r
+                       else not pin and r['paths']))
         except (ValueError, KeyError, TypeError, AttributeError):
             ok = False
         if not ok:
             raise Blocked(f'{ctx}: malformed record')
         if r['branch'] != branch:
             raise Blocked(f"{ctx}: a record of branch {r['branch']}, not {branch}")
-        pins.append(r)
-    return branch, ctx, pins
+        pin = r if r['paths'] else None
+    return branch, ctx, pin
 
 
 def comparisons(sha):
@@ -218,8 +237,7 @@ def guard(tests_at, show=False):
     """0 when the protected tests are unchanged or there are none, else says why and returns 1."""
     pin = None
     try:
-        pins = load_pins()[2]
-        pin = pins[-1] if pins else None
+        pin = load_pins()[2]
         if tests_at is not None and (not pin or tests_at != pin['commit']):
             raise Blocked(f'--tests-at {tests_at!r} is not the recorded commit')
         found = compare(pin['commit'], pin['paths']) if pin else {}
@@ -242,15 +260,32 @@ def guard(tests_at, show=False):
     return 1
 
 
+def append_record(ctx, new):
+    _, lines, rest = split_record(ctx)
+    ctx.parent.mkdir(exist_ok=True)
+    ctx.write_text(rest.rstrip() + '\n' + record_section([*lines, json.dumps(new)]))
+
+
+def release(reason):
+    """Append an approved end of the pin. The pinned commit and files are not looked at: they may be gone."""
+    branch, ctx, old = load_pins()
+    if not old:
+        raise Blocked('there is no pin to release')
+    if not (reason or '').strip():
+        raise Blocked('--release needs a --reason')
+    head = git('rev-parse', 'HEAD')
+    append_record(ctx, {'branch': branch, 'commit': head, 'paths': [], 'reason': reason, 'removed': old['paths']})
+    print(f"Released {old['commit']}: {', '.join(old['paths'])}\nNothing is protected now.")
+
+
 def record(sha, a):
-    """Append a record for HEAD: the first one (--pin), or an approved correction (--correct)."""
-    branch, ctx, pins = load_pins()
-    old = pins[-1] if pins else None
+    """Append a record for HEAD: a new pin (--pin), or an approved correction (--correct)."""
+    branch, ctx, old = load_pins()
     paths = list(dict.fromkeys(a.paths))
     if sha != git('rev-parse', 'HEAD'):
         raise Blocked(f'{sha!r} is not the full SHA of HEAD')
     if a.pin is not None and old:
-        raise Blocked('there is a pin already: use --correct')
+        raise Blocked('there is a pin already: use --correct, or --release to end it')
     if a.pin is None and not old:
         raise Blocked('there is no pin to correct')
     if a.pin is None and not (a.reason or '').strip():
@@ -275,9 +310,7 @@ def record(sha, a):
         if kept := [p for p in removed if p in tree]:
             raise Blocked(f"still in the commit, so it must stay listed: {', '.join(kept)}")
         new |= {'reason': a.reason, 'removed': removed}
-    _, lines, rest = split_record(ctx)
-    ctx.parent.mkdir(exist_ok=True)
-    ctx.write_text(rest.rstrip() + '\n' + record_section([*lines, json.dumps(new)]))
+    append_record(ctx, new)
     print(f"Recorded {sha}: {', '.join(paths)}")
     if old:
         print(f"Previous: {old['commit']}\nChanged: {', '.join(touched)}\nRemoved: {', '.join(removed) or 'none'}\n"
@@ -287,10 +320,10 @@ def record(sha, a):
 def tests(a):
     os.chdir(git('rev-parse', '--show-toplevel'))
     sha = a.pin if a.pin is not None else a.correct
-    if sha is None:
+    if sha is None and not a.release:
         return guard(a.tests_at, show=True)
     try:
-        record(sha, a)
+        release(a.reason) if a.release else record(sha, a)
     except Blocked as e:
         print(f'NOT RECORDED: {e}')
         return 1
@@ -483,7 +516,7 @@ def context(a):
         'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none',
     }
     merge_context(ctx, new, a.add)
-    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text(), fences=False)]
+    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text())]
     print(f'{ctx}\nFilled in: {", ".join(new)}. Still missing: {", ".join(missing) or "nothing"}.')
     print(git('diff', '--stat', span).splitlines()[-1] if files else 'the range is empty')
     return 0
@@ -693,16 +726,17 @@ def main(argv=None):
     s.add_argument('baseline')
     s.add_argument('--base')
     s.add_argument('--tests-at', metavar='SHA', help=tests_at)
-    s = sub.add_parser('tests', description='Check, record or correct the protected tests.')
+    s = sub.add_parser('tests', description='Check, record, correct or release the protected tests.')
     mode = s.add_mutually_exclusive_group()
     mode.add_argument('--tests-at', metavar='SHA', help=tests_at)
     mode.add_argument('--pin', metavar='SHA', help='record PATHs, as they are at this HEAD, as read-only')
     mode.add_argument('--correct', metavar='SHA', help='record the version the user approved, committed on its own as this HEAD')
-    s.add_argument('--reason', help='with --correct: what the user approved, and why')
+    mode.add_argument('--release', action='store_true', help='end the protection, as the user approved')
+    s.add_argument('--reason', help='with --correct or --release: what the user approved, and why')
     s.add_argument('paths', nargs='*', metavar='PATH', help='with --pin or --correct: every protected file, from the repo root')
     a = p.parse_args(argv)
-    if a.cmd == 'tests' and a.correct is None and (a.reason is not None or a.paths and a.pin is None):
-        s.error('--reason goes with --correct, and paths with --pin or --correct')
+    if a.cmd == 'tests' and (a.reason is not None and a.correct is None and not a.release or a.paths and a.pin is None and a.correct is None):
+        s.error('--reason goes with --correct or --release, and paths with --pin or --correct')
     return {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish, 'tests': tests}[a.cmd](a)
 
 
