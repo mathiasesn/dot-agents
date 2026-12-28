@@ -65,7 +65,7 @@ PRINTABLE_HOOK_EVENTS = {
     "TaskCreated", "TeammateIdle", "UserPromptExpansion", "UserPromptSubmit", "WorktreeCreate",
     "WorktreeRemove",
 }
-SOURCE_DIRS = ("agents", "assets", "commands", "evals", "instructions", "scripts", "skills", "workflows")
+SOURCE_DIRS = ("agents", "assets", "commands", "instructions", "scripts", "skills", "workflows")
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 PRIVATE_FILES = (
@@ -240,7 +240,7 @@ def leads_into_checkout(path: Path, source: str) -> Path | None:
     in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
     if in_home and in_home[0].startswith("."):
         return None
-    if not in_checkout:
+    if not in_checkout or in_checkout[0] in SOURCE_DIRS:
         return checkout
     # By identity: on a case-insensitive disk, Skills is skills.
     top = checkout / in_checkout[0]
@@ -486,6 +486,7 @@ class Syncer:
                 *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
                 (plugin / "agents", "agents"),
             ]
+        real_home = Path(os.path.realpath(HOME))
         blocked: list[tuple[Path, Path, str]] = []
         for d, source in dirs:
             for p in (*reversed(d.parents), d):
@@ -499,7 +500,7 @@ class Syncer:
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
                 blame = next((p for p in links if leads_into_checkout(p, source)
-                              and (p == d or os.path.realpath(p) != os.path.realpath(HOME))), None)
+                              and (p == d or not real_home.is_relative_to(os.path.realpath(p)))), None)
                 if blame is None:
                     if override and leads_into_checkout(root, "instructions"):
                         blame = root
@@ -1034,7 +1035,7 @@ class Doctor:
         root = s.root(h)
         blocked = s.blocked_dirs(h)
         self.blocked = [d for d, _, _ in blocked]
-        for _, path, reason in blocked:
+        for path, reason in dict.fromkeys((path, reason) for _, path, reason in blocked):
             self.add(
                 "ERROR", h,
                 f"managed links — {reason}: {self.dir_label(h, path)}; "
