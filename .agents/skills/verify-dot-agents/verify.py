@@ -366,12 +366,15 @@ def doctor(base, files):
 
 
 def step(base, ident, args, want=0, **fields):
-    code, out, err = run(["./sync.sh", *args], child_env(base), base / "repo")
+    # both ways to start it: from the repo, and by its path from elsewhere
+    repo = base / "repo"
+    script, cwd = ("./sync.sh", repo) if "--dry-run" in args else (str(repo / "sync.sh"), base / "home")
+    code, out, err = run([script, *args], child_env(base), cwd)
     lines = dict.fromkeys([k for k, _ in KINDS] + ["unrecognised"], 0)
     for line in (out + err).splitlines():
         if line.strip():
             lines[next((k for k, pattern in KINDS if re.match(pattern, line)), "unrecognised")] += 1
-    rec = record(ident, command=" ".join(["./sync.sh", *args]), state=base.name, **fields, exit=code,
+    rec = record(ident, command=" ".join([logical(script.removeprefix(f"{base}/")), *args]), state=base.name, **fields, exit=code,
                  lines={k: n for k, n in lines.items() if n or k == "unrecognised"})
     check(rec, "exit code", want, "timeout" if code is None else code)
     if code != want:
@@ -384,14 +387,25 @@ def planned_or_done(out, prefix):
             if line.startswith((prefix + "link ", prefix + "write ", prefix + "unlink stale "))}
 
 
+def previewed_step(base, ident):
+    start = snapshot(base)
+    preview, planned, _ = step(base, "preview", ["--dry-run"], before=f"before {ident}")
+    check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
+    rec, done, _ = step(base, ident, [])
+    planned, done = planned_or_done(planned, "  [dry-run] "), planned_or_done(done, "  ")
+    check(preview, "lines planned or done but not both", 0, len(planned ^ done))
+    return rec, start, planned
+
+
 def front_and_body(path):
     parts = re.match(r"---\s*\n(.*?)\n---\s*\n?(.*)", text(path), re.DOTALL)
     return parts.groups() if parts else ("", text(path))
 
 
 def agent_name(path):
-    name = re.search(r"^name:(.*)$", front_and_body(path)[0], re.MULTILINE)
-    return (name and name[1].strip().strip("\"'")) or path.stem
+    names = [line.partition(":")[2] for line in front_and_body(path)[0].splitlines()
+             if re.match(r"name\s*:", line)]
+    return (names and names[-1].strip().strip('"').strip("'")) or path.stem
 
 
 def generated_body(source):
@@ -497,10 +511,11 @@ def check_install(base, rec, start, seeded, updated=False):
     check(rec, "new files or directories writable by group or others", [],
           sorted(logical(p) for p in new if after[p][0] != "link" and after[p][1] & 0o022))
     check(rec, "stale links into the repo left", [], sorted(logical(p) for p in STALE if p in after))
-    check(rec, "backups equal to the original, mode included", sorted(Path(r).name for r in rewrites),
-          sorted(Path(p).name if any(Path(r).name == Path(p).name and before.get(r, ())[1::3] == after[p][1::3]
-                                     for r in rewrites) else f"other: {Path(p).name}"
-                 for p in backups if after[p][0] != "dir"))
+    originals = {r.removeprefix("home/") if r.startswith("home/") else f"_abs{base / r}": r for r in rewrites}
+    stored = {"/".join(p.split("/")[3:]): after[p][1::3] for p in backups if after[p][0] != "dir"}
+    check(rec, "backups missing, extra or not equal to the original, mode included", [],
+          sorted(logical(originals.get(k, f"home/.dot-agents-backup/{k}")) for k in originals.keys() | stored.keys()
+                 if k not in originals or stored.get(k) != before.get(originals[k], ())[1::3]))
     rewritten = {*rewrites, "repo/.git/config", *([mirror] if updated else [])}
     check(rec, "existing files, links or modes lost or changed", [],
           sorted(logical(p) for p, old in before.items() if p not in STALE
@@ -519,21 +534,13 @@ def check_install(base, rec, start, seeded, updated=False):
 
 def lifecycle(base, seeded):
     repo = base / "repo"
-    start = snapshot(base)
-    preview, out, _ = step(base, "preview", ["--dry-run"])
-    check(preview, "entries changed", ([], [], []), diff(start[0], inventory(base)))
-    planned = planned_or_done(out, "  [dry-run] ")
-    check(preview, "planned lines", True, bool(planned))
-
-    rec, out, _ = step(base, "install", [])
-    check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
-    FULLY_CHECKED.add(("preview", base.name))
+    rec, start, planned = previewed_step(base, "install")
+    check(rec, "planned lines", True, bool(planned))
     check_install(base, rec, start, seeded)
     FULLY_CHECKED.add(("install", base.name))
 
-    before = inventory(base)
-    rec, _, _ = step(base, "repeat", [])
-    check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
+    rec, start, _ = previewed_step(base, "repeat")
+    check(rec, "entries changed", ([], [], []), diff(start[0], inventory(base)))
     check(rec, "output lines other than headings, warnings and Done.", 0,
           sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
     FULLY_CHECKED.add(("repeat", base.name))
@@ -544,8 +551,7 @@ def lifecycle(base, seeded):
     (repo / "mcp.json").write_text(json.dumps({"mcpServers": {"probe": UPDATED_PROBE}}) + "\n")
     with (base / "blocklist").open("a") as f:
         f.write(f"{FIXTURE}\n")
-    start = snapshot(base)
-    rec, _, _ = step(base, "update", [])
+    rec, start, _ = previewed_step(base, "update")
     check_install(base, rec, start, seeded, updated=True)
     FULLY_CHECKED.add(("update", base.name))
 
@@ -555,10 +561,9 @@ def lifecycle(base, seeded):
     fixture.mkdir()
     (fixture / "SKILL.md").write_text(f"---\nname: {FIXTURE}\ndescription: probe\n---\n")
     absent = sum(not os.path.lexists(base / x) for x in links)
-    before = inventory(base)
-    rec, _, _ = step(base, "add", [])
+    rec, start, _ = previewed_step(base, "add")
     check(rec, "links absent before the sync", 5, absent)
-    check(rec, "entries added, removed, changed", (names, [], []), diff(before, inventory(base)))
+    check(rec, "entries added, removed, changed", (names, [], []), diff(start[0], inventory(base)))
     check(rec, "links with the exact target and a readable SKILL.md", 5,
           sum(link(base / x) == str(fixture) and FIXTURE in text(base / x / "SKILL.md") for x in links))
     FULLY_CHECKED.add(("add", base.name))
@@ -566,13 +571,12 @@ def lifecycle(base, seeded):
     (base / "aside").mkdir()
     fixture.rename(base / "aside" / FIXTURE)
     dangling = sum(os.path.islink(base / x) and not os.path.exists(base / x) for x in links)
-    before = inventory(base)
-    rec, _, _ = step(base, "prune", [])
+    rec, start, _ = previewed_step(base, "prune")
     check(rec, "broken links present before the sync", 5, dangling)
     check(rec, "links left, by lstat", [], [logical(x) for x in links if os.path.lexists(base / x)])
-    check(rec, "entries added, removed, changed", ([], names, []), diff(before, inventory(base)))
+    check(rec, "entries added, removed, changed", ([], names, []), diff(start[0], inventory(base)))
     check(rec, "unlink stale lines", 5, rec["lines"].get("unlink stale", 0))
-    FULLY_CHECKED.add(("prune", base.name))
+    FULLY_CHECKED.update({("prune", base.name), ("preview", base.name)})
 
 
 def negative(base):
@@ -624,7 +628,8 @@ def verify(state, canaries):
     env = child_env(state / "source")
     (state / "source" / "home").mkdir(parents=True)
     files = identify(env)
-    servers = load(ROOT / "mcp.json", "mcpServers")
+    source = load(ROOT / "mcp.json")
+    servers = source.get("mcpServers", {}) if isinstance(source, dict) else None
     if not isinstance(servers, dict) or not all(map(valid_server, servers.values())):
         raise Broken("mcp.json is not valid JSON, or an entry of its mcpServers has a wrong shape")
     wiring = git_wiring(env)
@@ -780,11 +785,11 @@ def main():
         print(f"{ident:10} {result}")
     for rec in STEPS:
         for what in failed(rec):
-            where = ", ".join(rec[k] for k in ("state", "malformed") if k in rec)
+            where = ", ".join(rec[k] for k in ("state", "before", "malformed") if k in rec)
             print(f"FAIL {rec['feature']}{where and f' ({where})'}: {what}")
     warned = [f"{r['feature']} ({r['state']})" for r in STEPS if r.get("lines", {}).get("warning")]
     if warned:
-        print(f"WARNING ./sync.sh printed warnings, run it in a scratch home to read them: {', '.join(warned)}")
+        print(f"WARNING ./sync.sh printed warnings, see Evidence in SKILL.md: {', '.join(warned)}")
     for path in left:
         print(f"LEFTOVER {path}")
     print(f"verdict: {overall}")

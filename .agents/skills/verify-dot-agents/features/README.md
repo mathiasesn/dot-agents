@@ -74,7 +74,7 @@ No harness client is run: a link does not mean a client loaded the skill.
 
 - The default config paths, used when `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` or `DOT_AGENTS_BLOCKLIST` is unset: the helper always sets all four (`SyncTest` covers the defaults).
 - `./sync.sh --only`, with or without `--dry-run`.
-- Where a backup is stored under `$HOME/.dot-agents-backup`: only its content and mode are checked.
+- Running `./sync.sh` from a linked Git worktree, where the blocklist mirror goes into the shared Git directory: the scratch repo is a plain one.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
 - Replacing a link at a destination that points somewhere else (tests only: `test_relink_logs_old_target`).

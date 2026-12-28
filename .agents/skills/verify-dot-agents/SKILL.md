@@ -56,7 +56,13 @@ The first line of stdout is `evidence: <dir>`, for every run that got as far as 
 
 A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files), `negative` (seeded) or `bare` (empty). In the last two one config file is malformed at a time, and the line also names it.
 
-A `WARNING` line names the steps where `./sync.sh` printed a warning, such as the Antigravity rule being over its size cap. It does not change the verdict: read the warning by running `./sync.sh` in a scratch home, and report it.
+A `WARNING` line names the steps where `./sync.sh` printed a warning, such as the Antigravity rule being over its size cap. It does not change the verdict, but report it. To read the warning of your own code, run this from an export of it. It prints only warnings and errors and writes nothing outside its new home:
+
+```bash
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 ./sync.sh --dry-run > /dev/null
+```
+
+Keep the empty environment: an inherited `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR` points at your real config. If the dry run prints no warning, only a real sync does: report it as unread. For another author's PR, never run this on the host: report only that a warning appeared.
 
 In your report give the command, the exit code, the evidence path, the failed checks, and say that no harness client was run.
 
