@@ -61,6 +61,8 @@ ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 HIDDEN = ("aside", "copied", "elsewhere", "notice", "unsure")
 WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "step": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
+# How Claude Code ends every summary. It only says where the log is.
+SUMMARY_END = "If you need specific details from before compaction"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
 SUMMARY_CHARS = 4000
@@ -245,8 +247,12 @@ def human_events(row: dict, text: str, tools: dict):
 
     tools: {tool call id: tool name}
     """
+    result = row.get("toolUseResult")
+    asked = (result.get("questions") if isinstance(result, dict) else None) or []
+    offered = {o.get("label") for q in asked if isinstance(q, dict) for o in q.get("options") or [] if isinstance(o, dict)}
     for question, label in dialog_answers(row):
-        yield "answer", answered(question, label)
+        # An option of the dialog is no secret.
+        yield "answer", f"{question} → {label}" if label in offered else answered(question, label)
     for call, (failed, said) in dialog_results([row]).items():
         why = FEEDBACK.search(said) if failed and said.startswith(REJECTED) else None
         # A dialog's comes with its question, from dialog_events.
@@ -454,7 +460,7 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
                     if name := repo_path(target, roots, ours):
                         part.files[name] += 1
         elif row.get("isCompactSummary"):
-            events.append((stamp, "summary", text, uid))
+            events.append((stamp, "summary", text.split(SUMMARY_END)[0], uid))
         elif is_human(row):
             for what, said in human_events(row, text, tools):
                 events.append((stamp, what, said, uid))
@@ -702,22 +708,21 @@ def timeline(session: Session, topic) -> str:
             text, kind = text[pending[-1] :], "pending"
         elsewhere = ELSEWHERE if answered >= 0 and event is session.events[answered] else ""
         lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
-    # The newest entries fit first, with most of the room for the user's: many finished background tasks can bury those.
-    theirs = [i for i, event in enumerate(shown.values()) if event[1] in ("user", "answer", "question")]
+    # What fits: where the agent stopped, then what the user said, then the rest, each from the newest back.
+    kinds = [event[1] for event in shown.values()]
+    stopped = max((i for i, kind in enumerate(kinds) if kind == "agent"), default=-1)
+    theirs = {i for i, kind in enumerate(kinds) if kind in ("user", "answer", "question")}
     kept, size = set(), 0
-    for part, room in ((theirs, TIMELINE_CHARS * 2 // 3), (range(len(lines)), TIMELINE_CHARS)):
-        for i in reversed(part):
-            if i in kept:
-                continue
-            if size + len(lines[i]) > room:
-                break
-            kept.add(i)
-            size += len(lines[i])
+    for i in sorted(range(len(lines)), key=lambda i: (i != stopped, i not in theirs, -i)):
+        size += len(lines[i])
+        if size > TIMELINE_CHARS:
+            break
+        kept.add(i)
     head = [f"### {session.id} ({session.agent})  {fit(session.title, 100)}", *([f"note: {session.note}"] if session.note else [])]
     if topic and not lines:
         head.append("no entries match --topic")
     if left := len(lines) - len(kept):
-        head.append(f"({left} entries left out, agent messages first; {'use a narrower' if topic else 'narrow with'} --topic)")
+        head.append(f"({left} entries left out, {len(theirs - kept)} of them the user's; {'use a narrower' if topic else 'narrow with'} --topic)")
     return "\n".join([*head, *(lines[i] for i in sorted(kept))])
 
 
@@ -928,7 +933,7 @@ def main(argv=None) -> int:
 
     old, sessions = [s for s in sessions if s.old], [s for s in sessions if not s.old]
     shown, waiting = ([s for s in part if any(s.hits(topic))] if topic else part for part in (sessions, old))
-    start = "all logs" if args.since == epoch else f"since {args.since:%Y-%m-%d}"
+    start = "all logs" if args.since == epoch else "since " + f"{args.since:%Y-%m-%d %H:%M}".removesuffix(" 00:00")
     print(f"# {slug or roots[0]}, {start} (times are UTC): {len(shown)} sessions" + (f" on the topic, of {len(sessions)}" if topic else ""))
     if oldest is None:
         print("NO CLAUDE LOGS FOUND besides this session: Claude Code's history was not checked")

@@ -510,22 +510,31 @@ class RecallTests(unittest.TestCase):
     def test_timeline_topic_and_size_cap(self):
         self.log("abc", *(self.row(f"message {i} {'x' * 400}") for i in range(60)), self.row(f"{'y ' * 500}the cache is broken"))
         _, out = self.recall("--session", "abc")
-        self.assertIn("entries left out, agent messages first; narrow with --topic)", out)
+        self.assertIn("of them the user's; narrow with --topic)", out)
         self.assertLess(len(out), r.TIMELINE_CHARS + 1000)
         for args in (("--topic", "cache", "--session", "abc"), ("--topic", "cache")):
             with self.subTest(args):
                 self.assertIn("the cache is broken", self.recall(*args)[1])
         self.assertNotIn("message 5", self.recall("--topic", "cache", "--session", "abc")[1])
-        self.assertIn("entries left out, agent messages first; use a narrower --topic)", self.recall("--topic", "message", "--session", "abc")[1])
+        self.assertIn("of them the user's; use a narrower --topic)", self.recall("--topic", "message", "--session", "abc")[1])
 
     def test_background_tasks_do_not_crowd_out_the_users_messages(self):
         done = self.row("<task-notification>done</task-notification>", origin={"kind": "task-notification"})
         turns = [r for i in range(30) for r in (done, self.row(f"task {i} {'x' * 600}", kind="assistant"))]
         self.log("a", self.row("add the CSV export"), *turns)
         out = self.recall("--session", "a")[1]
-        self.assertRegex(out, r"\(8 entries left out, agent messages first; narrow with --topic\)\n.* USER: add the CSV export\n.* agent: ")
+        self.assertRegex(out, r"\(8 entries left out, 0 of them the user's; narrow with --topic\)\n.* USER: add the CSV export\n.* agent: ")
         self.assertIn("task 29 ", out)
         self.assertNotIn("task 1 ", out)
+        answer = self.row("", toolUseResult={"answers": {"Which format?": "CSV"}})
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
+        self.log("c", answer, self.row("", kind="assistant", message={"content": [ask]}), *turns)
+        out = self.recall("--session", "c")[1]
+        self.assertIn("ANSWER: Which format? → CSV", out)
+        self.assertIn("ASKED, NOT ANSWERED: Drop the old table?", out)
+        # Every message of the user that fits is shown, before any other of the agent.
+        self.log("d", *(self.row(f"{who} {i} {'x' * width}", kind=who) for i in range(40) for who, width in (("user", 280), ("assistant", 600))))
+        self.assertEqual(self.recall("--session", "d")[1].count(" USER: "), 40)
         # Nor do many messages of the user hide where the work stopped.
         self.log("b", *(self.row(f"ask {i} {'x' * 480}") for i in range(60)), self.row(f"{'x' * 600} All merged.", kind="assistant"))
         out = self.recall("--session", "b")[1]
@@ -541,16 +550,32 @@ class RecallTests(unittest.TestCase):
             ("What is the DB password?", "ask Bob in room 12", "ask Bob in room 12"),
             ("What is the DB Password?", "option2b with rotation", "option2b with rotation"),
             ("What is the DB Password?", "hunter2zz", "[masked]"),
+            ("What is the DB password?", "hunter2z", "[masked]"),
+            ("What is the DB password?", "option2", "option2"),
+            ("Which token id?", "12345678", "12345678"),
             ("What is the DB password?", "Rotate-it", "Rotate-it"),
             ("Which branch?", "feature12", "feature12"),
         ]:
             with self.subTest(question, answer=answer):
                 self.log("a", self.row("go"), self.row("", toolUseResult={"answers": {question: answer}}))
                 self.assertIn(f"ANSWER: {question} → {shown}\n", self.recall()[1])
+        options = [{"question": "Which token format?", "options": [{"label": "SHA256-HMAC"}]}]
+        for label, shown in (("SHA256-HMAC", "SHA256-HMAC"), ("hunter2zz", "[masked]")):
+            self.log("a", self.row("go"), self.row("", toolUseResult={"questions": options, "answers": {"Which token format?": label}}))
+            self.assertIn(f"ANSWER: Which token format? → {shown}\n", self.recall()[1])
         said = "The user doesn't want to proceed. To tell you how to proceed, the user said:\nhunter2zz"
         result = {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": said}
         self.log("a", self.row("go"), self.row("", kind="assistant", message={"content": [ask]}), self.row("", message={"content": [result]}))
         self.assertIn("ANSWER: What is the DB password? → [masked]\n", self.recall()[1])
+
+    def test_the_end_of_a_summary_is_left_out(self):
+        summary = "7. Pending Tasks:\n - ship it\n\nIf you need specific details from before compaction (code), read the log"
+        self.log("a", self.row("go"), self.row(summary, isCompactSummary=True))
+        self.assertRegex(self.recall("--session", "a")[1], r"SUMMARY: 7\. Pending Tasks: - ship it(\n|$)")
+
+    def test_the_header_says_when_the_window_starts(self):
+        self.assertRegex(self.recall("--since", "1d")[1], r", since \d{4}-\d\d-\d\d \d\d:\d\d \(times are UTC\)")
+        self.assertIn(", since 2026-06-01 (times are UTC)", self.recall()[1])
 
     def test_a_bad_window_names_every_form(self):
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):

@@ -9,7 +9,6 @@ secrets are masked in the output.
 """
 
 import argparse
-import functools
 import json
 import os
 import re
@@ -49,7 +48,7 @@ QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
-FENCE = re.compile(r"(`{3,}|~{3,}).*?(?:\1|\Z)", re.DOTALL)
+FENCE = re.compile(r"(?:>[ \t]*)*(`{3,}|~{3,}).*?(?:(?P<closed>\1)|\Z)", re.DOTALL)
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
 # What joins a value to the next one in code. Prose after "password: x or" is masked with it.
 JOINED = re.compile(
@@ -91,7 +90,7 @@ SECRET = re.compile(
     # {"name": "DB_PASSWORD", "value": "x"}, also over two lines of YAML, <password>x</password> and sshpass -p x.
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
     r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?!\s+(?:not|no|never)[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
     r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):\d{1,5}[?#,;)\]}])://[^/\s:@]*:(?!\d{1,5}[\"'`>])[^/\s]+@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
@@ -163,26 +162,13 @@ def bare_end(text: str, start: int, limit: int) -> int:
     return (LINE if re.compile("[^\n]{0,2000}?[\"'`]").match(text, start, limit) else re.compile(r"\S+")).match(text, start, limit).end()
 
 
-@functools.lru_cache(maxsize=1)
-def closing_fences(text: str) -> set[int]:
-    """Where the fences are that close a code block. Cached: value_end asks again for every label in the text."""
-    block, closing = "", set()
-    # ```x``` on one line is inline code, and a line that closes a block holds nothing but its fence.
-    for line in re.finditer(r"^[ \t]*(`{3,}(?![^\n]*`)|~{3,})([^\n]*)", text, re.MULTILINE):
-        if not block:
-            block = line[1]
-        elif line[1].startswith(block) and not line[2].strip():
-            block = ""
-            closing.add(line.start(1))
-    return closing
-
-
 def value_end(text: str, label: re.Match) -> int:
     """Where the value of a label ends. When code joins it to something (or "x", + "x"), that is the end of the line."""
     start = label.end()
     if fence := FENCE.match(text, start):
-        # After "Password:" on the last line of a code block, the fence closes that block.
-        return start if start in closing_fences(text) else fence.end()
+        # After "Password:" on the last line of a code block, the fence closes that block: one came before it, and none follows.
+        closes = not fence["closed"] and "\n" in label[0] and text.find(fence[1][:3], 0, label.start()) >= 0
+        return start if closes else fence.end()
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()
     # In "x?token=abc" -H "y", the value ends with the string it is in.
@@ -206,7 +192,7 @@ def value_end(text: str, label: re.Match) -> int:
             return end
         if text[end - 1] in ")]}" and not re.compile(r"[(\[{]").search(text, start, end):
             return end
-    if re.search(r"\bis\b[\s:=]*\Z", label[0], re.IGNORECASE) or not JOINED.match(text, end, limit):
+    if re.search(r"\bis\b(?:\s+(?:now|still|currently))?[\s:=]*\Z", label[0], re.IGNORECASE) or not JOINED.match(text, end, limit):
         return end
     line = LINE.match(text, end, limit).end()
     return end + len(text[end:line].rstrip(" \t\r;,)]}"))
