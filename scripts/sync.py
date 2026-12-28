@@ -237,9 +237,10 @@ def leads_into_checkout(path: Path, source: str) -> Path | None:
     home, real = Path(os.path.realpath(HOME)), Path(os.path.realpath(path))
     if not real.is_relative_to(home):
         return checkout
-    parts = real.relative_to(home).parts
-    own = home != checkout or (parts and parts[0] not in SOURCE_DIRS)
-    return None if own else checkout
+    in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
+    if in_home and in_home[0].startswith("."):
+        return None
+    return None if in_checkout and in_checkout[0].casefold() not in SOURCE_DIRS else checkout
 
 
 def is_checkout(root: Path) -> bool:

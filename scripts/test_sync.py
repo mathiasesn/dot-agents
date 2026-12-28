@@ -1660,6 +1660,21 @@ class SyncTest(unittest.TestCase):
             self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
                              "linked to another checkout: skills; move that directory first")
 
+        for inside, to in (("skills", "."), (".", "Skills")):
+            with self.subTest("a link into the sources of the checkout HOME is in", to=to):
+                checkout = self.tempdir() / "checkout"
+                shutil.copytree(self.repo, checkout, symlinks=True)
+                home = checkout / inside
+                (home / ".codex").mkdir()
+                (home / to).mkdir(exist_ok=True)
+                env = {"HOME": str(home)}
+                self.sync("--only", "codex", env=env)
+                (home / ".codex" / "skills").rename(self.tempdir() / "aside")
+                (home / ".codex" / "skills").symlink_to(home / to)
+                errors = self.refused("--only", "codex", env=env)
+                self.assertIn(f"{home / '.codex' / 'skills'} is linked to another checkout; "
+                              "fix or remove that link", errors[0])
+
         home_link = self.tempdir() / "home"
         home_link.symlink_to(other)
         for home in (alias / "other", home_link):
