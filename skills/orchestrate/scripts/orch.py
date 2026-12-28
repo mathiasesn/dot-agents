@@ -168,7 +168,7 @@ def merge_context(ctx, new, add=None):
         more = {'Intent': Path(add).read_text().strip()}
     if more.pop(PIN_HEAD, None) is not None:
         print(f'WARNING: the "## {PIN_HEAD}" section of {add} is ignored')
-    intent = '\n\n'.join(closed(x) for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
+    intent = '\n\n'.join(x for x in (old.pop('Intent', ''), new.pop('Intent', ''), more.pop('Intent', '')) if x and x != 'none given')
     ctx.parent.mkdir(exist_ok=True)
     parts = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
     # no body, fenced or not, may hold a line that the next read takes for a heading

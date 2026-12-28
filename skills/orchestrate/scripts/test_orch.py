@@ -649,6 +649,9 @@ def review_findings(tmp):
         'after a closed one': '## Intent\n\n```\n## Callers\n```\n\ndecision\n\n```\nopen\n\n' + kept,
         'above the first heading': '```\nstray\n\n## Intent\n\ndecision\n\n' + kept,
         'none, but a list item opens a block': '## Intent\n\ndecision\n\n1. ```sh\n   ls\n   ```\n\n' + kept,
+        'none, but a list item opens a block and a later section has one':
+            '## Intent\n\ndecision\n\n- ```sh\n  ls\n  ```\n\n## Notes\n\n```\ncode\n```\n\n' + kept,
+        'none, but an indented block holds one heading': '## Intent\n\n  ```\n## Callers\n  ```\n\ndecision\n\n' + kept,
         'none, but an indented block holds headings': '## Intent\n\n  ```md\n```python\n## Callers\n  ```\n\ndecision\n\n' + kept,
     }.items():
         with case(f'fences: a hand-written file, open fence {name}'):
@@ -657,6 +660,7 @@ def review_findings(tmp):
             text, intent = refreshed(tree, ctx, base)
             has(intent, 'decision')
             has(text, '\n' + kept.strip())
+            assert '## Notes' not in ctx.read_text() or '\n## Notes\n' in text, text
 
     with case('fences: an open fence in a commit body or an Intent does not reach what is added later'):
         tree, ctx, base = branch('feat/later')
@@ -668,6 +672,10 @@ def review_findings(tmp):
         text, intent = refreshed(tree, ctx, base)
         has(intent, 'open\n```\n\nmore intent')
         has(text, '\n## Callers\n\ncaller x\n', '\n## PR discussion\n\nremark y\n')
+        (tmp / 'code.md').write_text('## Callers\n\n```\ncaller z\n```\n')
+        orch(tree, 'context', base, '--add', str(tmp / 'code.md'))  # its fence must not pair with the one of the commit
+        text, _ = refreshed(tree, ctx, base)
+        has(text, '\n## Callers\n\n```\ncaller z\n```\n', '\n## PR discussion\n\nremark y\n')
 
     with case('a quoted record heading stops the refresh instead of moving text'):
         tree, ctx, base = branch('feat/quoted')
