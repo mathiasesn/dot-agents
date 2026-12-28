@@ -262,15 +262,17 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         has(whose(rc=3, STUB_HEAD=state), stop)
     for state in (merged_pr, ours):
         whose(STUB_HEAD=state)
-    whose(STUB_HEAD=theirs, STUB_VIEW=ours)  # our own PR holds it already
+    own = sh('git rev-parse HEAD', box)
+    whose(STUB_HEAD=theirs, STUB_SEARCH=found(own, 'me'))  # our own PR holds it already
     sh('git remote rename origin upstream', box)
     has(orch(box, 'start', '--here', '--base', 'upstream/main', rc=3, STUB_HEAD=theirs), stop)
     sh('git remote rename upstream origin; git push -q origin :refs/pull/8/head', box)
     # by search: the PR has moved on since
-    for sha in (tip, sh('git rev-parse HEAD', box)):
+    for sha in (tip, own):
         has(whose(rc=3, STUB_SEARCH=found(sha, 'other')), stop)
     whose(STUB_SEARCH=found(tip, 'other', '2026-01-01'))
     whose(STUB_SEARCH=found(tip, 'me'))
+    has(whose(rc=3, STUB_SEARCH=json.dumps(json.loads(found(tip, 'me')) | json.loads(found(own, 'other')))), stop)  # stacked on our own PR
     sh(f'git reset -q --hard {tip}; git remote set-url origin {tmp}/b.git', box)
     for name in ('master', 'development'):
         sh(f'git switch -qc {name}', box)
@@ -430,6 +432,16 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git mv app/off_a.py app/test_b.py', box)
     has(accept(), 'All checks pass')
     reset()
+    (box / 'tests').mkdir()
+    (box / 'tests/helper.py').write_text('assert 1 == 1\nx = 1\ny = 2\n')
+    sh('git add -A; git commit -qm helper', box)
+    (box / 'tests/helper.py').write_text('x = 1\ny = 2\nassert 1 == 1\n')
+    has(accept(scope='tests'), 'All checks pass')  # moved within a file that no runner finds by its name
+    sh('git reset -q --hard HEAD~1', box)
+    (box / 'app/a+b').mkdir()
+    (box / 'app/a+b/p.ts').write_text('x\n')
+    has(accept(scope='app/a+b/*.ts'), 'All checks pass')
+    reset()
     for to in ('app/test_a.py.off', 'tests/disabled_a.py'):
         sh(f'mkdir -p tests; git mv app/test_a.py {to}', box)
         has(accept(scope='.', rc=1), 'check removed or changed: app/test_a.py: assert A == 1')
@@ -571,6 +583,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(out, 'uncommitted: ?? specs/late.yaml')
     assert 'is already on the base' not in out, out
     (box / 'specs/late.yaml').unlink()
+    (box / 'package.json').write_text('{\n"version": "1"\n}\n')
+    sh('git commit -qam version; git push -q origin HEAD:rel', box)
+    (box / 'package.json').write_text('{\n"version": "1",\n"private": true\n}\n')
+    sh('git commit -qam private', box)
+    assert 'is already on the base' not in orch(box, 'finish', first, '--base', 'rel', '--allow', MARK)
 
     # uv puts the script's own Python first on PATH: the commands must not get it
     if shutil.which('uv'):

@@ -233,19 +233,19 @@ def strangers_pr(base, trusted):
 
     # By commit: a PR's code can be on a branch with any name. These are the PRs whose last commit is here.
     shas = git('rev-list', f'{base}..HEAD').split()
-    found = [pr] if pr else []
+    found = []  # (commit of this branch, a PR that holds it)
     for name, url in remotes.items():
         for sha, number in re.findall(r'^(\w+)\trefs/pull/(\d+)/head$', ask('git', 'ls-remote', name, 'refs/pull/*/head'), re.MULTILINE):
             if sha in shas:
-                found.append(json.loads(ask('gh', 'pr', 'view', number, '-R', url, '--json', 'number,author,state')))
+                found.append((sha, json.loads(ask('gh', 'pr', 'view', number, '-R', url, '--json', 'number,author,state'))))
     # And the PRs that have moved on since: the search knows a fork's commits, repos/.../commits/SHA/pulls does not.
     for sha in dict.fromkeys(shas[:1] + shas[-1:]):
         for p in json.loads(ask('gh', 'api', f'search/issues?q=repo:{{owner}}/{{repo}}+is:pr+{sha}'))['items']:
             merged = (p.get('pull_request') or {}).get('merged_at')
-            found.append({'number': p['number'], 'author': p.get('user'), 'state': 'MERGED' if merged else 'OPEN'})
-    if any(author(p) == me and p.get('state') != 'MERGED' for p in found):
-        return None  # already part of your own PR
-    return next(filter(theirs, found), None)
+            found.append((sha, {'number': p['number'], 'author': p.get('user'), 'state': 'MERGED' if merged else 'OPEN'}))
+    # Your own PR vouches for the commits it holds, not for what someone stacked on top of it.
+    ours = {x for sha, p in found if author(p) == me and p.get('state') != 'MERGED' for x in git('rev-list', f'{base}..{sha}').split()}
+    return next((p for sha, p in found if theirs(p) and sha not in ours), None)
 
 
 def start(a):
