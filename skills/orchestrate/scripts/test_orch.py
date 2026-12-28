@@ -374,18 +374,19 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     text = yctx.read_text()
     assert text.count('Baseline: ') == 1 and f"Baseline: {sh('git rev-parse HEAD', box)}\n" in text and 'TASK: top line' in text, text
     note.write_text('OTHER task\n')
+    sh('git commit -q --allow-empty -m other', box)
     assert 'The baseline was' not in orch(box, 'start', '--here', '--intent', str(note), '--new-task')
     text = yctx.read_text()
     assert 'OTHER task' in text and 'TASK: top line' not in text and '## Callers' not in text and '# My title' not in text, text
     yctx.write_text(kept)
-    sh('git reset -q --hard HEAD~1', box)
+    sh('git reset -q --hard HEAD~2', box)
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
     sh('''git commit -q --allow-empty -m fence -m '```' -m '## Not a section' ''', box)
     orch(box, 'context', first, '--add', str(add))
     has(orch(box, 'context', first), 'Still missing: Wrapping control flow, Sibling files, Dependency source.')
-    assert '\n## Not a section' not in yctx.read_text()
+    assert '\n## Not a section' not in yctx.read_text() and 'Baseline: ' in yctx.read_text()
     has(yctx.read_text(), '# My title', 'lead line', '\n## Callers\n\na.py:1', '\n## Range\n', '\n## Deploy and config changes\n')
 
     # accept: what the commands can hide
@@ -596,7 +597,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         for more in (f'{end}three{end}', f'{end}three', end):
             (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + f'ip(2){more}'.encode())
             has(accept(), 'All checks pass')
-        sh('git reset -q --hard HEAD~1', box)
+        (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + f'ip(2){end}'.encode())
+        sh('git commit -qam newline', box)
+        (box / 'app/b_test.js').write_bytes(f'one{end}test.sk'.encode() + b'ip(2)')
+        has(accept(), 'All checks pass')
+        sh('git reset -q --hard HEAD~2', box)
     (box / 'app/b_test.js').write_text('one\ntwo')
     sh('git commit -qam no-newline', box)
     (box / 'app/b_test.js').write_text('one\ntwo\nthree')
@@ -666,7 +671,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (env_dir / 'lib/python3/site-packages').mkdir(parents=True)
     (env_dir / 'pyvenv.cfg').write_text('')
     active = {'VIRTUAL_ENV': str(env_dir), 'PATH': f"{env_dir / 'bin'}:{os.environ['PATH']}"}
-    for text, kept_env in (('/elsewhere\n', True), (f'{box}/app\n', False)):
+    for text, venv, kept_env in (('/elsewhere\n', True, True), (f'{box}/app\n', True, False), (f'{box}/app\n', False, True)):
+        if not venv:  # a system Python: its folder holds more than Python
+            (env_dir / 'pyvenv.cfg').unlink()
         (env_dir / 'lib/python3/site-packages/x.pth').write_text(text)
         out = mutate([m], '--run', f'echo "[$VIRTUAL_ENV]$PATH" > {tmp}/seen; {check[1]}', **active)
         assert ("this repo's own code is installed there" in out) != kept_env, out
@@ -737,7 +744,7 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
     (box / 'app/café.py').write_text(f'C = 1  # {MARK}\n')
     (box / 'specs/new.md').write_text('x')
     (box / 'app/test_a.py').write_text('from a import A\nassert A\n')  # accept saw it: finish does not repeat it
-    sh('git add -A; git commit -qm more; git push -q origin HEAD:refs/pull/9/head HEAD:refs/pull/11/head', box)
+    sh("git add -A; git commit -qm $'mo\\x0bre'; git push -q origin HEAD:refs/pull/9/head HEAD:refs/pull/11/head", box)
 
     def pr(number, who, path, **more):
         return {'number': number, 'title': 'T', 'author': {'login': who}, 'headRefName': 'o', 'isCrossRepository': False, 'files': [{'path': path}]} | more
