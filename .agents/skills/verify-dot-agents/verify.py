@@ -294,10 +294,6 @@ def identify(env):
     files = source_files(env)
     if private := [rel for rel in files if PRIVATE & set(rel.split("/"))]:
         raise Blocked(f"private files are never copied, so the source would be incomplete: {', '.join(private[:10])}")
-    # what sync.py finds by listing directories, whatever git ignores; a tracked link can stand for a whole skill
-    found = [p.relative_to(ROOT) for pattern in INSTALLED for p in ROOT.glob(pattern)]
-    if hidden := [rel.as_posix() for rel in found if not {rel.as_posix(), rel.parent.as_posix()} & set(files)]:
-        raise Blocked(f"./sync.sh installs files that git ignores, remove or commit them first: {', '.join(hidden[:10])}")
     for rel in files:
         path = ROOT / rel
         if path.is_symlink():
@@ -319,6 +315,10 @@ def prepare(base, files, canaries):
         src, dst = ROOT / rel, repo / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst, follow_symlinks=False)
+    # what sync.py finds by listing directories, also when git ignores it or the target of a tracked link
+    found = [p.relative_to(ROOT) for pattern in INSTALLED for p in ROOT.glob(pattern) if p.is_file()]
+    if hidden := [rel.as_posix() for rel in found if not (repo / rel).is_file()]:
+        raise Blocked(f"./sync.sh installs files that git ignores, remove or commit them first: {', '.join(hidden[:10])}")
     (repo / "mcp.json").write_text(json.dumps({"mcpServers": {"probe": PROBE}}) + "\n")
     (base / "blocklist").write_text(canaries["blocklist"] + "\n")
     git(child_env(base), repo, "init", "-q", "--template=")

@@ -19,7 +19,7 @@ uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/sk
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
-The helper copies the whole source. With Git, it refuses uncommitted or untracked changes, so commit first, or export the working tree and run the command from the export. In a checkout it copies only tracked files, so files that the repo's `.gitignore` or `.git/info/exclude` hides are left out. If one of those is a command, agent, workflow or skill that `./sync.sh` would install from this checkout, the run is exit 2 and names it. It refuses a tracked `.env`, `.env.local`, `test_accounts.json` or `release-test.config.json`, and any of these in an export: they are never copied, and a run without them would not cover the source. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
+The helper copies the whole source. With Git, it refuses uncommitted or untracked changes, so commit first, or export the working tree and run the command from the export. In a checkout it copies only tracked files, so files that the repo's `.gitignore` or `.git/info/exclude` hides are left out. If one of those is a command, agent, workflow or skill that `./sync.sh` would install from this checkout, the run is exit 2 and names it. It refuses a tracked `.env`, `.env.local`, `test_accounts.json` or `release-test.config.json`, and any of these in an export: they are never copied, and a run without them would not cover the source. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too. Commit or remove such a file: the export leaves out ignored files as well, and stops if `./sync.sh` would install one. To export the working tree and run from the export:
 
 ```bash
 copy=$(mktemp -d) &&
@@ -27,7 +27,11 @@ copy=$(mktemp -d) &&
   set -o pipefail
   git ls-files -coz --exclude-standard |
     while IFS= read -r -d '' f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done |
-    tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy"
+    tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
+    missing=$(find -L commands agents workflows skills -maxdepth 2 |
+      grep -E '^((commands|agents)/[^/]+\.md|workflows/[^/]+\.js|skills/[^/]+/SKILL\.md)$' |
+      while IFS= read -r f; do [ ! -e "$f" ] || [ -e "$copy/$f" ] || printf '%s\n' "$f"; done) &&
+    if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
 ) &&
 cd "$copy" &&
 uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
