@@ -338,7 +338,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     accept('--pending', 'app/a.py', scope='other.txt')
     (box / 'other.txt').unlink()
     has(accept('--red', 'echo "no tests ran in 0.01s"; exit 5', 'total(2, 2)', rc=1), "does not have 'total(2, 2)'")
-    has(accept('--red', 'false', ' ', rc=1), 'does not have')
+    has(accept('--red', 'echo a b; false', ' ', rc=1), 'does not have')
     accept('--red', 'echo wanted; seq 50; exit 2', 'wanted')  # above the lines that are printed
     accept('--run', 'echo "error: Failed to spawn: x"')
     accept('--run', 'cd app && python3 test_a.py || true')
@@ -622,7 +622,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     assert 'is already on the base' not in orch(box, 'finish', first, '--base', 'rel', '--allow', MARK)
 
     # finish: other manifests, each with a version that the base has too
-    chart = 'dependencies:\n  - version: 9.9.9\nversion: {}\n'
+    chart = 'dependencies:\n  - name: x\n    version: 9.9.9\nversion: {}\n'
     files = {'Chart.yaml': chart, 'app/Chart.yaml': 'version: "{}"\n', 'plugin.json': '{{\n  "version": "{}"\n}}\n'}
 
     def bump(version):
