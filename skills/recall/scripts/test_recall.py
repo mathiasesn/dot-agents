@@ -213,7 +213,7 @@ class RecallTests(unittest.TestCase):
             ("same turn", [asked, after], False),
             ("no question", [self.row("Looking.", kind="assistant"), done, after], False),
         ]:
-            for args in ((), ("--limit", "0"), ("--session", "a")):
+            for args in ((), ("--limit", "0")):
                 with self.subTest(name, args=args):
                     self.log("a", self.row("add the export", timestamp="2026-06-02T10:00:00.000Z"), *rows)
                     out = self.recall(*args)[1]
@@ -227,9 +227,7 @@ class RecallTests(unittest.TestCase):
         # In order, and both when the last message asks too.
         self.log("a", self.row("add the export"), asked, done, after)
         self.assertIn("topic: 0 titles/branches/files/PRs, 1 messages", self.recall("--topic", "into main")[1])
-        out = self.recall("--session", "a")[1]
-        self.assertLess(out.index("USER: add"), out.index("Merge it"))
-        self.assertLess(out.index("Merge it"), out.index("tests passed"))
+        self.assertRegex(self.recall("--session", "a")[1], r"USER: add the export\n.* agent: Merge it.*\n.* agent: The tests passed\.\n")
         self.log("a", self.row("add the export"), asked, done, {**after, "message": {"content": "Passed. Push?"}})
         self.assertEqual(self.recall("--limit", "0")[1].count("may be asking"), 2)
         # Answered in a fork.
@@ -237,6 +235,25 @@ class RecallTests(unittest.TestCase):
         self.log("fork", asked, done, after, self.row("yes, merge", timestamp="2026-06-02T10:03:00.000Z"))
         self.age("a", 1_800_000_000)
         self.assertNotIn("may be asking", self.recall()[1])
+        self.assertIn("agent: Merge it", self.recall("--session", "a")[1])
+
+    def test_a_buried_question_is_cut_after_masking(self):
+        done = self.row("<task-notification>done</task-notification>", origin={"kind": "task-notification"})
+        for text, shown in [
+            ("The csv is done. " + "So. " * 200 + "Merge it into main? Or wait for review.", r"asking: ….*Merge it into main\? Or wait for review\.\n"),
+            ('password: "' + "horse " * 60 + '" Keep it?', r"asking: .*Keep it\?\n"),
+            # Masking hides the rest of this line, its question too.
+            ('Set token = a + "b". Merge it? I would. Bye', None),
+        ]:
+            with self.subTest(text[:20]):
+                self.log("a", self.row("add the export"), self.row(text, kind="assistant"), done, self.row("Tests passed.", kind="assistant"))
+                out = self.recall()[1]
+                self.assertNotIn("horse", out)
+                self.assertRegex(out, shown) if shown else self.assertNotIn("may be asking", out)
+        # All of the message is still searched.
+        self.log("a", self.row("add the export"), self.row("The csv is done. " + "So. " * 200 + "Merge it?", kind="assistant"), done, self.row("Tests passed.", kind="assistant"))
+        self.assertIn("agent on the topic: The csv is done.", self.recall("--topic", "csv")[1])
+        self.assertIn("agent: The csv is done.", self.recall("--session", "a", "--topic", "csv")[1])
 
     def test_why_a_tool_call_was_rejected_is_shown(self):
         said = "The user doesn't want to proceed with this tool use. To tell you how to proceed, the user said:\nsquash them first"
@@ -278,14 +295,53 @@ class RecallTests(unittest.TestCase):
         for absent in ("cache one", "docs done"):
             self.assertNotIn(absent, out)
 
+    def test_topic_keeps_every_turn_apart(self):
+        rows = []
+        for did in ("chose CSV", "used a queue", "removed the queue"):
+            rows += [self.row("looking at the export", kind="assistant"), self.row(f"export: {did}", kind="assistant"), self.row("yes do that")]
+        self.log("a", self.row("start on it"), *rows)
+        self.codex("cx", self.repo, *(self.event(k, message=m) for m in ("one", "two") for k, m in (("agent_message", f"export looked {m}"), ("agent_message", f"export done {m}"), ("user_message", "go on"))))
+        out = self.recall("--session", "a", "--topic", "export")[1]
+        self.assertEqual([*re.findall("agent: (.*)", out)], ["export: chose CSV", "export: used a queue", "export: removed the queue"])
+        out = self.recall("--session", "cx", "--topic", "export")[1]
+        self.assertEqual([*re.findall("agent: (.*)", out)], ["export done one", "export done two"])
+
+    def test_a_listed_session_shows_where_the_topic_is(self):
+        long = "the zebra is done. " + "So. " * 200
+        summary = self.row("the zebra plan", isCompactSummary=True)
+        for rows, shown in [
+            ([self.row(long, kind="assistant")], "agent on the topic: the zebra is done."),
+            ([summary, self.row("bye", kind="assistant")], "summary on the topic: the zebra plan\n"),
+            ([self.row("zebra one", kind="assistant"), self.row("go on"), self.row("zebra two", kind="assistant")], "agent on the topic: zebra one\n"),
+            ([self.row("the zebra is done", kind="assistant")], None),
+        ]:
+            with self.subTest(shown):
+                self.log("a", self.row("start"), *rows)
+                out = self.recall("--topic", "zebra")[1]
+                self.assertIn(shown or "last words: the zebra is done", out)
+                self.assertEqual("on the topic: " in out, shown is not None)
+
+    def test_the_reply_marker_is_not_put_on_an_older_question(self):
+        ask = {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Drop the old table?"}]}}
+        asked = self.row("", kind="assistant", timestamp="2026-05-20T10:00:00.000Z", message={"content": [ask]})
+        last = self.row("Merged it.", kind="assistant")
+        self.log("orig", asked, last)
+        self.log("fork", last, self.row("thanks a lot"))
+        self.age("orig", 1_800_000_000)
+        out = self.recall("--session", "orig")[1]
+        self.assertIn("ASKED, NOT ANSWERED: Drop the old table?", out)
+        self.assertIn("agent (the user replied elsewhere): Merged it.", out)
+
     def test_topic_leaves_room_for_the_users_messages(self):
         rows = []
-        for turn in range(4):
-            rows += [self.row(f"ask {turn} about the test"), *(self.row("test " * 200, kind="assistant") for _ in range(12))]
-            rows.append(self.row("test " * 900, isCompactSummary=True))
+        for turn in range(12):
+            rows += [self.row(f"ask {turn} about the test"), self.row("test " * 200, kind="assistant"), self.row("go on")]
+            rows += [self.row("test " * 200, kind="assistant"), self.row("bye", kind="assistant"), self.row("test " * 900, isCompactSummary=True)]
         self.log("a", *rows)
         out = self.recall("--session", "a", "--topic", "test")[1]
-        self.assertEqual(out.count("USER: ask"), 4)
+        self.assertEqual(out.count("USER: ask"), 12)
+        self.log("b", self.row("start"), self.row(f"First. {'x' * 600}", kind="assistant"))
+        self.assertIn("agent: First.", self.recall("--session", "b")[1])
         self.assertNotIn("left out", out)
 
     def test_the_answer_to_recall_is_not_the_sessions_last_words(self):

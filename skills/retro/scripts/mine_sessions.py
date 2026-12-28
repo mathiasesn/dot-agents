@@ -167,7 +167,10 @@ def value_end(text: str, label: re.Match) -> int:
     start = label.end()
     if fence := FENCE.match(text, start):
         # After "Password:" on the last line of a code block, the fence closes that block.
-        inside = text.count(fence[1][:3], 0, start) % 2 and "\n" in text[label.start() : start]
+        block = ""
+        for mark in re.findall(r"^[ \t]*(`{3,}|~{3,})", text[:start], re.MULTILINE):
+            block = ("" if mark.startswith(block) else block) if block else mark
+        inside = block and fence[1].startswith(block) and "\n" in text[label.start() : start]
         return start if inside else fence.end()
     if whole := BLOCK.match(text, start) or LABELLED_KEY.match(text, start):
         return whole.end()

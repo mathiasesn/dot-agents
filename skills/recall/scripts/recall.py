@@ -58,7 +58,7 @@ CODE = re.compile(r"^[ \t]*(```(?![^\n]*```)|~~~).*?(?:^[ \t]*\1|\Z)|`[^`\n]+`",
 ASKS = re.compile(r"\?(?=[^\w\s]{0,6}(?:\s|\Z))")
 # Events that only help to decide which questions are open. They are never shown.
 HIDDEN = ("aside", "copied", "elsewhere", "notice", "unsure")
-WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
+WHO = {"user": "USER", "answer": "ANSWER", "question": "ASKED, NOT ANSWERED", "asking": "agent may be asking", "agent": "agent", "step": "agent", "summary": "SUMMARY", "pending": "SUMMARY"}
 ELSEWHERE = " (the user replied elsewhere)"
 PENDING = re.compile(r"\b\d+\.\s*\**Pending Tasks")
 TIMELINE_CHARS = 14_000
@@ -89,10 +89,14 @@ class Session:
     last: tuple | None = None  # the agent's last message, when nothing came after
     old: bool = False  # nothing in the window: only here for its open questions
 
+    def earlier(self) -> list:
+        """The open question dialogs from before the window."""
+        return [q for q in self.open if q[1] == "question" and q not in self.events]
+
     def hits(self, topic) -> tuple[int, int]:
         """How many of its titles, branches, files and PRs match the topic, and how many messages."""
         about = [self.title, *self.branches, *self.files, *(f"#{n}" for _, n in self.prs)]
-        said = [*self.events, *(q for q in self.open if q not in self.events)]
+        said = [*self.events, *self.earlier()]
         return sum(bool(topic.search(t)) for t in about), sum(bool(topic.search(t)) for _, _, t in said)
 
 
@@ -321,6 +325,14 @@ def last_words(events):
     return next((e for e in reversed(events[last_reply(events) + 1 :]) if e[1] == "agent"), None)
 
 
+def with_steps(events) -> list:
+    """Mark what the agent says on the way as "step": its last message of a turn says what came of it.
+
+    Done while the events that end a turn, such as a finished background task, are still there.
+    """
+    return [(e[0], "step", *e[2:]) if [e[1], *(n[1] for n in events[i + 1 : i + 2])] == ["agent", "agent"] else e for i, e in enumerate(events)]
+
+
 def without_asides(events) -> list:
     """Leave out the answers to /recall: they are about other work, and what the agent said before still stands."""
     aside, kept = False, []
@@ -460,9 +472,9 @@ def read_claude(path: Path, roots, slugs: set, since: str, seen: dict, settled: 
         maybe, unrelated = maybe & waiting, unrelated & waiting
     # When a background task ends, the agent's next message can bury a question.
     said = [e for e in events[replied + 1 :] if e[1] in ("agent", "notice")]
-    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] == "notice" and e is not session.last and e[0] >= since and asks(e[2])]
+    buried = [e for e, after in ((e, said[i + 1]) for i, e in enumerate(said[:-1])) if after[1] == "notice" and e is not session.last and e[0] >= since and asks(e[2]) and asks(redact(e[2]))]
     session.open += [(at, "asking", text, uid) for at, _, text, uid in buried]
-    everything = [e[:3] for e in events if e[1] not in HIDDEN and e not in buried]
+    everything = [e[:3] for e in with_steps(events) if e[1] not in HIDDEN]
     session.events = [e for e in everything if e[0] >= since]
     if not session.events and session.open:
         session.old, session.events = True, everything
@@ -520,7 +532,7 @@ def read_codex(path: Path, roots, slugs: set, since: str):
     session.events = without_asides(session.events)
     if last := last_words(session.events):
         session.last = (*last, None)
-    session.events = [e for e in session.events if e[1] not in HIDDEN]
+    session.events = [e for e in with_steps(session.events) if e[1] not in HIDDEN]
     return (session if session.events else None), unrelated
 
 
@@ -581,7 +593,7 @@ def pr_names(session: Session, slug: str) -> str:
 
 
 def open_questions(session: Session) -> list[str]:
-    """The question dialogs nothing came after: the user has the next move."""
+    """The question dialogs nothing came after, and questions buried by a finished background task: the user has the next move."""
     return [f"- {at[5:16]} {WHO[kind]}: {fit(text, 500 if kind == 'asking' else 240)}" for at, kind, text in session.open]
 
 
@@ -641,10 +653,13 @@ def digest(session: Session, topic, slug: str) -> str:
     out += [f"- {at[5:16]} {WHO[kind]}: {excerpt(text, topic, 240)}" for at, kind, text in (e for e in human if id(e) in keep)]
     if skipped := len(human) - len(keep):
         out.append(f"  ({skipped} more user messages)")
-    said = [e for e in session.events if e[1] == "agent"]
-    closing = said[-1] if said else None
-    if topic and (on_topic := next((e for e in reversed(said[:-1]) if topic.search(e[2])), None)):
-        out.append(f"- {on_topic[0][5:16]} agent on the topic: {around(on_topic[2], topic, 400)}")
+    said = [e for e in session.events if e[1] in ("agent", "step", "summary")]
+    closing = next((e for e in reversed(said) if e[1] == "agent"), None)
+    # The last words are shown below, but only their end.
+    unseen = [e for e in said if topic and topic.search(e[2]) and not (e is closing and topic.search(fit(e[2], 500, tail=True)))]
+    if unseen:
+        at, kind, text = unseen[-1]
+        out.append(f"- {at[5:16]} {'summary' if kind == 'summary' else 'agent'} on the topic: {around(text, topic, 400)}")
     spoke = max((i for i, e in enumerate(session.events) if e[1] == "agent"), default=-1)
     after = session.events[spoke + 1 :]
     if closing:
@@ -662,21 +677,22 @@ def digest(session: Session, topic, slug: str) -> str:
 
 def timeline(session: Session, topic) -> str:
     # A question from before the window is shown too, as in the digest.
-    events, lines = sorted([*(q for q in session.open if q not in session.events), *session.events], key=lambda e: e[0]), []
-    # Its reply settled every question before it, so none was put in front.
+    lines, shown, turn = [], {}, 0
+    for event in [*session.earlier(), *session.events]:
+        # Of what the agent says in a turn, only the last message is shown: with a topic, the last one on it.
+        if not topic or topic.search(event[2]):
+            shown[turn] = event
+        turn += event[1] != "step"
     answered = replied_elsewhere(session)
-    answered = events[answered] if answered >= 0 else None
-    events = [e for e in events if not topic or topic.search(e[2])]
-    for i, event in enumerate(events):
+    for event in shown.values():
         at, kind, text = event
-        # Between two user messages, only the agent's closing message says what came of it: with a topic, its last one on that.
-        if kind == "agent" and i + 1 < len(events) and events[i + 1][1] == "agent":
-            continue
-        width = {"summary": 700 if topic else SUMMARY_CHARS, "agent": 700}.get(kind, 500)
+        # On a topic, these are cut around it: short, to leave room for what the user said.
+        widths = {"summary": 300, "agent": 300, "step": 300} if topic else {"summary": SUMMARY_CHARS, "agent": 700}
+        width = widths.get(kind, 500)
         # A compaction summary ends with what was left to do. The start repeats messages the log has.
         if kind == "summary" and not topic and (pending := [m.start() for m in PENDING.finditer(text)]):
             text, kind = text[pending[-1] :], "pending"
-        elsewhere = ELSEWHERE if event is answered else ""
+        elsewhere = ELSEWHERE if answered >= 0 and event is session.events[answered] else ""
         lines.append(f"- {at[5:16]} {WHO[kind]}{elsewhere}: {excerpt(text, topic, width, tail=kind in ('agent', 'summary'))}")
     kept, size = [], 0
     for line in reversed(lines):
