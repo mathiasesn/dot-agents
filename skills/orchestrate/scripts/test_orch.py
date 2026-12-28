@@ -659,6 +659,8 @@ def review_findings(tmp):
             '## Intent\n\ndecision\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'none, but two closing fences end a line of text':
             '## Intent\n\ndecision\n\n```\nx.py:1: a```\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```sh\ncode\n```\n',
+        'none, but a block holds a line that ends in a marker, and a heading':
+            '## Intent\n\n```md\nwrap it in ```\n## Usage\nx\n```\n\ndecision\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'none, but the closing marker is longer': '## Intent\n\ndecision\n\n## Range\n\n```\ncode\n`````\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'in Range, and a later section has inline code': '## Intent\n\ndecision\n\n## Range\n\n```\nopen\n\n' + kept + '\n## Notes\n\nuse ```x```\n',
         'none, but a list item opens a block and a later section has one':
@@ -730,6 +732,18 @@ def review_findings(tmp):
         text, intent = refreshed(tree, ctx, base)
         has(intent, 'decision')
         has(text, '\n' + kept.strip())
+
+    with case('fences: only the old context file is read leniently, not a file that is added'):
+        tree, ctx, base = branch('feat/added')
+        (tmp / 'block.md').write_text('## Callers\n\n```md\nwrap it in ```\n## Commits\nimportant text\n`````\n\n```sh\nls\n```\n')
+        orch(tree, 'context', base, '--add', str(tmp / 'block.md'))
+        has(refreshed(tree, ctx, base)[0], 'important text\n`````\n\n```sh\nls\n```\n')
+
+    with case('fences: an open fence is closed on write, also when a line in it ends in the marker'):
+        tree, ctx, base = branch('feat/inline')
+        (tmp / 'open.md').write_text('## Intent\n\n```\n# wrap it in ```\nmore code\n')
+        orch(tree, 'context', base, '--add', str(tmp / 'open.md'))
+        has(ctx.read_text(), 'more code\n```\n')
 
     with case('a second --spec keeps what an older Intent says below its own Spec line'):
         tree, ctx, _ = branch('feat/respec')

@@ -143,20 +143,20 @@ def context_file(branch):
     return Path(common) / 'review-context' / f"{branch.replace('/', '-')}.md"
 
 
-def fences(text):
-    """(line, whether a code fence is open after it, the marker when it opens one that never closes).
-    A bare marker closes a fence, or one glued to the last line of git diff --stat. Old context files also have markers glued to
-    other text: such a one closes the fence when the next bare one is below a heading and all fences after it still pair up."""
+def fences(text, old=False):
+    """(line, whether a code fence is open after it, the marker when it opens one that never closes). A bare marker closes a fence.
+    With old, for a context file that is already there: hand-written ones have closing markers glued to a line of text. Such a one
+    counts when the next bare marker is below a heading and all fences after it still pair up."""
     lines = text.splitlines()
     heading, end, paired = len(lines), {}, [True] * (len(lines) + 1)  # paired[i]: every fence from line i on is closed
     for i in range(len(lines) - 1, -1, -1):
         paired[i] = paired[i + 1]
         if mark := re.match(r'\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})', lines[i]):
-            closer = re.compile(rf'(\d+ files? changed, .*\))?{mark[1]}{mark[1][0]}*')
+            closer = re.compile(rf'{mark[1]}{mark[1][0]}*')
             bare = next((n for n in range(i + 1, len(lines)) if closer.fullmatch(lines[n].strip())), None)
-            if bare is None or bare > heading:
+            if old and (bare is None or bare > heading):
                 glued = next((n for n in range(i + 1, heading) if lines[n].rstrip().endswith(mark[1])), None)
-                if glued is not None and (bare is None or paired[glued + 1]):
+                if glued is not None and paired[glued + 1]:
                     bare = glued
             end[i] = (bare, mark[1])
             paired[i] = bare is not None and paired[bare + 1]
@@ -169,11 +169,11 @@ def fences(text):
         yield line, i < until, marker if last is None else ''
 
 
-def sections(text):
+def sections(text, old=False):
     """{heading: body} of the ## sections, ignoring # lines inside code fences. Text above the first one is under ''.
     A fence that is never closed is plain text: it must not hide the sections below it."""
     found, name = {'': []}, ''
-    for line, inside_fence, _ in fences(text):
+    for line, inside_fence, _ in fences(text, old):
         if not inside_fence and line.startswith('## '):
             name = line[3:].strip()
             found.setdefault(name, [])
@@ -222,7 +222,7 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     if count > 1 or count and not record or any(not x.startswith('{') for x in record):
         sys.exit(f'{ctx}: "## {PIN_HEAD}" stands there more than once, or without a record, or above other text. Not rewritten: '
                  'ask the user to take the quoted heading out')
-    old = sections(rest)
+    old = sections(rest, old=True)
     more = sections(read(add)) if add else {}
     if more.pop(PIN_HEAD, None) is not None:
         print(f'WARNING: the "## {PIN_HEAD}" section of {add} is ignored')
