@@ -50,8 +50,8 @@ BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \
 PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
 FENCE = re.compile(r"(?:>[ \t]*)*(`{3,}|~{3,}).*?(?:(?P<closed>\1)|\Z)", re.DOTALL)
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
-# What joins a value to the next one in code. Two short plain words after "password: x or" are prose.
-TALK = r"(?![ \t]+[A-Za-z'’]{1,7}[ \t]+(?!(?:or|and|if|else|is|in)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z))"
+# What joins a value to the next one in code. Two short plain words after "password: x or" are prose, unless a string or a word like Summer2024 follows.
+TALK = r"(?![ \t]+[A-Za-z'’]{1,7}[ \t]+(?!(?:or|and|if|else|is|in)\b)[A-Za-z'’]{1,7}[.,;:!?)]*(?:\s|\Z)(?![^\n]{0,500}?(?:[\"`]|(?<!\w)'|[A-Za-z]\d|\d[A-Za-z])))"
 JOINED = re.compile(
     r"[ \t]*(?:\\?\r?\n[ \t]*)?(?:\|\||\?\?|\?(?=[\s:])|\+|(?:&&?|[%.])\s*(?=[\"'`]))|\.\w+\(|[ \t]+(?=[\"'])"
     r"|(?:[ \t]*(?:\\?\r?\n[ \t]+)?(?:(?:or|and)\b" + TALK + r"|if\s[^\n]{1,200}?\selse\b)|(?<=\w)[ \t]+\(|(?<=\bawait)[ \t]|(?<=\bnew)[ \t])"
@@ -68,9 +68,14 @@ LINE = re.compile(
 VALUE_CHARS = 500
 # None and an environment lookup without a default are no secret.
 NO_SECRET = re.compile(r"(?:None|os\.(?:[Gg]etenv|environ(?:\.get)?)[(\[]\s*" + STRING.pattern + r"\s*[)\]])[,;:)\]}]*", re.DOTALL)
-SECRET_NAME = r"(?:password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|(?-i:(?<=[A-Z0-9]_)PASS(?![A-Za-z]|\s*[:=]\s*(?:\d{1,4}|[Tt]rue|[Ff]alse)(?![^\s,;)])))|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
+SECRET_NAME = r"(?:secret[ _-](?:access[ _-])?key|password|passwd|passphrase|(?:db|database|smtp|mail|ssh|ftp|user|admin|root|mysql|pg|postgres|redis)[_-]?pass(?![A-Za-z])|(?-i:(?<=[A-Z0-9]_)PASS(?![A-Za-z]|\s*[:=]\s*(?:\d{1,4}|[Tt]rue|[Ff]alse)(?![^\s,;)])))|pwd|secret|(?<!max_)token(?!_(?:count|limit|budget|usage)|izer)|api[_ -]?key|access[_-]key|account[_-]?key|private[_-]?key)"
 # What a password or token "is" when no value follows.
 STATE = r"(?:not|no|never|used|read|stored|saved|kept|set|sent|passed|loaded|checked|created|rotated|needed|required|optional|missing|empty|valid|invalid|wrong|masked|hidden)"
+# Unless one does: is saved: x, is set to x, is stored as x. After "is missing:" a short plain word is prose.
+STATED = (
+    r"\s+(?:(?:set|saved|stored|kept|sent|passed|loaded|created|rotated|read|used)\s*[:=]|(?:set|reset|changed|updated|rotated)\s+to\b(?!\s+(?:be|expire)\b)\s*[:=]?"
+    r"|(?:set|saved|stored|kept|sent|passed|loaded)\s+as\b(?!\s+(?:an?|the)\s)\s*[:=]?|" + STATE + r"(?:\s+" + STATE + r"){0,2}\s*[:=](?!" + PROSE + r"))"
+)
 GAP = r"(?:\s|\\\r?\n)"  # with a shell's line continuation
 COOKIE = r"(?:\"[^\"\n]*\"|[^\s;\"'`]+)"
 PICK = re.compile(r"^\s*\d+(?:\s*,\s*\d+)*\s*(?:[.,):](?!\d)|$)\s*")
@@ -86,15 +91,15 @@ SECRET = re.compile(
     r"|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?"
     r"|(?i:\bbearer)" + GAP + r"+\S{8,}"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:basic|token|api-?key|key|digest))" + GAP + r"+\S+"
-    r"|(?<!\S)(?:-u|--user)=?" + GAP + r"*(?!\d+:\d+(?!\S))[\"']?[^\s:]+:\S+"
+    r"|(?<!\S)(?:-[sSfkLvig]*u|--user)=?" + GAP + r"*(?!\d+:\d+(?!\S))[\"']?[^\s:]+:\S+"
     # A call with a secret's name and a string: getenv("DB_PASSWORD", "x"), config("DB_PASSWORD", default="x").
     r"|(?P<label>(?i:\(\s*[\"'][\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']\s*,[^\"'()]{0,100}?(?=\b[bfru]{1,2}[\"']|[\"'])"
     # A label (DB_PASSWORD=, "token": , **Password:**, password: str =, the secret is, env("TOKEN") or) or a flag (--api-key x), and its scheme (Bearer). Its value starts there: see value_end.
     # {"name": "DB_PASSWORD", "value": "x"}, also over two lines of YAML, <password>x</password> and sshpass -p x.
     r"|\bname[\"']?\s*[:=]\s*[\"']?[\w.-]{0,100}" + SECRET_NAME + r"\w{0,100}[\"']?,?\s{1,100}[\"']?value[\"']?\s*[:=]\s*"
-    r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
-    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?!\s+" + STATE + r"[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
-    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|api-?key)(?:-(?:access-)?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):(?:\d{1,5}[?#,;)\]}]|\$\w+/))://[^/\s:@]*:(?!\d{1,5}[\"'`>](?!\w))(?:[^/\s]+|(?!(?:\d{1,5}|\$[A-Z_]+|\$?\{[^/\s]*\})/)[^\s\"'`<>()\[\]]{1,200})@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
+    r"|<[\w:-]{0,100}" + SECRET_NAME + r">(?=[^<\n]{1,500}</)\s*|\bsshpass\s+-p" + GAP + r"*|\bredis-cli\b[^\n|;&]{0,200}?\s(?:-a|--pass)" + GAP + r"+|\bgh\s+secret\s+set\b[^\n|;&]{0,200}?\s(?:--body(?![\w-])|-b)=?" + GAP + r"*|--(?:password|token)-stdin" + GAP + r"*<<<\s*|\baws_(?:secret_access_key|session_token)" + GAP + r"+(?=\S{16})"
+    r"|(?:" + SECRET_NAME + r"[A-Za-z0-9_]{0,100}(?:-(?:access-)?key)?(?:[ \t]\[(?:None|\*+\w*)\](?=:))?(?:\\?[\"'*`]*\]?\s*(?::=|=>|={2,3}|(?:!|\|\||\?\?|&&|\+)={1,2}|:\s*" + TYPE + r"(?:\s+=(?!=)|=(?=\s*[\"']))|[:=](?!=)(?:(?<![*`].)`*(?![*`])|[*`]*(?![*`])(?!" + PROSE + r")))|\\?[\"']?\s*\bis\b(?:\s+(?:now|still|currently)\b)?(?:" + STATED + r"|(?!\s+" + STATE + r"[.,;:!?)]*(?:\s|\Z))(?:\s*[:=])?)|(?:[\"'][)\]]" + OR + r"|\s*(?:\|\||\?\?)\s*)(?=[bfru]{0,2}[\"']))"
+    r"|(?<![\w-])--[\w-]*(?:password|passwd|passphrase|secret|token|(?:api|access|account|secret)[-_]?key)(?:[-_](?:access[-_])?key)?(?:\s*=+|\s|[\"']\s*,(?=\s*[\"'])))" + GAP + r"*(?:<<<\s*)?(?:(?:\\[\"']|`)?(?:bearer|basic)" + GAP + r"+|[!&][\w/-]+[ \t]+)?)(?=\S))|(?!(?:(?<=http)|(?<=https))://(?:localhost|[\w-]+\.[\w.-]+):(?:\d{1,5}[?#,;)\]}]|\$\w+/))://[^/\s:@]*:(?!\d{1,5}[\"'`>](?!\w))(?:[^/\s]+|(?!(?:\d{1,5}|\$[A-Z_]+|\$?\{[^/\s]*\})/)[^\s\"'`<>()\[\]]{1,200})@|(?<=://)(?=[a-z_-]*[A-Z0-9])[^/\s:@]{16,}(?=@)|(?P<keep>\b(?i:(?:set-)?cookie)[\"']?:\s*[\"']?[^\s;=\"']+=)" + COOKIE + r"(?:;\s*[^\s;=\"']+=(?:" + COOKIE + r")?)*",
     re.DOTALL,
 )
 # First match wins, so posting outranks the push that comes with it.
@@ -193,6 +198,8 @@ def value_end(text: str, label: re.Match) -> int:
         return text.index("</", start)
     elif string := STRING.match(text, start) or TEMPLATE.match(text, start):
         end = string.end()
+        if re.search(r":?[-=][\"']\Z", string[0]) and (default := re.compile(r"[^\n]{0,500}?[\"']\}[^\s,;)]*").match(text, end)):
+            return default.end()  # TOKEN="${X:-"default"}"
     else:
         end = bare_end(text, start, limit)
         # The end of a sentence, or of the brackets the label is in: if (token == x) { ... In TypeScript, a! || "x" goes on.
@@ -200,7 +207,7 @@ def value_end(text: str, label: re.Match) -> int:
             return end
         if text[end - 1] in ")]}" and not re.compile(r"[(\[{]").search(text, start, end):
             return end
-    if re.search(r"\bis\b(?:\s+(?:now|still|currently))?[\s:=]*\Z", label[0], re.IGNORECASE) or not JOINED.match(text, end, limit):
+    if re.search(r"\bis\b[\w\s:=]*\Z", label[0], re.IGNORECASE) or not JOINED.match(text, end, limit):
         return end
     line = LINE.match(text, end, limit).end()
     return end + len(text[end:line].rstrip(" \t\r;,)]}"))

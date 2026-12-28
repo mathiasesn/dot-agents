@@ -155,6 +155,13 @@ class MineSessionsTests(unittest.TestCase):
 
     def test_keeps_prose_about_secrets(self):
         for text in (
+            "the token is passed to curl",
+            "the token is stored as a CI variable",
+            "the token is set to expire in May",
+            "the token is missing: should I add it?",
+            "the secret access key is not set",
+            "gh secret set NAME --body-file x",
+            "tool --access-key-id x",
             "`GH_TOKEN` is unset in CI",
             "the **secret** is in the vault",
             "**API keys:** rotate them",
@@ -231,6 +238,9 @@ class MineSessionsTests(unittest.TestCase):
             ("https://me:s3cret@host/x?mail=a@b.com", "https[masked]host/x?mail=a@b.com"),
             ("token: abc 'see below\nStep 2\nit's done", "token [masked]\nStep 2\nit's done"),
             ('token: abc "see below\n\nStep 2\n5" wide', 'token [masked]\n\nStep 2\n5" wide'),
+            ("password: hunter2 or ask Bob about #12, don't wait?", "password [masked] or ask Bob about #12, don't wait?"),
+            ("the token is set to fakevalue1. Push it?", "the token [masked] Push it?"),
+            ('DB_PASS="${P:-"x"}", user = "bob"', 'DB_PASS [masked], user = "bob"'),
             ("DB_PASS=abc", "DB_PASS [masked]"),
             ("token_count = len(x) + 1  # why?", "token_count = len(x) + 1  # why?"),
             ("<total_tokens>12</total_tokens>", "<total_tokens>12</total_tokens>"),
@@ -280,6 +290,33 @@ class MineSessionsTests(unittest.TestCase):
 
     def test_masks_secrets(self):
         for text, secret in [
+            ("the password is saved: fakevalue1", "fakevalue1"),
+            ("the token is set to fakevalue1", "fakevalue1"),
+            ("the token is now set to: fakevalue1", "fakevalue1"),
+            ("the API key is stored as fakevalue1", "fakevalue1"),
+            ("the password is changed to fakevalue1", "fakevalue1"),
+            ("the password is not valid: fakevalue1", "fakevalue1"),
+            ("password: Winter2024 or try with fakevalue1", "fakevalue1"),
+            ('password = a or not b or "fakevalue"', "fakevalue"),
+            ('token = env or raise Err ("fakevalue")', "fakevalue"),
+            ("password: a or maybe try 'fakevalue'", "fakevalue"),
+            ("secret access key: fakevalue1", "fakevalue1"),
+            ("secret key: fakevalue1", "fakevalue1"),
+            ("AWS Secret Access Key [None]: fakevalue1", "fakevalue1"),
+            ("AWS Secret Access Key [****************ABCD]: fakevalue1", "fakevalue1"),
+            ("redis-cli -h cache -a fakevalue1 ping", "fakevalue1"),
+            ("az storage --account-key fakevalue1", "fakevalue1"),
+            ("mc --access-key fakevalue1", "fakevalue1"),
+            ("tool --api_key fakevalue1", "fakevalue1"),
+            ("tool --secret_key=fakevalue1", "fakevalue1"),
+            ("tool --secretKey fakevalue1", "fakevalue1"),
+            ("curl -sSu me:fakevalue1 https://host", "fakevalue1"),
+            ("curl -sfu me:fakevalue1 https://host", "fakevalue1"),
+            ("gh secret set NAME --body fakevalue1", "fakevalue1"),
+            ("gh secret set NAME --repo a/b -b 'my fakevalue1'", "fakevalue1"),
+            ('DB_PASSWORD="${DB_PASSWORD:-"fakevalue1"}"', "fakevalue1"),
+            ('DB_PASSWORD="${DB_PASSWORD:-"my fakevalue1"}"', "fakevalue1"),
+            ('DB_PASSWORD="${DB_PASSWORD-"it\'s fakevalue1"}"', "fakevalue1"),
             ("use password: hunter2hunter2", "hunter2hunter2"),
             ("**Password:** fakevalue1", "fakevalue1"),
             ("**password**: fakevalue1", "fakevalue1"),
@@ -573,6 +610,11 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token=a or " * 5_000)
         m.redact("token: a if b else " * 5_000)
         m.redact("token: a `" * 5_000)
+        m.redact("token: a or be good " * 5_000)
+        m.redact("token is not " * 5_000)
+        m.redact("gh secret set " * 5_000)
+        m.redact("redis-cli " * 5_000)
+        m.redact('token="${X:-" ' * 5_000)
         m.redact(r'token: \"a ' * 5_000)
         m.redact('token: "a" ' * 5_000)
         m.redact("token: " + '"a"' * 10_000)
