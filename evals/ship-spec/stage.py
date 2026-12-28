@@ -84,8 +84,6 @@ def main():
         fail(f"{out} is inside a Git work tree; pass a directory outside one")
     if dest.exists():
         fail(f"{dest} already exists; pass a new directory")
-    if not (EVALS / "grader.py").is_file():
-        fail(f"{EVALS / 'grader.py'} is missing")
 
     command = (REPO / "commands/ship-spec.md").read_bytes()
     frontmatter, body = split(command)
