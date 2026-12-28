@@ -34,7 +34,6 @@ def clean_env(**extra):
 
 
 def snapshot(root):
-    """Mode and content of everything under root, without following symlinks."""
     out = {}
     for p in sorted(root.rglob("*")):
         mode = p.lstat().st_mode
@@ -44,7 +43,6 @@ def snapshot(root):
 
 
 def git_state(base):
-    """snapshot() minus what a successful sync may write: HOME and the blocklist mirror."""
     return {k: v for k, v in snapshot(base).items()
             if not k.startswith("home") and not k.endswith("info/blocked-patterns")}
 
@@ -424,7 +422,6 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(mirror.stat().st_mode & 0o777, 0o600)
 
     def checkout(self, name, linked=False):
-        """A `git init` checkout with its own HOME and global config; linked: sync runs from a worktree of it."""
         base = self.home / name
         main, home = base / "repo", base / "home"
         blocklist = home / ".config" / "dot-agents" / "blocked-patterns"
@@ -875,7 +872,6 @@ class GitIdentityHookTest(unittest.TestCase):
         return self.rev(cwd=cwd)
 
     def raw_commit(self, email, name=b"t", headers=b""):
-        """A child of base with bytes that `git commit` would not write."""
         body = (b"tree %s\nparent %s\nauthor %s <%s> 1700000000 +0000\n"
                 b"committer t <t@example.invalid> 1700000000 +0000\n%s\nraw\n") % (
             self.rev("HEAD^{tree}").encode(), self.base.encode(), name, email.encode(), headers)
@@ -888,7 +884,6 @@ class GitIdentityHookTest(unittest.TestCase):
         (self.dir / "pp-gitconfig").write_text("[user]\n\tname = Me\n" + line)
 
     def fixture(self, name="pp", files=HOOK_FILES, init=()):
-        """An independent repo with the hook's files and one shared commit."""
         self.env = clean_env(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "pp-gitconfig"))
         self.set_global(ME)
         self.work = self.dir / name
@@ -904,7 +899,6 @@ class GitIdentityHookTest(unittest.TestCase):
         return f"{local_ref} {local} refs/heads/secretref-remote {remote}\n"
 
     def pre_push(self, *lines, code=0):
-        """Run the adapter as Git does; code=None means any failure."""
         r = subprocess.run([str(self.work / ".githooks" / "pre-push"), "secretremote", "/secret/url"],
                            input="".join(lines), cwd=self.work, env=self.env, capture_output=True,
                            text=True, check=False)
@@ -930,8 +924,8 @@ class GitIdentityHookTest(unittest.TestCase):
         bad = self.commit("secretsubject", OTHER)
         gone = "3" * 40
         self.assertEqual(self.pre_push(), "")
-        # a rename on the remote: the deleted ref's old tip is shared history
-        self.pre_push(self.line(bad), self.line(ZERO, bad, "(delete)"))
+        with self.subTest("branch renamed on the remote"):
+            self.pre_push(self.line(bad), self.line(ZERO, bad, "(delete)"))
         for email in (ME, None):
             self.set_global(email)
             self.pre_push(self.line(ZERO, self.base, "(delete)"))
@@ -958,7 +952,7 @@ class GitIdentityHookTest(unittest.TestCase):
         for email in (None, ""):
             with self.subTest(global_email=email):
                 self.set_global(email)
-                self.g("config", "user.email", ME)  # a repo value never stands in for the global one
+                self.g("config", "user.email", ME)
                 err = self.pre_push(self.line(good), code=None)
                 self.assertIn("ERROR: pre-push: set global user.email before pushing", err)
                 self.pre_push(self.line(self.base))
@@ -1014,7 +1008,6 @@ class GitIdentityHookTest(unittest.TestCase):
         signed = self.raw_commit(ME, headers=sig)
         self.assertIn("gpg: noise", self.g("log", "-1", "--format=%ae", signed).stdout)
         self.pre_push(self.line(signed))
-        # the Claude hook reads `git log`, where signature output must not count as commits
         self.assertEqual(self.run_hook("PreToolUse", f"git push origin {signed}:refs/heads/t", cwd=self.work), "")
         self.assert_mismatch(self.raw_commit(OTHER, headers=sig))
         self.pre_push(self.line(self.raw_commit(ME, name=b"\xff|\x01 name")))
@@ -1025,7 +1018,7 @@ class GitIdentityHookTest(unittest.TestCase):
         good = self.commit("good")
         self.pre_push(self.line(good, "0" * 64), self.line("0" * 64, self.base, "(delete)"))
         self.assert_mismatch(bad := self.commit("secretsubject", OTHER), self.line(bad, "0" * 64))
-        self.pre_push(self.line(good), code=None)  # a sha1-width zero in a sha256 repo
+        self.pre_push(self.line(good), code=None)
 
     def bare_refs(self, bare):
         return dict(reversed(row.split(" ", 1)) for row in self.g(
@@ -1053,7 +1046,7 @@ class GitIdentityHookTest(unittest.TestCase):
         self.g("fetch", "-q", "upstream")
         self.g("checkout", "-q", "-b", "known", "main")
         old = self.commit("known foreign", OTHER)
-        self.g("push", "-q", str(fork), "known")  # by path, so no tracking ref records it
+        self.g("push", "-q", str(fork), "known")
         self.assertEqual(self.g("for-each-ref", "--contains", old, "refs/remotes").stdout, "")
         self.g("config", "core.hooksPath", ".githooks")
 
@@ -1106,7 +1099,6 @@ class GitIdentityHookTest(unittest.TestCase):
         files = ("sync.sh", "scripts/sync.py", "scripts/git_identity_hook.py", "mcp.json",
                  "instructions/AGENTS.md", ".githooks/pre-commit", ".githooks/commit-msg",
                  ".githooks/patterns.sh")
-        # The control first: without the adapter the same push must reach the bare repo.
         for adapter in (False, True):
             with self.subTest(adapter=adapter):
                 self.fixture(f"terminal-{adapter}", files + ((".githooks/pre-push",) if adapter else ()))
@@ -1173,7 +1165,6 @@ class GitIdentityHookTest(unittest.TestCase):
         self.assert_mismatch(self.commit("secretsubject", OTHER))
 
     def home_config(self, files):
-        """Global config from HOME only: GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME unset."""
         home = Path(tempfile.mkdtemp(dir=self.dir))
         for name, text in files.items():
             (home / name).parent.mkdir(parents=True, exist_ok=True)
@@ -1182,7 +1173,6 @@ class GitIdentityHookTest(unittest.TestCase):
         self.env["HOME"] = str(home)
 
     def work_identity(self):
-        """A personal OTHER email, replaced by ME in the fixture repo."""
         return {".gitconfig": f'[user]\n\tname = Me\n\temail = {OTHER}\n'
                               f'[includeIf "gitdir:{self.work}/"]\n\tpath = work\n',
                 "work": f"[user]\n\temail = {ME}\n"}
@@ -1201,7 +1191,7 @@ class GitIdentityHookTest(unittest.TestCase):
                 self.home_config(files)
                 self.g("checkout", "-q", "--detach", self.base)
                 self.pre_push(self.line(self.commit("good")))
-                self.g("config", "user.email", OTHER)  # a repo value never counts
+                self.g("config", "user.email", OTHER)
                 self.assert_mismatch(self.commit("secretsubject", OTHER))
                 self.g("config", "--unset", "user.email")
 
@@ -1214,7 +1204,7 @@ class GitIdentityHookTest(unittest.TestCase):
                        f'exec "{shutil.which("git")}" "$@"\n')
         old.chmod(0o755)
         self.env["PATH"] = f"{old.parent}{os.pathsep}{self.env['PATH']}"
-        self.g("config", "user.email", OTHER)  # a repo value never counts
+        self.g("config", "user.email", OTHER)
         user = f"[user]\n\temail = {ME}\n"
         for case, files in (("include", {".gitconfig": "[include]\n\tpath = id\n", "id": user}),
                             ("xdg beside gitconfig", {".gitconfig": "[init]\n\tdefaultBranch = main\n",
@@ -1262,7 +1252,7 @@ class GitIdentityHookTest(unittest.TestCase):
         self.g("config", "core.hooksPath", ".githooks")
         r = self.g("push", "origin", "--tags", check=False)
         self.assertNotIn("ERROR: pre-push", r.stderr)
-        self.assertNotEqual(r.returncode, 0, r.stderr)  # git itself rejects v1
+        self.assertNotEqual(r.returncode, 0, r.stderr)
         refs = self.bare_refs(bare)
         self.assertEqual(refs["refs/tags/v1"], theirs)
         self.assertEqual(refs["refs/tags/v2"], self.rev("refs/tags/v2"))

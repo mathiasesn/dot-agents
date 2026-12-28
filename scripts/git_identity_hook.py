@@ -33,7 +33,6 @@ def git(cwd, *args, env=None):
 
 
 def global_email(cwd, env=None):
-    """The user.email git reads at global scope for this repo, included and XDG files too, or b""."""
     def config(*args):
         return subprocess.run(["git", "-C", cwd, "config", "--includes", *args, "user.email"],
                               capture_output=True, check=False, env={**os.environ, **(env or {})})
@@ -52,8 +51,7 @@ def global_email(cwd, env=None):
     return values[-1].strip(b" \t\r\n<>") if values else b""
 
 
-def foreign(rows, me):
-    """The distinct labels of the (label, author email) rows whose email is not exactly me."""
+def mismatched_labels(rows, me):
     return list(dict.fromkeys(label for label, email in rows if email != me))
 
 
@@ -62,7 +60,7 @@ def fail(message):
 
 
 def push_git(step, *args, stdin=None):
-    """git's stdout in bytes. A push sends the original objects and the check must not fetch."""
+    """A push sends the original objects and the check must not fetch."""
     r = subprocess.run(["git", *args], input=stdin, capture_output=True, check=False,
                        env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"})
     if r.returncode:
@@ -79,7 +77,7 @@ def pre_push():
     fmt = push_git("reading the object format", "rev-parse", "--show-object-format")
     width = 64 if fmt.strip() == b"sha256" else 40
     zero, oid = b"0" * width, re.compile(rb"[0-9a-f]{%d}" % width)
-    updates = []  # (local oid, old remote oid, remote ref)
+    updates = []
     for line in lines:
         # from the right: the local ref is the user's own spelling, e.g. `HEAD@{1 day ago}`
         fields = line.rsplit(b" ", 3)
@@ -118,7 +116,7 @@ def pre_push():
     me = global_email(".")
     if not me:
         fail("set global user.email before pushing")
-    bad = foreign(rows, me)
+    bad = mismatched_labels(rows, me)
     if bad:
         fail("outgoing author differs from global user.email\n" + " ".join(bad[:10])
              + "\nInspect one with: git show -s --format='%h %ae' <id>")
@@ -279,7 +277,7 @@ def main():
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
-        theirs = foreign((line.partition("\0")[::2] for line in authors.splitlines()), me)
+        theirs = mismatched_labels((line.partition("\0")[::2] for line in authors.splitlines()), me)
         if theirs:
             bad += theirs
             emails.append(me)

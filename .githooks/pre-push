@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Abort a push when an unpublished commit it sends has another author email.
-# Git lists the ref updates on stdin. The script is found from this file (symlinks resolved), not from
-# the checkout being pushed, which may hold an older script or none.
 set -euo pipefail
 
-exec python3 -I "$(dirname -- "$(readlink -f -- "$0")")/../scripts/git_identity_hook.py" --pre-push
+own_dir=$(dirname -- "$(readlink -f -- "$0")")
+exec python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push

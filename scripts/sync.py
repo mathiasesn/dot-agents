@@ -625,15 +625,13 @@ def git_path(env: dict[str, str], *args: str) -> Path:
     return REPO / git(env, "rev-parse", *args).stdout.removesuffix("\n")
 
 
-def activate_git_hooks(env: dict[str, str]):
-    """Point core.hooksPath at .githooks unless that would replace hooks the user already has."""
+def activate_hooks_unless_customized(env: dict[str, str]):
     # Fails on an invalid .git, where git would fall through to an enclosing repository.
     git(env, "rev-parse", "--resolve-git-dir", ".git")
     # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
     hooks = git_path(env, "--git-path", "hooks")
-    # From a linked worktree, the main checkout's .githooks work too.
-    checkouts = REPO, git_path(env, "--git-common-dir").parent
-    if hooks.resolve() in [(c / ".githooks").resolve() for c in checkouts]:
+    main_checkout = git_path(env, "--git-common-dir").parent
+    if hooks.resolve() in [(c / ".githooks").resolve() for c in (REPO, main_checkout)]:
         return
     configured = git(env, "config", "--get", "core.hooksPath", check=False)
     if configured.returncode not in (0, 1):
@@ -656,7 +654,7 @@ def setup_git():
             ["git", "rev-parse", "--local-env-vars"], stdout=subprocess.PIPE, text=True, check=True
         ).stdout.split()
         env = {k: v for k, v in os.environ.items() if k not in local_vars}
-        activate_git_hooks(env)
+        activate_hooks_unless_customized(env)
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
         raise SystemExit(1) from None
