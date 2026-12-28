@@ -397,7 +397,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git commit -q --allow-empty -m task; git switch -q -c stack origin/main; git commit -q --allow-empty -m colleague; git push -q origin stack; git switch -q work; git merge -q stack', trunk)
     stacked = {'number': 7, 'state': 'OPEN', 'author': {'login': 'me'}, 'headRefName': 'work', 'baseRefName': 'stack'}
     out = orch(trunk, 'start', '--here', STUB_VIEW=json.dumps(stacked))
-    has(out, 'Base: origin/stack', ' task\n')
+    has(out, 'Base: origin/stack', ' task\n', f"When all these commits are of that task, it is {sh('git rev-parse stack', trunk)}, which leaves")
     assert ' colleague\n' not in out and 'Merge' not in out, out
     has(orch(trunk, 'start', '--here', '--base', 'main', STUB_VIEW=json.dumps(stacked)), 'Base: origin/main', ' colleague\n')
     for other in ({'state': 'MERGED'}, {'baseRefName': 'gone'}):

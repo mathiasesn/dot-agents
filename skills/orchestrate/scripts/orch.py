@@ -353,7 +353,8 @@ def start(a):
     if [x for x in starts if x != head]:
         own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
         print('Earlier runs on this branch started at:\n' + '\n'.join(f'  {x}' for x in starts) + f'\nIts commits that are not in {base}, newest first:\n{own or "  none"}\n'
-              'If you go on with the task of an earlier run, the baseline is the commit before the first one of that task, not HEAD. For another task, run this again with --here --new-task in the worktree')
+              f"If you go on with the task of an earlier run, HEAD is not the baseline. When all these commits are of that task, it is {try_git('merge-base', base, head)}, which leaves out what came from {base}. "
+              'Else it is the commit before the first one of that task: a base that was merged in after it is then in the diff too. For another task, run this again with --here --new-task in the worktree')
     merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block, fresh=fresh)
     print(f"Context file: {ctx} ({'new' if not existed else 'started anew' if fresh else 'existed: read it'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
