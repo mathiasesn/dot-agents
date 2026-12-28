@@ -27,7 +27,8 @@ a = ' '.join(sys.argv[1:])
 if a.startswith('api user'): print(os.environ.get('STUB_ME', 'me'))
 elif os.environ.get('STUB_DOWN'): sys.exit(os.environ['STUB_DOWN'])
 elif a.startswith('pr view --json'):
-    print(os.environ['STUB_VIEW']) if 'STUB_VIEW' in os.environ else sys.exit('no pull requests found for branch')
+    if 'STUB_VIEW' not in os.environ: sys.exit('no pull requests found for branch')
+    print(json.dumps({k: v for k, v in json.loads(os.environ['STUB_VIEW']).items() if k in a.split()[3].split(',')}))
 elif a.startswith('pr view'): print(os.environ['STUB_PR'])
 elif '/files' in a: print(os.environ['STUB_FILES']) if 'STUB_FILES' in os.environ else sys.exit('HTTP 502')
 elif a.startswith('pr list'): print(json.dumps(json.loads(os.environ.get('STUB_PRS', '[]')) * int(os.environ.get('STUB_TIMES', '1')))) if 'STUB_NO_LIST' not in os.environ else sys.exit('HTTP 502')
@@ -454,7 +455,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
                 pytest.~importorskip("x")|t.~SkipNow()|b.~Skip("")|it.~skipIf(1)|describe.~runIf(1)|suite.~only("a")|xt~est("a")|xi~t.each(1)|f~it("a")|fd~escribe("a")
                 test.~fixme("a")|this.~skip()|test("a", {to~do: true})|#[~ignore]|#[cfg_attr(ci, ~ignore)]|@~Disabled|[~Ignore]|[Fact(~Skip = "x")]|xi~t 'x' do
                 @Test(enabled = ~false)|[Test, ~Ignore("x")]|#[cfg_attr(miri, ~ignore = "slow")]|xs~cenario "x"|markTestIn~complete()|test.~failing(1)|test("a", {on~ly: true})
-                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
+                __te~st__ = False|collect_~ignore = []|//go:~build ignore|Deno.test({ig~nore: true})|Assert.~Ignore()|[Ex~plicit]|describe(1, {fo~cus: true})|@tag :~skip|~pending "x"|markTest~Skipped()|throw XCT~Skip("")'''.replace('~', '').replace('\n', '|').split('|'):
         test.write_text(f'from a import A\nassert A == 1\n{x}\n')
         has(accept(rc=1), 'test skipped')
     test.write_text('from a import A\nassert A == 1\nbox = fitted(1)  # an ordinary line\n')
@@ -529,7 +530,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     reset()
     (box / 'app/a.py').write_text('A = 9\n')
     has(accept('--new', 'app/a.py', rc=1), '--new app/a.py: not a new file in the scope')
-    has(accept('--red', "printf 'a\\040b';false".replace("'", '').replace(' ', '\t'), ' ', rc=1), 'does not have')
+    has(accept('--red', "printf\ta\\\\040b;false", ' ', rc=1), 'does not have')
     # accept: the reader of the output leaves, and a hook gets the caller's Python
     (box / 'app/long.txt').write_text('line of text\n' * 1500)
     sh(f"{sys.executable} {ORCH} accept --scope app --new app/long.txt -m long | true", box)
@@ -549,6 +550,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         has(mutate([m | {'file': path, 'old': 'L' if 'linked' in path else 'A = 1'}], *check, '--link', 'linked', rc=1), 'ERROR', 'inside the repo')
     assert sh('git status --porcelain', box) == '' and (box / 'linked/l.py').read_text() == 'L\n'
     has(mutate([m], '--run', 'test -f linked/l.py', '--link', 'linked', rc=1), 'SURVIVED')
+    (box / 'app/linked').mkdir()
+    (box / 'app/linked/m.py').write_text('M\n')
+    has(mutate([m], '--run', 'test -f linked/l.py -a -f app/linked/m.py', '--link', 'linked', '--link', 'app/linked', rc=1), 'SURVIVED')
+    (box / 'app/linked/m.py').unlink()
+    (box / 'app/linked').rmdir()
     for bad_link in ('nope', '../box', 'venv'):
         (box / 'venv').mkdir(exist_ok=True)
         (box / 'venv/pyvenv.cfg').write_text('')
@@ -738,4 +744,10 @@ runpy.run_path({str(ORCH)!r})["stop"](15)'''
                                cwd=box, capture_output=True, text=True, check=False, env=env)
             assert r.returncode == 0 and '/orch-' not in r.stdout, r.stdout + r.stderr
             assert f"[{active.get('VIRTUAL_ENV', '')}]" in r.stdout or not Path('/proc/self/environ').exists(), r.stdout
+        (box / '.git/hooks').mkdir(exist_ok=True)
+        hook = box / '.git/hooks/pre-commit'
+        hook.write_text('#!/bin/sh\ncase "$(command -v python3)" in */orch-*) exit 1;; esac\n')
+        hook.chmod(0o755)
+        r = subprocess.run(['uv', 'run', '-q', '--script', str(ORCH), 'accept', '--scope', 'app', '-m', 'hook'], cwd=box, capture_output=True, text=True, check=False, env=env)
+        assert 'Committed' in r.stdout, r.stdout + r.stderr
 print('ok')
