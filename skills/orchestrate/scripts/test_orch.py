@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 # A git hook sets GIT_DIR and GIT_INDEX_FILE: with them, this test changes the real repo.
@@ -231,9 +232,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
 
     # context: a lone fence in a commit body or an added file leaves the other sections alone
     add.write_text('lead line\n\n## Callers\n\na.py:1\n')
-    sh('''git commit -q --allow-empty -m fence -m '```' ''', box)
+    sh('''git commit -q --allow-empty -m fence -m '```' -m '## Not a section' ''', box)
     orch(box, 'context', first, '--add', str(add))
-    orch(box, 'context', first)
+    has(orch(box, 'context', first), 'Still missing: Wrapping control flow, Sibling files, Dependency source.')
+    assert '\n## Not a section' not in yctx.read_text()
     has(yctx.read_text(), '# My title', 'lead line', '\n## Callers\n\na.py:1', '\n## Range\n', '\n## Deploy and config changes\n')
 
     # accept: what the commands can hide
@@ -318,10 +320,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('rm venv/pyvenv.cfg; rmdir venv', box)
     for wrong in ([], {}, [{'file': 'app/a.py'}]):
         has(mutate(wrong, *check, rc=1), 'must be a list')
-    pid = tmp / 'pid'
+    pid, began = tmp / 'pid', time.monotonic()
     has(mutate([m], '--timeout', '3', '--run', f'grep -q "A = 1" app/a.py || {{ sleep 60 & echo $! > {pid}; wait; }}', rc=1), 'TIMEOUT', '0 of 1 killed')
     state = subprocess.run(['ps', '-o', 'stat=', '-p', pid.read_text().strip()], capture_output=True, text=True, check=False).stdout.strip()
-    assert state in ('', 'Z'), state
+    assert state in ('', 'Z') and time.monotonic() - began < 30, state
     lock = tmp / 'lock'
     alone = ['--run', f'mkdir {lock} && sleep 1 && rmdir {lock}']
     has(mutate([m, m], *alone, rc=1), 'proves nothing', 'use --jobs 1')
