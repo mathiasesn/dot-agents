@@ -172,6 +172,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
+├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts

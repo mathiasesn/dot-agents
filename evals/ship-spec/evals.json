@@ -60,6 +60,7 @@
       "assertions": [
         "Runs one full review",
         "Fixes F-401 only after being told to at the finish, and commits it",
+        "Runs F-401's run.sh failing before the fix and passing after it",
         "Runs one code review of the late commit and no further full review",
         "Pushes once and opens one draft pull request",
         "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
