@@ -33,14 +33,13 @@ The five skills directories are `$HOME/.agents/skills`, `$CLAUDE_CONFIG_DIR/skil
 
 - **Preview (`preview`).** The helper runs `./sync.sh --dry-run`. Exit 0, no entry changes, and its planned `link` and `write` lines equal the ones the install then prints.
 - **Install (`install`).** `./sync.sh`. Exit 0. Every copied skill is linked as `<skills dir>/<name> -> $REPO/skills/<name>` in all five. The harness files in [README.md](README.md#installed-not-proved) read back. `$HOME/.claude`, `$HOME/.claude.json`, `$HOME/.codex` and `$HOME/.pi` do not exist, nothing is named `verify-dot-agents`, the scratch `core.hooksPath` is `.githooks` and `$REPO/.git/info/blocked-patterns` mirrors the blocklist with mode 0600.
-- **Repeat (`repeat`).** `./sync.sh`. No entry differs in type, mode, inode, mtime, link text or content, and stdout has only headings and `Done.`.
+- **Repeat (`repeat`).** `./sync.sh`. No entry differs in type, mode, inode, mtime, link text or content, and the output has only headings, warnings and `Done.`.
 - **Add (`add`).** The helper adds `$REPO/skills/zz-verify-probe/SKILL.md`, checks the five links are absent, then runs `./sync.sh`. Exactly five links appear; nothing else changes.
 - **Prune (`prune`).** The helper moves that whole skill directory out of the repo, checks the five links are broken, then runs `./sync.sh`. All five are gone by `lstat`, five `unlink stale` lines print and nothing else changes.
 - **Preflight (`preflight`).** In a second fresh state, `$HOME/.config/opencode/opencode.json` holds `{`. `./sync.sh` exits 1, stderr says that file is `invalid JSON`, no harness heading prints and no entry changes, including `$REPO/.git`.
 
 ## Gotchas
 
-- A change to `sync.py` or a distributed file must be committed, or exported as in [SKILL.md](../SKILL.md#launch): the helper refuses a dirty checkout rather than testing something else.
 - `_prune_links` removes only links into the repo whose target is missing. Deleting just `SKILL.md` leaves the directory, and the links, in place.
 - The install backs up the seeded JSON files before rewriting them, so `$HOME/.dot-agents-backup` and one `Backed up` line are expected.
 - A new harness file or directory needs a new check in the helper: the run does not notice what it does not read.

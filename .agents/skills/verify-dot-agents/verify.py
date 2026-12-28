@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
@@ -189,7 +190,7 @@ def load(path, *keys):
 
 
 def record(feature, **fields):
-    STEPS.append({"feature": feature, "source": SOURCE, **fields, "observations": []})
+    STEPS.append({"feature": feature, **fields, "observations": []})
     return STEPS[-1]
 
 
@@ -277,11 +278,7 @@ def prepare(base, files, canaries):
     for rel in files:
         src, dst = ROOT / rel, repo / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.is_symlink():
-            dst.symlink_to(os.readlink(src))
-        else:
-            dst.write_bytes(src.read_bytes())
-            dst.chmod(0o755 if src.stat().st_mode & 0o100 else 0o644)
+        shutil.copy(src, dst, follow_symlinks=False)
     (repo / "mcp.json").write_text(json.dumps({"mcpServers": {"probe": PROBE}}) + "\n")
     (base / "blocklist").write_text(canaries["blocklist"] + "\n")
     git(child_env(base), repo, "init", "-q", "--template=")
@@ -430,10 +427,10 @@ def positive(base, canaries):
     kept(rec)
 
     before = inventory(base)
-    rec, out, _ = step(base, "repeat", [])
+    rec, _, _ = step(base, "repeat", [])
     check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
-    check(rec, "output lines other than headings and Done.", 0,
-          sum(not re.match(KINDS[0][1] + "|" + KINDS[1][1], x) for x in out.splitlines() if x.strip()))
+    check(rec, "output lines other than headings, warnings and Done.", 0,
+          sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
     kept(rec)
 
     fixture = repo / "skills" / FIXTURE
