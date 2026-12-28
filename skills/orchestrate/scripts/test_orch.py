@@ -310,6 +310,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
            git commit -q --allow-empty -m up; git push -q up HEAD:feat/two; git reset -q --hard HEAD~1; git fetch -q --all; git config checkout.defaultRemote up''', box)
     orch(box, 'start', '--pr', '7', STUB_PR=json.dumps(mine | {'headRefName': 'feat/two'}))
     assert sh('git rev-parse feat/two origin/feat/two', box).split() == [tip, tip]
+    sh('git worktree remove feat/two', box)
+    orch(box, 'start', '--pr', '7', STUB_PR=json.dumps(mine | {'headRefName': 'feat/two'}))  # the branch is still there
     sh('git worktree remove feat/two; git branch -D feat/two; git push -q origin :feat/two; git remote remove up; git config --unset checkout.defaultRemote', box)
     sh('git worktree add -q -b feat/gone ../gone; mv ../gone ../gone2', box)
     has(orch(box, 'start', '--pr', '7', rc=1, STUB_PR=json.dumps(mine | {'headRefName': 'feat/gone'})), 'git worktree prune')
@@ -535,7 +537,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/a_test.js').write_text('one\ntwo\nthree\nfour\n')
     (box / 'app/b_test.js').write_text('one\n')
     (box / 'tests').mkdir()
-    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xff\r-x\n')
+    (box / 'tests/a.png').write_bytes(b'\x89PNG\0\xff\r-x\n\xffskip\n')
     (box / '.gitattributes').write_text('b_test.js -diff\n')
     assert 'test ' not in accept('--new', 'app/a_test.js', 'app/b_test.js', 'tests/a.png', '.gitattributes', '-m', 'files', scope='.')
     (box / 'app/a_test.js').write_text('fit = 1\n')
@@ -562,7 +564,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/long.txt').write_text('line of text\n' * 1500)
     out, into = os.pipe()
     os.close(out)
-    assert subprocess.run([sys.executable, str(ORCH), 'accept', '--scope', 'app', '--new', 'app/long.txt', '-m', 'long'], cwd=box, stdout=into, check=False).returncode == 0
+    r = subprocess.run([sys.executable, str(ORCH), 'accept', '--scope', 'app', '--new', 'app/long.txt', '-m', 'long'], cwd=box, stdout=into, stderr=subprocess.PIPE, check=False)
+    assert (r.returncode, r.stderr) == (0, b''), r
     os.close(into)
     assert committed() == ['app/a.py', 'app/long.txt'], committed()
     sh('git reset -q --hard HEAD~1', box)
