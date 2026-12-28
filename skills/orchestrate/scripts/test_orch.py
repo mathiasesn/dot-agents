@@ -656,6 +656,7 @@ def review_findings(tmp):
            for mark in ('*', '+', '1.', '1)', '10.', '- -', '1. -')},
         **{f'none, but a line of code ends in a marker: {code!r}': f'## Intent\n\ndecision\n\n## Range\n\n```diff\n{code}\n```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
            for code in ('+```sh\n+ls\n+```', '# wrap it in ```')},
+        'none, but the closing marker is longer': '## Intent\n\ndecision\n\n## Range\n\n```\ncode\n`````\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'in Range, and a later section has inline code': '## Intent\n\ndecision\n\n## Range\n\n```\nopen\n\n' + kept + '\n## Notes\n\nuse ```x```\n',
         'none, but a list item opens a block and a later section has one':
             '## Intent\n\ndecision\n\n- ```sh\n  ls\n  ```\n\n## Notes\n\n```\ncode\n```\n\n' + kept,
@@ -735,6 +736,26 @@ def review_findings(tmp):
             orch(tree, 'start', '--here', '--spec', str(tmp / 'late.md'), '--keep-session')
         has(ctx.read_text(), 'old goals', 'Decision by the user', '- two')
         assert '- one' not in ctx.read_text(), ctx.read_text()
+
+    with case('a spec that holds its own Spec line is replaced as a whole'):
+        tree, ctx, _ = branch('feat/self')
+        for goal in ('one', 'two', 'three'):
+            (tmp / 'self.md').write_text(f'## Goals\n\n- {goal} a\n\nSpec: {tmp / "self.md"}\n\n- {goal} b\n')
+            orch(tree, 'start', '--here', '--spec', str(tmp / 'self.md'), '--keep-session')
+        has(ctx.read_text(), '- three a', '- three b')
+        assert not re.search('- (one|two)', ctx.read_text()), ctx.read_text()
+
+    for flag in ('skip-worktree', 'assume-unchanged'):
+        with case(f'a pinned file that git is told not to compare: {flag}'):
+            tree, ctx, base = pinned(f'feat/{flag}')
+            sh(f"git update-index --{flag} app/test_calc.py; echo '# weaker' >> app/test_calc.py; echo '# more' >> app/calc.py", tree)
+            for args in (['tests'], ['accept', '--scope', 'app/calc.py', '-m', 'x'], ['finish', base], ['start', '--here']):
+                if args[0] == 'start':
+                    sh('git checkout -q app/calc.py', tree)
+                has(orch(tree, *args, rc=1), 'PROTECTED TESTS NOT VERIFIED:', 'app/test_calc.py', flag)
+            assert sh('git rev-parse HEAD', tree) == base
+            sh(f'git update-index --no-{flag} app/test_calc.py', tree)
+            has(orch(tree, 'tests', rc=1), 'PROTECTED TESTS CHANGED')
 
     with case('an intent whose words stand inside an older sentence is added, the same one is not'):
         tree, ctx, base = branch('feat/words')

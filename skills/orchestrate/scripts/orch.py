@@ -212,7 +212,9 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     top = old.pop('', '')
     intent = old.pop('Intent', '')
     if spec:
-        lines = spec.split('\n')
+        first, *body, last = spec.split('\n')
+        lines = [first, *('\\' + x if x in (first, last) else x for x in body), last]
+        spec = '\n'.join(lines)
         block = re.compile(rf'^{re.escape(lines[0])}\n(?:(?!{re.escape(lines[0])}$).*\n)*?{re.escape(lines[-1])}$', re.MULTILINE)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
     for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
@@ -274,6 +276,9 @@ def drifted(*args):
 
 
 def compare(sha, paths):
+    flags_of = run('git', '--literal-pathspecs', 'ls-files', '-v', '-z', '--', *paths).stdout.split('\0')
+    if hidden := [x[2:] for x in flags_of if x and (x[0] == 'S' or x[0].islower())]:
+        raise Blocked(f"skip-worktree or assume-unchanged keeps git from comparing {', '.join(hidden)}")
     found = {}
     for where, args in comparisons(sha).items():
         for p in drifted(*args, '--', *paths):
