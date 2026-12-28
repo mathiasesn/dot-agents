@@ -1707,6 +1707,19 @@ class SyncTest(unittest.TestCase):
             for name in ("skills", "commands"):
                 (work / name).unlink()
             self.sync("--only", "claude", env=env)
+        with self.subTest("a link into the checkout around the one HOME is in"):
+            clone = self.tempdir() / "clone"
+            shutil.copytree(self.repo, clone, symlinks=True)
+            worktree = clone / ".worktrees" / "inner"
+            shutil.copytree(self.repo, worktree, symlinks=True)
+            (worktree / "home").mkdir()
+            (worktree / "home" / ".config").symlink_to(clone)
+            env = {"HOME": str(worktree / "home")}
+            errors = self.refused("--only", "opencode", env=env)
+            self.assertIn(f"{worktree / 'home' / '.config'} is linked to another checkout; "
+                          "fix or remove that link", errors[0])
+            (worktree / "home" / ".config").unlink()
+            self.sync("--only", "opencode", env=env)
         with self.subTest("a source folder the checkout lacks"):
             checkout = self.tempdir() / "checkout"
             shutil.copytree(self.repo, checkout, symlinks=True)
