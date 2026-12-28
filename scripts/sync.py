@@ -168,7 +168,9 @@ def matcher_covers(matcher: object, names: tuple[str, ...]) -> bool | None:
 
 def may_launch(path: str, args: list[str]) -> bool:
     """Whether a directly run program may run one of its arguments, as nice, perl or npx do."""
-    return bool(args) and (not has_shebang(path) or any("/" in arg for arg in args))
+    if not args:
+        return False
+    return not has_shebang(path) or any("/" in arg or not arg.startswith("-") for arg in args)
 
 
 def has_shebang(path: str) -> bool:
@@ -1124,7 +1126,7 @@ class Doctor:
             return d.relative_to(root).as_posix()
         var = OVERRIDES.get(h)
         if var and os.environ.get(var) and root.is_relative_to(d):
-            return f"${var}"
+            return f"${var}" if d == root else f"a parent of ${var}"
         return f"~/{d.relative_to(HOME).as_posix()}" if d.is_relative_to(HOME) else "~"
 
     def config_error(self, h: str, label: str, problem: str, step: str | None = None):

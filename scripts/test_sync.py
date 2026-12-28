@@ -1349,7 +1349,9 @@ class SyncTest(unittest.TestCase):
             return [x for x in lines if "user hook" in x]
 
         for command in (f"{binary} /nonexistent/hook.sh", f"{binary} 5", f"{empty} --flag",
-                        f"{script} tsx /nonexistent/hook.sh"):
+                        f"{script} tsx /nonexistent/hook.sh",
+                        f"{script} tsx missing.ts", f"{script} no-such-package",
+                        f"{script} --file=/nonexistent/hook.sh"):
             with self.subTest(launcher=command):
                 (line,) = verdict(command)
                 self.assertRegex(line, "^WARN .*not verified")
@@ -1519,7 +1521,8 @@ class SyncTest(unittest.TestCase):
                 link = parent if value.parent == parent else value
                 self.assertIn(f"{link} is {reason}", errors[0])
                 lines = self.doctor("--only", "codex", env=env, rc=1)
-                self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: $CODEX_HOME;",
+                label = "a parent of $CODEX_HOME" if link != value else "$CODEX_HOME"
+                self.assert_line(lines, "ERROR", "codex", f"managed links — {reason}: {label};",
                                  f"remove that {noun} first")
                 self.assertNotIn(str(value), "".join(lines))
                 if noun == "link":  # the doctor's step
