@@ -34,7 +34,7 @@ FIXTURE = "zz-verify-probe"
 IDS = ["preview", "install", "repeat", "add", "prune", "preflight"]
 SKILL_DIRS = ["home/.agents/skills", "claude/skills", "codex/skills", "pi/skills", "home/.config/opencode/skills"]
 USER_SERVERS = {"user-server": {"command": "true"}}
-USER_JSON = {  # your own entries, in the same sections sync.py merges into
+USER_JSON = {
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
     "claude/settings.json": {
         "hooks": {event: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]
@@ -69,22 +69,22 @@ LIMITATIONS = [
 ]
 
 STEPS = []
-DONE = set()  # feature IDs whose last check ran
+FULLY_CHECKED = set()
 SOURCE = {}
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-INTERRUPT = {"held": False, "seen": False}  # held: a child runs, so run() raises once it is gone
+INTERRUPT = {"held": False, "seen": False}
 
 
 class Blocked(Exception):
-    """Unsafe or unmet setup. The message goes to the evidence: no personal paths."""
+    pass
 
 
 class Broken(Exception):
-    """Outside a scenario, the code under test failed or a child timed out."""
+    pass
 
 
-class Stop(Exception):
-    """An unexpected exit or timeout ends the scenario."""
+class StopScenario(Exception):
+    pass
 
 
 def child_env(base):
@@ -107,7 +107,6 @@ def child_env(base):
 
 
 def run(argv, env, cwd):
-    """Return (exit code, stdout, stderr); the exit code is None on timeout."""
     code, out, err = None, "", ""
     INTERRUPT["held"] = True
     try:
@@ -148,7 +147,6 @@ def git(env, repo, *args, ok=(0,)):
 
 
 def walk(path, strict=True):
-    """The path and everything under it, parents first, never following links."""
     yield path
     try:
         children = sorted(path.iterdir()) if path.is_dir() and not path.is_symlink() else []
@@ -161,7 +159,6 @@ def walk(path, strict=True):
 
 
 def inventory(base):
-    """Type, mode, inode, mtime and content of each entry, without TMPDIR."""
     seen = {}
     for path in walk(base):
         rel = path.relative_to(base)
@@ -182,12 +179,10 @@ def inventory(base):
 
 def logical(rel):
     head, sep, tail = str(rel).partition("/")
-    # A backup of a path outside HOME mirrors it in full below _abs: keep that out of the evidence.
     return re.sub(r"/_abs/.*", "/_abs/...", LOGICAL.get(head, head) + sep + tail)
 
 
 def diff(before, after):
-    """(added, removed, changed); a parent's new mtime from an add or removal is no change."""
     added, removed = after.keys() - before.keys(), before.keys() - after.keys()
     parents = {os.path.dirname(k) for k in added | removed}
     changed = [
@@ -225,7 +220,6 @@ def record(feature, **fields):
 
 
 def check(rec, what, expected, actual):
-    """Values go to the evidence: pass only booleans, counts and logical paths."""
     rec["observations"].append({"check": what, "expected": expected, "actual": actual, "ok": expected == actual})
 
 
@@ -237,10 +231,7 @@ def verdict(ident):
     records = [r for r in STEPS if r["feature"] == ident]
     if any(failed(r) for r in records):
         return "broken"
-    return "works" if ident in DONE else "not tested"
-
-
-# Source
+    return "works" if ident in FULLY_CHECKED else "not tested"
 
 
 def source_files(env):
@@ -267,7 +258,6 @@ def content_hash(root, files):
 
 
 def git_wiring(env):
-    """core.hooksPath and the blocklist mirror of the checkout under test, which must not move."""
     if not (ROOT / ".git").exists():
         return None, None
     hooks = git(env, ROOT, "config", "--get-all", "core.hooksPath", ok=(0, 1))
@@ -298,9 +288,6 @@ def identify(env):
     return files
 
 
-# Scratch state
-
-
 def prepare(base, files, canaries):
     for name in ("repo", "home", "tmp"):
         (base / name).mkdir(parents=True)
@@ -325,7 +312,6 @@ def seed(base, canaries):
 
 
 def contains(have, want):
-    """Whether everything in want is still in have, which may hold more."""
     if isinstance(want, dict):
         return isinstance(have, dict) and all(k in have and contains(have[k], v) for k, v in want.items())
     if isinstance(want, list):
@@ -360,7 +346,6 @@ def doctor(base, files):
     check(rec, "a Bash script runs from the scratch directory", 0, run([str(probe)], env, repo)[0])
     if failed(rec):
         raise Blocked("doctor failed: " + "; ".join(failed(rec)))
-    # The prerequisites hold, so from here a failure is the candidate's.
     before = inventory(base)
     try:
         rec["exit"], _, _ = run(["./sync.sh", "--help"], env, repo)
@@ -373,9 +358,6 @@ def doctor(base, files):
         raise Broken("doctor failed: " + "; ".join(failed(rec)))
 
 
-# Driving
-
-
 def step(base, ident, args, want=0):
     code, out, err = run(["./sync.sh", *args], child_env(base), base / "repo")
     lines = dict.fromkeys([k for k, _ in KINDS] + ["unrecognised"], 0)
@@ -386,7 +368,7 @@ def step(base, ident, args, want=0):
                  lines={k: n for k, n in lines.items() if n or k == "unrecognised"})
     check(rec, "exit code", want, "timeout" if code is None else code)
     if code != want:
-        raise Stop
+        raise StopScenario
     return rec, out, err
 
 
@@ -396,7 +378,6 @@ def planned_or_done(out, prefix):
 
 
 def agent_name(path):
-    """The frontmatter name, else the file stem."""
     front = re.match(r"---\s*\n(.*?)\n---", text(path), re.DOTALL)
     name = front and re.search(r"^name:(.*)$", front[1], re.MULTILINE)
     return (name and name[1].strip().strip("\"'")) or path.stem
@@ -503,10 +484,10 @@ def positive(base, canaries):
 
     rec, out, _ = step(base, "install", [])
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
-    DONE.add("preview")
+    FULLY_CHECKED.add("preview")
     check_install(base, rec)
     kept(rec)
-    DONE.add("install")
+    FULLY_CHECKED.add("install")
 
     before = inventory(base)
     rec, _, _ = step(base, "repeat", [])
@@ -514,7 +495,7 @@ def positive(base, canaries):
     check(rec, "output lines other than headings, warnings and Done.", 0,
           sum(n for kind, n in rec["lines"].items() if kind not in ("heading", "done", "warning")))
     kept(rec)
-    DONE.add("repeat")
+    FULLY_CHECKED.add("repeat")
 
     fixture = repo / "skills" / FIXTURE
     links = [f"{d}/{FIXTURE}" for d in SKILL_DIRS]
@@ -529,7 +510,7 @@ def positive(base, canaries):
     check(rec, "links with the exact target and a readable SKILL.md", 5,
           sum(link(base / x) == str(fixture) and FIXTURE in text(base / x / "SKILL.md") for x in links))
     kept(rec)
-    DONE.add("add")
+    FULLY_CHECKED.add("add")
 
     (base / "aside").mkdir()
     fixture.rename(base / "aside" / FIXTURE)
@@ -541,7 +522,7 @@ def positive(base, canaries):
     check(rec, "entries added, removed, changed", ([], names, []), diff(before, inventory(base)))
     check(rec, "unlink stale lines", 5, rec["lines"].get("unlink stale", 0))
     kept(rec)
-    DONE.add("prune")
+    FULLY_CHECKED.add("prune")
 
 
 def negative(base, _canaries):
@@ -554,15 +535,15 @@ def negative(base, _canaries):
           any(x.startswith(f"error: {config}: invalid JSON: ") for x in err.splitlines()))
     check(rec, "harness headings on stdout", 0, rec["lines"].get("heading", 0))
     check(rec, "entries changed", ([], [], []), diff(before, inventory(base)))
-    DONE.add("preflight")
+    FULLY_CHECKED.add("preflight")
 
 
 def scenario(drive, idents, base, canaries):
     try:
         drive(base, canaries)
-    except Stop:
+    except StopScenario:
         pass
-    except Exception as e:  # the candidate can leave anything behind; report the type only
+    except Exception as e:
         done = [r["feature"] for r in STEPS if r["feature"] in idents]
         check(record(done[-1] if done else idents[0]), "helper could not read the result", "no error", type(e).__name__)
 
@@ -593,7 +574,6 @@ def identity(st):
 
 
 def remove(path):
-    """Delete the path entry by entry, never following links; return what is left."""
     left = []
     for entry in reversed(list(walk(path, strict=False))):
         try:
@@ -607,7 +587,6 @@ def remove(path):
 
 
 def cleanup(state, made):
-    """Remove this run's state entry by entry; return what is left."""
     try:
         st = state.lstat()
         if identity(st) != made or not stat.S_ISDIR(st.st_mode):
@@ -618,13 +597,11 @@ def cleanup(state, made):
 
 
 def write_report(evidence, made, data):
-    """Write report.json into the directory this run made, never through or over a planted link."""
     try:
         fd = os.open(evidence, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             if identity(os.fstat(fd)) != made:
                 return False
-            # dir_fd and "x": whatever is swapped in after the check is not followed.
             with contextlib.suppress(FileNotFoundError):
                 os.unlink("report.json", dir_fd=fd)
             with open("report.json", "x", encoding="utf-8", errors="backslashreplace",
@@ -638,13 +615,11 @@ def write_report(evidence, made, data):
 
 
 def leaked(data, run_dir, canaries):
-    """Which secrets and personal paths appear in the evidence."""
     paths = {"run directory": str(run_dir), "source root": str(ROOT), "HOME": os.environ.get("HOME", "")}
     try:
         paths["account home"] = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         pass
-    # A whole path component: in the runner the source is /w, which is also the start of /workflows.
     return [f"canary ({k})" for k, v in canaries.items() if v in data] + [
         k for k, v in paths.items() if len(v) > 1 and re.search(re.escape(v) + r"(?![\w-])", data)
     ]
@@ -695,7 +670,7 @@ def main():
         blocked, broken = str(e), True
     except KeyboardInterrupt:
         blocked = "interrupted"
-    except Exception as e:  # exception text can hold paths
+    except Exception as e:
         blocked = f"helper error: {type(e).__name__}"
     finally:
         ignore_signals()
