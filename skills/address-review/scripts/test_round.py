@@ -3073,16 +3073,21 @@ with tempfile.TemporaryDirectory() as tmp:
     code, text = go('post', '--submit', state, draft, token())
     assert code == 1 and 'Stage-only' in text and pr['body'] == 'Edited on GitHub', text
 
-    # So does a round started with --submit once a plain post has handed it to the author.
-    world(one())
-    go('gather', url, dest)
-    write(submit_full)
-    tok = token()
-    fail_on.append('submit refused')
-    assert 'FORBIDDEN' in exits(go, 'post', '--submit', state, draft, tok)
-    assert go('post', state, draft, tok)[0] == 6
-    code, text = go('post', '--submit', state, draft, tok)
-    assert code == 1 and 'Stage-only' in text and reviews[-1]['state'] == 'PENDING', text
+    # So does a round started with --submit once a plain post has taken it over, also when that post stops partway.
+    for stops in (False, True):
+        world(one(), two())
+        go('gather', url, dest)
+        write(both + '=== description\nNew body\n')
+        tok = token()
+        fail_on.append('denied' if stops else 'submit refused')
+        assert 'FORBIDDEN' in exits(go, 'post', '--submit', state, draft, tok)
+        if stops:
+            fail_on.append('denied')
+            assert 'FORBIDDEN' in exits(go, 'post', state, draft, tok)
+        else:
+            assert go('post', state, draft, tok)[0] == 6
+        code, text = go('post', '--submit', state, draft, tok)
+        assert code == 1 and 'Stage-only' in text and reviews[-1]['state'] == 'PENDING' and pr['body'] == 'Body', text
 
     # A stage-only round whose creation got no answer stays stage-only, also after another gather.
     for regather in (False, True):

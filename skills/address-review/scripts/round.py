@@ -1200,8 +1200,6 @@ def prepare_review(path, state, replies, rest, approved_head, submit=False):
         print(DESCRIPTION_DRIFT)
         return None
     if not submit:
-        state['stage_only'] = True
-        save(path, state)
         print(f"PENDING: {len(replies)} replies on {state['repo']}#{state['n']} at {head}. Nothing submitted.\n"
               'Ask the author to inspect the entire review and head in GitHub, then submit as Comment with this exact body '
               '(including the hidden line). Rerun post after submission.\n\n' + text['review_body'])
@@ -1227,6 +1225,9 @@ def post(path, draft, approved, submit=False):
         print('NOT READY: this round was started in Stage-only mode and cannot be upgraded to --submit. Finish it without --submit'
               + (f'; or, {WAY_OUT}, gather and check for fresh approval.' if state.get('pending') or state.get('creating') else '.'))
         return 1
+    if not submit and (state.get('pending') or state.get('creating')):
+        state['stage_only'] = True  # before anything can stop this run: Stage only is final from here
+        save(path, state)
     sent = state.get('submitted')
     if sent and not already_sent(state, replies, rest):
         sent = None  # a new round, or check says why not
