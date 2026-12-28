@@ -14,7 +14,7 @@ A temporary HOME is **not a sandbox**: the code under test runs as you and can r
 Nothing stays running and nothing needs a login or a download. From the repo root of a clean checkout or a clean export:
 
 ```bash
-uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
@@ -25,7 +25,7 @@ The helper copies the whole source. With Git, it refuses uncommitted or untracke
 copy=$(mktemp -d) &&
 git ls-files -coz --exclude-standard | tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
 cd "$copy" &&
-uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
+uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
 `tar: ...: Cannot stat` lines, and the closing `tar: Exiting with failure status`, are expected for files that you deleted but did not stage. Any other `tar` error means that the export is incomplete.
@@ -72,9 +72,9 @@ The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTER
 
 ## Another author's PR
 
-Take the skill and helper from the trusted base and run the PR's code only in the networkless runner. If you cannot (no Docker, no image, no copy of this skill on the base), report **NOT TESTED** and why. Never fall back to the host.
+Take the skill and helper from the tip of the default branch and run the PR's code only in the networkless runner. If you cannot (no Docker, no image, no copy of this skill on the default branch), report **NOT TESTED** and why. Never fall back to the host.
 
-Work from a checkout of the base branch, never with the PR checked out: this skill, the runner file and the Git hooks would then be the PR's.
+Work from a checkout of the default branch, never with the PR checked out: this skill, the runner file and the Git hooks would then be the PR's.
 
 The image is `full-review-runner:py3.12`. Build it from the trusted runner file if `docker image inspect full-review-runner:py3.12` fails:
 
@@ -82,25 +82,26 @@ The image is `full-review-runner:py3.12`. Build it from the trusted runner file 
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Get the PR's head and the tip of its base branch:
+Get the PR's head, the tip of its base branch and the tip of the default branch. The last two are the same commit unless the PR is stacked on another one, whose branch nobody has reviewed yet:
 
 ```bash
 git -c core.hooksPath=/dev/null fetch origin refs/pull/<number>/head && echo "candidate=$(git rev-parse FETCH_HEAD)"
 git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh pr view <number> --json baseRefName -q .baseRefName)" && echo "base=$(git rev-parse FETCH_HEAD)"
+git -c core.hooksPath=/dev/null fetch origin "refs/heads/$(gh repo view --json defaultBranchRef -q .defaultBranchRef.name)" && echo "trusted=$(git rev-parse FETCH_HEAD)"
 ```
 
-Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. The container starts in `/`, not in the export, so `uv` can't pick up a `.venv` or `.python-version` from the PR. Git hooks are off, because `./sync.sh` points them at files in the checkout:
+Then run this from the repo root. It tests the PR as merged into that base, so the helper matches the code and an older PR is not blamed for what its base gained. A PR that conflicts with its base is NOT TESTED: ask for a rebase. For a stacked PR the helper can be older than the branch below it: see [Drive](#drive) for intended `FAIL` lines. The export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and Git reads attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. The container starts in `/`, not in the export, so `uv` can't pick up a `.venv` or `.python-version` from the PR. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
-candidate=<candidate SHA> base=<base SHA>
+candidate=<candidate SHA> base=<base SHA> trusted=<trusted SHA>
 work=$(mktemp -d) code=2
 export=$work/export out=$work/out index=$work/index none=$(git hash-object -t tree /dev/null)
-if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" && mkdir "$export" "$out" &&
+if git cat-file -e "$trusted:.agents/skills/verify-dot-agents/verify.py" && mkdir "$export" "$out" &&
   tree=$(git -c core.hooksPath=/dev/null --attr-source="$none" merge-tree --write-tree "$base" "$candidate") &&
   GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null read-tree "$tree" &&
   GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null ls-files -z -- . ':(exclude,icase).agents' ':(exclude,icase).claude' |
     GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$none" checkout-index -z --stdin --prefix="$export/" &&
-  git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
+  git archive "$trusted" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
   docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w / full-review-runner:py3.12 \
@@ -109,7 +110,7 @@ then
   if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
   elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
   else code=1; echo "exit=$code TAMPERED: read nothing under $out"; fi
-else echo "exit=$code NOT TESTED: a merge conflict, no export, or no copy of this skill on the base"; fi
+else echo "exit=$code NOT TESTED: a merge conflict, no export, or no copy of this skill on the default branch"; fi
 (exit "$code")
 ```
 
