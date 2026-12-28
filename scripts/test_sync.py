@@ -707,6 +707,13 @@ class AddressReviewPostHookTest(unittest.TestCase):
         self.assertIn("could not be previewed", self.run_hook("gh pr comment 1 --body 'round --submit " + "a" * 1_000_000 + "'"))
         self.assertLess(time.monotonic() - start, 10)  # took far longer when every import rescanned the rest
 
+    def test_doubled_variable_stays_small(self):
+        spec = importlib.util.spec_from_file_location("post_hook", REPO / "scripts" / "address_review_post_hook.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        calls = hook.submit_calls("x=aaaa; " + "x=$x$x; " * 12 + "round.py post --submit $x b c", ".")
+        self.assertLess(len(calls[0][0]), 5000)
+
     def test_preview_is_what_post_publishes(self):
         def reason(draft, cmd="python3 round.py post --submit pr-59.json draft.md tok"):
             self.draft.write_text(draft)

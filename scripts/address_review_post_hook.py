@@ -54,7 +54,7 @@ def submit_calls(cmd, cwd):
 
     for i, tok in enumerate(toks):
         if m := ASSIGN.fullmatch(tok):
-            env[m[1]] = expand(m[2])
+            env[m[1]] = expand(m[2])[:4096]  # x=$x$x, repeated, would use up the memory and never ask
         elif tok == "cd" and i + 1 < len(toks):
             cwd = os.path.join(cwd, os.path.expanduser(expand(toks[i + 1])))
         elif tok == "post" and i and os.path.basename(expand(toks[i - 1])) == "round.py":
