@@ -573,6 +573,24 @@ class SyncTest(unittest.TestCase):
             (c.root / ".git").mkdir()
             self.assert_hooks_error(c)
 
+        for preset, linked in ((None, False), (".githooks", False), (None, True)):
+            with self.subTest("core.bare checkout", preset=preset, linked=linked):
+                c = self.checkout(f"bare-{preset}-{linked}", linked)
+                if preset:
+                    write_hook(c.root / preset / "pre-commit")
+                    c.git("config", "core.hooksPath", preset)
+                c.git("config", "core.bare", "true")
+                self.assert_synced(c, warned=False)
+                self.assertEqual(c.git("config", "--local", "--get", "core.hooksPath"), ".githooks")
+
+        with self.subTest("empty .git nested in a core.bare repository"):
+            c = self.checkout("nested-bare")
+            c.git("config", "core.bare", "true")
+            c.root = c.main / "sub"
+            self.copy_sync(c.root)
+            (c.root / ".git").mkdir()
+            self.assert_hooks_error(c)
+
         with self.subTest("unreadable config"):
             c = self.checkout("bad-config")
             with (c.main / ".git" / "config").open("a") as f:
@@ -823,13 +841,13 @@ class GitIdentityHookTest(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=cwd or self.work, env={**self.env, **env},
                               check=check, capture_output=True, text=True)
 
-    def rev(self, name="HEAD"):
-        return self.g("rev-parse", name).stdout.strip()
+    def rev(self, name="HEAD", cwd=None):
+        return self.g("rev-parse", name, cwd=cwd).stdout.strip()
 
-    def commit(self, subject, email=ME, **env):
+    def commit(self, subject, email=ME, cwd=None, **env):
         self.g("-c", f"user.email={email}", "-c", "user.name=Secretname",
-               "commit", "-q", "--allow-empty", "-m", subject, **env)
-        return self.rev()
+               "commit", "-q", "--allow-empty", "-m", subject, cwd=cwd, **env)
+        return self.rev(cwd=cwd)
 
     def raw_commit(self, email, name=b"t", headers=b""):
         """A child of base with bytes that `git commit` would not write."""
@@ -969,6 +987,8 @@ class GitIdentityHookTest(unittest.TestCase):
         signed = self.raw_commit(ME, headers=sig)
         self.assertIn("gpg: noise", self.g("log", "-1", "--format=%ae", signed).stdout)
         self.pre_push(self.line(signed))
+        # the Claude hook reads `git log`, where signature output must not count as commits
+        self.assertEqual(self.run_hook("PreToolUse", f"git push origin {signed}:refs/heads/t", cwd=self.work), "")
         self.assert_mismatch(self.raw_commit(OTHER, headers=sig))
         self.pre_push(self.line(self.raw_commit(ME, name=b"\xff|\x01 name")))
         self.assert_mismatch(self.raw_commit(OTHER, name=b"\xff|\x01 name"))
@@ -984,9 +1004,9 @@ class GitIdentityHookTest(unittest.TestCase):
         return dict(reversed(row.split(" ", 1)) for row in self.g(
             "for-each-ref", "--format=%(objectname) %(refname)", cwd=bare).stdout.splitlines())
 
-    def assert_push_rejected(self, bare, oid, *refspecs):
+    def assert_push_rejected(self, bare, oid, *refspecs, cwd=None):
         before = self.bare_refs(bare)
-        r = self.g("push", "origin", *refspecs, check=False)
+        r = self.g("push", "origin", *refspecs, cwd=cwd, check=False)
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn(MISMATCH, r.stderr)
         self.assertIn(oid[:7], r.stderr)
@@ -1080,6 +1100,120 @@ class GitIdentityHookTest(unittest.TestCase):
                 else:
                     self.g("push", "-q", "origin", "HEAD:refs/heads/task")
                     self.assertEqual(self.bare_refs(bare)["refs/heads/task"], bad)
+
+    def add_origin(self):
+        bare = self.dir / "bare origin.git"
+        self.g("init", "-q", "--bare", "-b", "main", str(bare))
+        self.g("remote", "add", "origin", str(bare))
+        self.g("push", "-q", "origin", "main")
+        return bare
+
+    def test_pre_push_adapter_location(self):
+        self.fixture("pp spaced repo")
+        bare = self.add_origin()
+        older, without = self.dir / "older wt", self.dir / "plain wt"
+        for wt in (older, without):
+            self.g("worktree", "add", "-q", "--detach", str(wt))
+        (older / "scripts").mkdir()
+        (older / "scripts" / "git_identity_hook.py").write_text("raise SystemExit('old script')\n")
+        (self.work / ".git" / "hooks" / "pre-push").symlink_to(Path("..", "..", ".githooks", "pre-push"))
+        absolute = str(self.work / ".githooks")
+        for case, cwd, hooks_path in (("symlink", self.work, None), ("relative", self.work, ".githooks"),
+                                      ("older", older, absolute), ("without", without, absolute)):
+            with self.subTest(case):
+                if hooks_path:
+                    self.g("config", "core.hooksPath", hooks_path)
+                self.g("checkout", "-q", "--detach", self.base, cwd=cwd)
+                good = self.commit(case, cwd=cwd)
+                r = self.g("push", "-q", "origin", f"HEAD:refs/heads/{case}", cwd=cwd, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.bare_refs(bare)[f"refs/heads/{case}"], good)
+                bad = self.commit("secretsubject", OTHER, cwd=cwd)
+                self.assert_push_rejected(bare, bad, f"HEAD:refs/heads/{case}", cwd=cwd)
+
+    def test_pre_push_on_python_3_9(self):
+        python = shutil.which("python3.9")
+        if not python and shutil.which("uv"):
+            python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
+                                    capture_output=True, text=True, check=False).stdout.strip()
+        if not python:
+            self.skipTest("no Python 3.9")
+        self.fixture()
+        (self.dir / "bin").mkdir()
+        (self.dir / "bin" / "python3").symlink_to(python)
+        self.env["PATH"] = f"{self.dir / 'bin'}{os.pathsep}{self.env['PATH']}"
+        self.pre_push(self.line(self.commit("good")))
+        self.assert_mismatch(self.commit("secretsubject", OTHER))
+
+    def home_config(self, files):
+        """Global config from HOME only: GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME unset."""
+        home = Path(tempfile.mkdtemp(dir=self.dir))
+        for name, text in files.items():
+            (home / name).parent.mkdir(parents=True, exist_ok=True)
+            (home / name).write_text(text)
+        self.env = {k: v for k, v in self.env.items() if k not in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME")}
+        self.env["HOME"] = str(home)
+
+    def work_identity(self):
+        """A personal OTHER email, replaced by ME in the fixture repo."""
+        return {".gitconfig": f'[user]\n\tname = Me\n\temail = {OTHER}\n'
+                              f'[includeIf "gitdir:{self.work}/"]\n\tpath = work\n',
+                "work": f"[user]\n\temail = {ME}\n"}
+
+    def test_global_email_sources(self):
+        self.fixture()
+        user = f"[user]\n\tname = Me\n\temail = {ME}\n"
+        for case, files in (
+            ("include", {".gitconfig": "[include]\n\tpath = id\n", "id": user}),
+            ("xdg beside gitconfig", {".gitconfig": "[init]\n\tdefaultBranch = main\n",
+                                      ".config/git/config": user}),
+            ("includeIf", self.work_identity()),
+        ):
+            with self.subTest(case):
+                self.home_config(files)
+                self.g("checkout", "-q", "--detach", self.base)
+                self.pre_push(self.line(self.commit("good")))
+                self.g("config", "user.email", OTHER)  # a repo value never counts
+                self.assert_mismatch(self.commit("secretsubject", OTHER))
+                self.g("config", "--unset", "user.email")
+
+    def test_claude_push_uses_email_of_pushed_repo(self):
+        self.fixture()
+        session = self.dir / "work"
+        self.home_config(self.work_identity())
+        self.commit("mine")
+        cmd = f"cd '{self.work}' && git push"
+        self.assertEqual(self.run_hook("PreToolUse", cmd, cwd=session), "")
+        self.commit("foreign", OTHER)
+        out = self.run_hook("PreToolUse", cmd, cwd=session)
+        self.assertIn(f"Unpushed commits are not authored as {ME}:\\n", out)
+        self.assertEqual(self.run_hook("SessionStart", cwd=self.dir), "")
+        self.home_config({})
+        self.assertEqual(self.run_hook("PreToolUse", cmd, cwd=session), "")
+        self.assertIn("No global git identity", self.run_hook("SessionStart", cwd=self.dir))
+
+    def test_pre_push_differing_remote_tag(self):
+        self.fixture()
+        bare = self.add_origin()
+        other = self.dir / "other clone"
+        self.g("clone", "-q", str(bare), str(other))
+        self.commit("theirs", OTHER, cwd=other)
+        self.g("tag", "-a", "-m", "theirs", "v1", cwd=other)
+        self.g("push", "-q", "origin", "v1", cwd=other)
+        theirs = self.bare_refs(bare)["refs/tags/v1"]
+        for tag in ("v1", "v2"):
+            self.commit(f"mine {tag}")
+            self.g("tag", "-a", "-m", "mine", tag)
+        self.g("config", "core.hooksPath", ".githooks")
+        r = self.g("push", "origin", "--tags", check=False)
+        self.assertNotIn("ERROR: pre-push", r.stderr)
+        self.assertNotEqual(r.returncode, 0, r.stderr)  # git itself rejects v1
+        refs = self.bare_refs(bare)
+        self.assertEqual(refs["refs/tags/v1"], theirs)
+        self.assertEqual(refs["refs/tags/v2"], self.rev("refs/tags/v2"))
+        bad = self.commit("secretsubject", OTHER)
+        self.g("tag", "-f", "-a", "-m", "mine", "v1")
+        self.assert_push_rejected(bare, bad, "--force", "refs/tags/v1")
 
 
 class AddressReviewPostHookTest(unittest.TestCase):

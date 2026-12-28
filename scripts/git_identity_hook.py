@@ -32,10 +32,14 @@ def git(cwd, *args, env=None):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def global_email(cwd):
-    """The global user.email, or b"" when unset."""
-    return subprocess.run(["git", "-C", cwd, "config", "--global", "user.email"],
-                          capture_output=True, check=False).stdout.strip()
+def global_email(cwd, env=None):
+    """The user.email git reads at global scope for this repo, included and XDG files too, or b""."""
+    out = subprocess.run(["git", "-C", cwd, "config", "-z", "--show-scope", "--includes", "--get-all",
+                          "user.email"], capture_output=True, check=False,
+                         env={**os.environ, **(env or {})}).stdout.split(b"\0")
+    # -z output is scope, NUL, value, NUL: the last global value wins
+    values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
+    return values[-1].strip() if values else b""
 
 
 def foreign(rows, me):
@@ -65,27 +69,28 @@ def pre_push():
     fmt = push_git("reading the object format", "rev-parse", "--show-object-format")
     width = 64 if fmt.strip() == b"sha256" else 40
     zero, oid = b"0" * width, re.compile(rb"[0-9a-f]{%d}" % width)
-    updates = []  # (local oid, old remote oid)
+    updates = []  # (local oid, old remote oid, remote ref)
     for line in lines:
         # from the right: the local ref is the user's own spelling, e.g. `HEAD@{1 day ago}`
         fields = line.rsplit(b" ", 3)
         if len(fields) != 4 or not (oid.fullmatch(fields[1]) and oid.fullmatch(fields[3])):
             fail("reading the ref updates failed; push with git so it supplies them")
-        updates.append((fields[1], fields[3]))
-    if all(local == zero for local, _ in updates):
+        updates.append((fields[1], fields[3], fields[2]))
+    if all(local == zero for local, _, _ in updates):
         return
-    wanted = list(dict.fromkeys(o for update in updates for o in update if o != zero))
+    wanted = list(dict.fromkeys(o for local, old, _ in updates for o in (local, old) if o != zero))
     out = push_git("resolving the pushed objects", "cat-file", "--batch-check",
                    stdin=b"".join(o + b"^{}\n" for o in wanted))
     # "<oid> <type> <size>", or "<input> missing"
-    found = {o: row.split()[:2] for o, row in zip(wanted, out.split(b"\n"), strict=False)
+    found = {o: row.split()[:2] for o, row in zip(wanted, out.split(b"\n"))  # noqa: B905
              if len(row.split()) == 3}
     tips, olds = [], []
-    for local, old in updates:
+    for local, old, ref in updates:
         if local != zero:
             if local not in found:
                 fail("a pushed object is missing; check the repo with `git fsck`, then push again")
-            if old != zero and old not in found:
+            # a plain fetch keeps a local tag of the same name, so an unknown old tag is not subtracted
+            if old != zero and old not in found and not ref.startswith(b"refs/tags/"):
                 fail("a remote tip is not in this repo; run `git fetch`, then push again")
             if found[local][1] == b"commit":
                 tips.append(found[local][0])
@@ -226,14 +231,13 @@ def main():
         return
     data = json.loads(sys.stdin.read() or "{}")
     cwd = data.get("cwd") or "."
-    me = os.fsdecode(global_email(cwd))
     if data.get("hook_event_name") == "SessionStart":
         for scope in ("--local", "--worktree"):
             email = git(cwd, "config", scope, "user.email")
             if email and is_placeholder(email):
                 git(cwd, "config", scope, "--unset", "user.email")
                 git(cwd, "config", scope, "--unset", "user.name")
-        if not me:
+        if not global_email(cwd):
             print("No global git identity is set. Ask the user for their name and email and run "
                   "`git config --global user.name/user.email` before committing.")
         return
@@ -251,22 +255,27 @@ def main():
              "commits. In a throwaway repo, pass it per command: "
              "`git -c user.name=t -c user.email=t@example.invalid commit ...`.")
         return
-    if not me:
-        return
-    rows = []
+    bad, emails = [], []
     for kind, d, env, args in found:
         if kind != "push":
             continue
         if git(d, "rev-parse", "--git-dir", env=env) is None:  # dir unknown or not a repo yet
             d, env = cwd, {}
-        log = ["log", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
+        # per push: includeIf makes the global email depend on the repo
+        me = os.fsdecode(global_email(d, env))
+        if not me:
+            continue
+        log = ["log", "--no-show-signature", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
-        rows += (line.partition("\0")[::2] for line in authors.splitlines())
-    bad = foreign(rows, me)
+        theirs = foreign((line.partition("\0")[::2] for line in authors.splitlines()), me)
+        if theirs:
+            bad += theirs
+            emails.append(me)
     if bad:
-        deny(f"Unpushed commits are not authored as {me}:\n" + "\n".join(bad[:10])
+        deny(f"Unpushed commits are not authored as {' or '.join(dict.fromkeys(emails))}:\n"
+             + "\n".join(list(dict.fromkeys(bad))[:10])
              + "\nUnset any repo-level user.name/user.email, then re-author them with "
              "`git rebase -x 'git commit --amend --no-edit --reset-author' <base>`. "
              "If the user says these authors are intended, ask them to push themselves.")
