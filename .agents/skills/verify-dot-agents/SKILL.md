@@ -5,7 +5,7 @@ description: "Verify dot-agents, the sync CLI (./sync.sh) that installs skills, 
 
 # Verify dot-agents
 
-One short command drives the real `./sync.sh` through preview, install, repeat, add, prune and a malformed-config failure. The [feature map](features/README.md) lists what each step proves and which focused tests to add for a change.
+One short command drives the real `./sync.sh` through preview, install, repeat, update, add, prune and a malformed-config failure. The [feature map](features/README.md) lists what each step proves and which focused tests to add for a change.
 
 A temporary HOME is **not a sandbox**: the code under test runs as you and can reach anything you can. Run code you did not write only as in [Another author's PR](#another-authors-pr).
 
@@ -19,7 +19,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
-The helper copies the whole source. With Git, it refuses uncommitted or untracked changes, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
+The helper copies the whole source. With Git, it refuses uncommitted or untracked changes, so commit first, or export the working tree and run the command from the export. It also refuses a source that holds `.env`, `.env.local`, `test_accounts.json` or `release-test.config.json`: such files are never copied, and a run without them would not cover the source. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
 
 ```bash
 copy=$(mktemp -d) &&
@@ -46,7 +46,7 @@ The helper takes no options. It copies the source files into a private run direc
 | 1 | `broken`: a mismatch, an unexpected exit or a timeout, also from `./sync.sh --help`, scratch files it could not remove, or a report that could not be written safely. A `BROKEN:` line says why a run stopped early. |
 | 2 | `blocked, not tested`: unsafe or unmet setup, or interrupted. The `BLOCKED:` line says why. |
 
-The install check accounts for every new or changed file, so a change that installs something new on purpose is also `broken` until `check_install` in `verify.py` expects it. Update it in the same change. When you review such a change with an older helper, say which `FAIL` lines are the intended ones instead of reporting a plain `broken`.
+The install check accounts for every new or changed file, so a change that installs something new on purpose is also `broken` until `check_install` in `verify.py` expects it. The same goes for renaming or removing the `full-review` skill, which `check_install` reads by name. Update it in the same change. When you review such a change with an older helper, say which `FAIL` lines are the intended ones instead of reporting a plain `broken`.
 
 On failure, keep the first evidence directory and run the command once more to rule out a fluke. Report both runs: a passing retry never erases a failure. After exit 2, fix the setup, never the check.
 
@@ -54,7 +54,9 @@ On failure, keep the first evidence directory and run the command once more to r
 
 The first line of stdout is `evidence: <dir>`, for every run that got as far as creating its run directory. `<dir>/report.json` holds the verdict per feature ID, the source identity, and for each step the command, exit code, counts of output lines per kind and expected against actual observations. It holds logical paths only (`$HOME`, `$REPO`, ...) and never raw output, config or environment. The run directory is under `TMPDIR`: copy the report elsewhere if it must survive cleanup of `/tmp`. Do not commit it.
 
-A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files) or `negative` (seeded, with one config file malformed at a time, which the line also names).
+A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files), `negative` (seeded) or `bare` (empty). In the last two one config file is malformed at a time, and the line also names it.
+
+A `WARNING` line names the steps where `./sync.sh` printed a warning, such as the Antigravity rule being over its size cap. It does not change the verdict: read the warning by running `./sync.sh` in a scratch home, and report it.
 
 In your report give the command, the exit code, the evidence path, the failed checks, and say that no harness client was run.
 

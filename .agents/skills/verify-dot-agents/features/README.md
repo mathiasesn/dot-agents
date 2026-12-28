@@ -24,7 +24,7 @@ Each feature file has an H1 with one paragraph, then exactly four H2s: `Sub-feat
 
 ## Features
 
-- [Install lifecycle](./install.md): preview, install, repeat, add, prune and preflight failure.
+- [Install lifecycle](./install.md): preview, install, repeat, update, add, prune and preflight failure.
 
 ## Which check for which change
 
@@ -66,7 +66,7 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
 | OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |
 
-In both install states nothing else is new or changed: every other new file, link or directory fails the run, and so does any change to your files, your links, file modes or the scratch source.
+In both states (empty and seeded home) nothing else is new or changed: every other new file, link or directory fails the run, and so does any change to your files, your links, file modes or the scratch source.
 
 No harness client is run: a link does not mean a client loaded the skill.
 
@@ -74,10 +74,15 @@ No harness client is run: a link does not mean a client loaded the skill.
 
 - The default config paths, used when `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` or `DOT_AGENTS_BLOCKLIST` is unset: the helper always sets all four (`SyncTest` covers the defaults).
 - `./sync.sh --only`, with or without `--dry-run`.
+- Where a backup is stored under `$HOME/.dot-agents-backup`: only its content and mode are checked.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).
+- Replacing a link at a destination that points somewhere else (tests only: `test_relink_logs_old_target`).
+- Replacing the older unguarded hook entry (tests only: `test_missing_hook_script_blocks_nothing`).
 - Moving the repo to another path (tests only, Pi).
 - Stale generated Antigravity files, after a command or agent was removed or renamed.
+- Unusual homes and sources (some in `SyncTest`): unreadable directories, linked parent directories, a Pi `AGENTS.md` or `prompts` of your own, an agent with an invalid name, no blocklist, a failing `git config`.
+- The wording of what `./sync.sh` prints: the warnings, the skip and `Backed up` lines and the error for a failing `git config`.
 - Legacy migrations: Antigravity `skills.json`, Pi's bare-root `mcp.json`, OpenCode's direct `mcp` entries.
 - How the real `mcp.json` servers are converted, and what a client accepts in them: the run checks the types of their fields and installs a fake server.
 - Running the installed hooks, skill scripts, workflow or commands.
