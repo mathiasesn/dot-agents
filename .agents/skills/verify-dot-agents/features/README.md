@@ -30,23 +30,17 @@ Each feature file has an H1 with one paragraph, then exactly four H2s: `Sub-feat
 
 Run these from the repo root, in addition to the helper. Each runs in an empty environment with a temporary HOME, so no blocklist or config override of yours is inherited. They execute repo code on the host: for another author's PR, run them in the runner from [SKILL.md](../SKILL.md#another-authors-pr) or not at all.
 
-Backups and linked parents:
+Any change to `sync.py` or `sync.sh`:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_backups_outside_home_do_not_collide SyncTest.test_symlinked_parents_preserve_sources
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest
 ```
 
-Moving the repo and keeping what you own (covers Pi only, not every harness):
+What it adds to the helper's run:
 
-```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_pi_repairs_links_after_repo_moves SyncTest.test_pi_preserves_custom_paths
-```
-
-Preflight and wiring:
-
-```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest.test_bad_json_aborts_before_any_write SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist SyncTest.test_hooks_wired_once SyncTest.test_missing_hook_script_blocks_nothing
-```
+- Backups and linked parents: `test_backups_outside_home_do_not_collide`, `test_relative_config_backups_survive_multiple_runs`, `test_symlinked_parents_preserve_sources`.
+- Moving the repo and keeping what you own, for Pi only: `test_pi_repairs_links_after_repo_moves`, `test_pi_preserves_custom_paths`.
+- Preflight and wiring: `test_bad_json_aborts_before_any_write`, `test_git_config_failure_aborts_before_harness_writes`, `test_git_config_hooks_path_idempotent_and_mirrors_blocklist`, `test_hooks_wired_once`, `test_missing_hook_script_blocks_nothing`.
 
 Hook changes (`scripts/git_identity_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`):
 
@@ -66,8 +60,8 @@ The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `n
 
 | Harness | Installed and read back | Not proved |
 | --- | --- | --- |
-| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule pointing at REVIEW.md, a generated skill per command and agent per source agent, each with its name | that the plugin loads or the rule applies |
-| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each with the exact guarded command for an existing script in the scratch repo; every script a hook command names exists; user keys, servers and hooks kept | that a hook runs or enforces anything |
+| Antigravity | skill links in `$HOME/.agents/skills`; plugin name, MCP config, always-on rule with the text of `AGENTS.md` and a pointer to REVIEW.md, a generated skill per command and agent per source agent, each with its name | that the plugin loads or the rule applies |
+| Claude Code | a link per skill, command, agent and workflow, and for `AGENTS.md`, `CLAUDE.md`, `REVIEW.md` and `RTK.md`; probe in `.claude.json`; in `settings.json`, the identity hook on `SessionStart` and on `PreToolUse` for Bash and the secret mention hook on `UserPromptSubmit`, each as exactly one `command` hook with the guarded command for an existing script in the scratch repo; every script a hook command names exists; user keys, servers and hooks kept | that a hook runs or enforces anything |
 | Codex | skill links; `AGENTS.md` link; the full-review policy file readable | that Codex follows the invocation policy |
 | Pi | skill, `AGENTS.md` and `prompts` links; probe under `mcpServers` | prompt discovery or MCP startup |
 | OpenCode | a link per skill and command and the `AGENTS.md` link; probe under `mcp.servers` | that the config is accepted or the command runs |

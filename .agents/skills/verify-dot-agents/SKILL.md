@@ -19,7 +19,7 @@ uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-ag
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
 
-With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. If the source has no `sync.sh` or lacks one of the copied directories, the run is exit 2, so check whether the change removed it:
+With Git, the helper refuses uncommitted or untracked changes in what it copies, so commit first, or export the working tree and run the command from the export. An export has no commit, so the evidence says `unknown (export)` and identifies the source by content hash. A file that only your global gitignore hides counts as untracked too: remove it or use the export. To export the working tree and run from the export:
 
 ```bash
 copy=$(mktemp -d) &&
@@ -27,6 +27,8 @@ git ls-files -coz --exclude-standard | tar --null --no-recursion -T - -cf - | ta
 cd "$copy" &&
 uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
 ```
+
+If the source has no `sync.sh` or lacks one of the copied directories, the run is exit 2, so check whether the change removed it.
 
 ## Doctor
 
@@ -48,6 +50,8 @@ On failure, keep the first evidence directory and run the command once more to r
 
 The first line of stdout is `evidence: <dir>`, for every run that got as far as creating its run directory. `<dir>/report.json` holds the verdict per feature ID, the source identity, and for each step the command, exit code, counts of output lines per kind and expected against actual observations. It holds logical paths only (`$HOME`, `$REPO`, ...) and never raw output, config or environment. The run directory is under `TMPDIR`: copy the report elsewhere if it must survive cleanup of `/tmp`. Do not commit it.
 
+A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files) or `negative` (malformed config).
+
 In your report give the command, the exit code, the evidence path, the failed checks, and say that no harness client was run.
 
 ## Cleanup
@@ -58,21 +62,23 @@ The helper removes its own scratch state, also after a failure, Ctrl-C or SIGTER
 
 Take the skill and helper from the trusted base and run the PR's code only in the networkless runner. If you cannot (no Docker, no image, no copy of this skill on the base), report **NOT TESTED** and why. Never fall back to the host.
 
+Work from a checkout of the base branch, never with the PR checked out: this skill, the runner file and the Git hooks would then be the PR's.
+
 The image is `full-review-runner:py3.12`. Build it from the trusted runner file if `docker image inspect full-review-runner:py3.12` fails:
 
 ```bash
 docker build -t full-review-runner:py3.12 -f ~/.claude/skills/full-review/references/runner.Dockerfile ~/.claude/skills/full-review/references
 ```
 
-Fetch both commits, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host:
+Fetch both commits with `git -c core.hooksPath=/dev/null fetch`, then run this from the repo root. The base is the tip of the PR's base branch. The candidate's export leaves out `.agents` and `.claude`, so it cannot plant a linked parent where the trusted helper goes, and it reads Git attributes from an empty tree (Git 2.41 or newer), so the PR's `.gitattributes` can't drop or rewrite files or run a filter of yours on the host. Git hooks are off, because `./sync.sh` points them at files in the checkout:
 
 ```bash
 candidate=<candidate SHA> base=<base SHA>
-export=$(mktemp -d) out=$(mktemp -d) index=$(mktemp -d)/index
+export=$(mktemp -d) out=$(mktemp -d) index=$(mktemp -d)/index code=2
 if git cat-file -e "$base:.agents/skills/verify-dot-agents/verify.py" &&
-  GIT_INDEX_FILE=$index git read-tree "$candidate" &&
-  GIT_INDEX_FILE=$index git ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
-    GIT_INDEX_FILE=$index git --attr-source="$(git hash-object -t tree /dev/null)" checkout-index -z --stdin --prefix="$export/" &&
+  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null read-tree "$candidate" &&
+  GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null ls-files -z -- sync.sh scripts .githooks skills commands agents instructions workflows mcp.json ruff.toml |
+    GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$(git hash-object -t tree /dev/null)" checkout-index -z --stdin --prefix="$export/" &&
   git archive "$base" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
   docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
@@ -80,10 +86,15 @@ then
     uv run --offline --no-config --no-project python -I .agents/skills/verify-dot-agents/verify.py
   code=$?
   if [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
-  else echo "exit=$code TAMPERED: read nothing under $out"; fi
+  else echo "exit=$code TAMPERED: read nothing under $out"; code=1; fi
 else echo "NOT TESTED: no export, or no copy of this skill on the base"; fi
+(exit "$code")
 ```
 
-Read nothing under `$out` before that check has passed. The PR's code can write there, so a link or any other special entry means tampered: a read on the host could follow it to one of your files.
+Take the verdict only from the recipe's exit status, which the last line also prints as `exit=`: 0, 1 and 2 as in the table above, 1 for tampered, 2 for NOT TESTED. Any other code means that the container failed: report NOT TESTED with that code.
+
+The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
+
+To run the focused tests of the feature map, replace the last line of the `docker run` command with `uv run --offline --no-config --no-project python scripts/test_sync.py <tests>`.
 
 The printed `/out/...` evidence path is the same path under `$out` on the host.

@@ -33,6 +33,10 @@ PROBE = {"command": "false", "args": ["local"]}
 FIXTURE = "zz-verify-probe"
 IDS = ["preview", "install", "repeat", "add", "prune", "preflight"]
 SKILL_DIRS = ["home/.agents/skills", "claude/skills", "codex/skills", "pi/skills", "home/.config/opencode/skills"]
+SEEDED_DIRS = [
+    *SKILL_DIRS, "claude", "claude/commands", "claude/agents", "claude/workflows", "codex", "pi",
+    "home/.config/opencode", "home/.config/opencode/commands", "home/.gemini/config", "home/.gemini/config/plugins",
+]
 USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
@@ -302,12 +306,11 @@ def prepare(base, files, canaries):
 
 
 def seed(base, canaries):
-    for d in SKILL_DIRS:
-        (base / d).mkdir(parents=True)
+    for d in SEEDED_DIRS:
+        (base / d).mkdir(parents=True, exist_ok=True)
         (base / d / "user-notes.txt").write_text(canaries["file"])
         (base / d / "user-dangling").symlink_to(base / "outside" / "missing")
     for rel, entries in USER_JSON.items():
-        (base / rel).parent.mkdir(parents=True, exist_ok=True)
         (base / rel).write_text(json.dumps({"userKey": canaries["key"], **entries}))
 
 
@@ -320,9 +323,9 @@ def contains(have, want):
 
 
 def lost_seeds(base, canaries):
-    lost = [f"{d}/user-notes.txt" for d in SKILL_DIRS if text(base / d / "user-notes.txt") != canaries["file"]]
+    lost = [f"{d}/user-notes.txt" for d in SEEDED_DIRS if text(base / d / "user-notes.txt") != canaries["file"]]
     target = str(base / "outside" / "missing")
-    lost += [f"{d}/user-dangling" for d in SKILL_DIRS if link(base / d / "user-dangling") != target]
+    lost += [f"{d}/user-dangling" for d in SEEDED_DIRS if link(base / d / "user-dangling") != target]
     lost += [rel for rel, entries in USER_JSON.items()
              if not contains(load(base / rel), {"userKey": canaries["key"], **entries})]
     return [logical(x) for x in lost]
@@ -330,7 +333,7 @@ def lost_seeds(base, canaries):
 
 def doctor(base, files):
     env, repo = child_env(base), base / "repo"
-    rec = record("doctor", command="./sync.sh --help")
+    rec = record("doctor", command="./sync.sh --help", state=base.name)
     paths = [repo] + [Path(env[k]) for k in ("HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
                                              "PI_CODING_AGENT_DIR", "DOT_AGENTS_BLOCKLIST")]
     check(rec, "isolated paths are real paths under this run", True,
@@ -364,7 +367,7 @@ def step(base, ident, args, want=0):
     for line in (out + err).splitlines():
         if line.strip():
             lines[next((k for k, pattern in KINDS if re.match(pattern, line)), "unrecognised")] += 1
-    rec = record(ident, command=" ".join(["./sync.sh", *args]), exit=code,
+    rec = record(ident, command=" ".join(["./sync.sh", *args]), state=base.name, exit=code,
                  lines={k: n for k, n in lines.items() if n or k == "unrecognised"})
     check(rec, "exit code", want, "timeout" if code is None else code)
     if code != want:
@@ -420,10 +423,11 @@ def check_install(base, rec):
         ("secret_mention_hook.py", "UserPromptSubmit", None),
     ):
         path = shlex.quote(str(repo / "scripts" / script))
-        command = f"test ! -f {path} || python3 {path}"  # a missing script must not block the client
+        # a missing script must not block the client
+        hook = {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
         check(rec, f"Claude settings run {script} on {event}" + (f" for {matcher}" if matcher else ""), True,
               (repo / "scripts" / script).is_file()
-              and any(h.get("command") == command
+              and any(h == hook
                       for e in hooks.get(event, [])
                       if e.get("matcher") in ((matcher,) if matcher else (None, "", "*"))
                       for h in e.get("hooks", [])))
@@ -433,6 +437,10 @@ def check_install(base, rec):
           sorted(logical(Path(p).relative_to(base)) for p in named if not Path(p).is_file()))
 
     rule = text(plugin / "rules/AGENTS.md")
+    # The installer rewords the run_in_background line for Antigravity.
+    lost = [n for n, line in enumerate(text(repo / "instructions/AGENTS.md").strip().splitlines(), 1)
+            if line not in rule.splitlines() and "run_in_background" not in line]
+    check(rec, "AGENTS.md lines missing from the Antigravity rule", [], lost)
     for what, ok in {
         "Antigravity plugin name is dot-agents": load(plugin / "plugin.json", "name") == "dot-agents",
         "Antigravity MCP config has the probe": load(plugin / "mcp_config.json", "mcpServers") == {"probe": PROBE},
@@ -466,7 +474,6 @@ def check_install(base, rec):
 
 def fresh(base, _canaries):
     rec, _, _ = step(base, "install", [])
-    rec["state"] = "no config files before the sync"
     check_install(base, rec)
 
 
@@ -487,6 +494,11 @@ def positive(base, canaries):
     check(preview, "lines planned or installed but not both", 0, len(planned ^ planned_or_done(out, "  ")))
     FULLY_CHECKED.add("preview")
     check_install(base, rec)
+    saved = {p.name: load(p) for p in (base / "home/.dot-agents-backup").rglob("*.json")}
+    check(rec, "rewritten config files without a backup of the original", [],
+          [logical(rel) for rel, entries in USER_JSON.items()
+           if not rel.endswith("skills.json")  # the install has no reason to rewrite this one
+           and saved.get(Path(rel).name) != {"userKey": canaries["key"], **entries}])
     kept(rec)
     FULLY_CHECKED.add("install")
 
@@ -546,7 +558,7 @@ def scenario(drive, idents, base, canaries):
         pass
     except Exception as e:
         done = [r["feature"] for r in STEPS if r["feature"] in idents]
-        check(record(done[-1] if done else idents[0]), "helper could not read the result", "no error", type(e).__name__)
+        check(record(done[-1] if done else idents[0], state=base.name), "helper could not read the result", "no error", type(e).__name__)
 
 
 def verify(state, canaries):
@@ -704,7 +716,7 @@ def main():
         print(f"{ident:10} {result}")
     for rec in STEPS:
         for what in failed(rec):
-            print(f"FAIL {rec['feature']}: {what}")
+            print(f"FAIL {rec['feature']}{' (' + rec['state'] + ')' if 'state' in rec else ''}: {what}")
     for path in left:
         print(f"LEFTOVER {path}")
     print(f"verdict: {overall}")
