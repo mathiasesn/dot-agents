@@ -85,7 +85,8 @@ def main():
     if not isinstance(data, dict):
         return
     cmd = str((data.get("tool_input") or {}).get("command") or "").replace("\\\n", "")
-    if not GATED.match(re.sub(r"""["'\\]""", "", cmd)):  # --sub"mit" is still --submit
+    text = re.sub(r"""["'\\]""", "", cmd)  # --sub"mit" is still --submit
+    if "round" not in text or "submit" not in text or not GATED.match(text):  # GATED alone is quadratic in imports
         return
     parts = []
     try:

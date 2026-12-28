@@ -192,7 +192,7 @@ def smoke():
     edited_desc = '## Summary\nEdited directly on GitHub after review submission.\n'
     set_fault({'edit_desc_after_submit': edited_desc})
     res = run('post', '--submit', *files, digest, expected=1)
-    assert 'Submitted review:' in res.stdout and 'the description changed on GitHub since gather' in res.stdout
+    assert 'Submitted review:' in res.stdout and 'the description changed on GitHub since this edit was drafted' in res.stdout
     assert json.loads(store.read_text())['review']['state'] == 'COMMENTED'
     assert len(review_log.read_text().splitlines()) == 1
     assert mutations(gh_log) == ['addPullRequestReview', 'addPullRequestReviewThreadReply', 'submitPullRequestReview']

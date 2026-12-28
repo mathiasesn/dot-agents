@@ -65,7 +65,7 @@ SUBMIT_DRIFT = (
     f'Run post without --submit to inspect and submit manually in GitHub, or {WAY_OUT} before running gather again.'
 )
 DESCRIPTION_DRIFT = (
-    'NOT READY: the PR description changed on GitHub since gather. Nothing submitted. Run gather, redo only "=== description" on the current one, '
+    'NOT READY: the PR description changed on GitHub since this edit was drafted. Nothing submitted. Run gather, redo only "=== description" on the current one, '
     'then run check and get fresh approval.'
 )
 EDITS = """query($owner:String!,$repo:String!,$n:Int!,$endCursor:String){repository(owner:$owner,name:$repo){
@@ -520,7 +520,7 @@ def say_unfinished(old, reviews, is_open=True):
         how = f'Run check and post{or_submit} again'
         desc_note = ('A revised === description needs fresh approval for post --submit, or can be settled manually in GitHub and dropped.'
                      if or_submit else 'Only a description the user settled themselves can go.')
-        print(f'UNFINISHED: the review is out, but post did not finish the round. {how} with this draft, word for word but '
+        print(f'UNFINISHED: the review is out, but post did not finish the round. {how} with this draft, word for word (but redo === description if it changed on GitHub since), '
               f"without the quote marks:\n{saved_draft(old['submitted']['text'], replies=False)}\n{desc_note}"
               + (' For a new reply, finish this first, then run gather again for a second review.' if is_open else ''))
     elif old.get('by_hand') and not is_open:
@@ -687,6 +687,7 @@ def gather(arg, dest):
                 'done': nothing,  # else a commit made after this would count as the round's own
                 'declined': bool(held) and all(sha in confirmed for sha, _ in held),
                 'stage_only': stage_only(old),
+                'drafted_on': old.get('drafted_on') or {},
                 **{k: old.get(k) for k in ('pending', 'creating', 'text', 'by_hand')}})
     # All sessions must see the same atomic replacements, not independent copies of pending IDs.
     if os.path.realpath(path) != checkpoint:
@@ -924,8 +925,16 @@ def unsent_problems(state, reviews):
     return []
 
 
+def text_key(text):
+    return hashlib.sha256(same(text).encode()).hexdigest()
+
+
 def description_moved(state, rest, body):
-    return 'description' in rest and same(body) not in (same(state['pr']['body']), same(rest['description']))
+    """The live description is neither the drafted one nor the one the draft was written on: gather alone does not make an old draft current."""
+    if 'description' not in rest or same(body) == same(rest['description']):
+        return False
+    gathered = text_key(state['pr']['body'])
+    return text_key(body) != gathered or state.get('drafted_on', {}).get(text_key(rest['description']), gathered) != gathered
 
 
 def description_problems(state, rest, body, closed=False):
@@ -934,7 +943,7 @@ def description_problems(state, rest, body, closed=False):
     # A closed PR can be finished from a checkout that never had its commits.
     bad = lint('description', rest['description'], *([] if closed else ['--sha-check']))
     if description_moved(state, rest, body):
-        bad.append('the description changed on GitHub since gather: run gather again and redo the edit on the current one, or take "=== description" out if the user settles it themselves. '
+        bad.append('the description changed on GitHub since this edit was drafted: run gather again and redo the edit on the current one, or take "=== description" out if the user settles it themselves. '
                    'Leave the replies and the summary as they are. Show the revised description and ask again before posting')
     return bad
 
@@ -1460,12 +1469,17 @@ def main(argv):
         return gather(argv[1] if len(argv) == 3 else '', argv[-1])
     if argv[:1] == ['check'] and len(argv) == 3:
         state, replies, rest, _, digest = read(*argv[1:])
+        if 'description' in rest and (key := text_key(rest['description'])) not in state.setdefault('drafted_on', {}):
+            state['drafted_on'][key] = text_key(state['pr']['body'])
+            save(argv[1], state)  # before any request, so no other session's checkpoint is overwritten
         checked, branch = out('rev-parse', 'HEAD'), out('branch', '--show-current')
         ready = check(state, replies, rest, planned=checked)
         if ready:
             pr, now, target = ready
             if already_sent(state, replies, rest):
                 print('The review is already out: post only finishes the log and any description edit')
+            if stage_only(state):
+                print('note: this round is Stage-only: --submit will refuse it, so offer Stage only')
             loose = git('status', '--porcelain').stdout.rstrip()
             if loose:
                 print(f'Not committed, so not in the push:\n{loose}')

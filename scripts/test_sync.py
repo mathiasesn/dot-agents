@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -690,6 +691,11 @@ class AddressReviewPostHookTest(unittest.TestCase):
             out = self.run_hook(cmd)
             self.assertTrue(out, cmd)
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask", cmd)
+
+    def test_large_import_heavy_command_is_fast(self):
+        start = time.monotonic()
+        self.assertEqual(self.run_hook("cat > x.py <<'E'\n" + "import os\n" * 20_000 + "E"), "")
+        self.assertLess(time.monotonic() - start, 10)  # took far longer when every import rescanned the rest
 
     def test_preview_is_what_post_publishes(self):
         def reason(draft, cmd="python3 round.py post --submit pr-59.json draft.md tok"):

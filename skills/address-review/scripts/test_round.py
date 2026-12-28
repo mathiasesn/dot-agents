@@ -1136,9 +1136,11 @@ with tempfile.TemporaryDirectory() as tmp:
     text = go('gather', url, os.path.join(tmp, 'resume-description'))[1]
     assert 'UNFINISHED' in text and 'NOTHING TO DO' not in text and 'word for word' in text and '\n> Done\n' in text
     write('=== summary\nThe description\n=== description\nMine')
+    assert 'since this edit was drafted' in go('check', state, draft)[1]
+    write('=== summary\nThe description\n=== description\nMine, redone')
     code, text = go('check', state, draft)
     assert code == 0 and f"another review after {sent_reviews()[0]['html_url']}" in text
-    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine')
+    write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nMine, redone')
     assert 'another review' not in go('check', state, draft)[1]
     # A thread opened since then is not answered by that review, and is named.
     threads.append(two())
@@ -1360,10 +1362,11 @@ with tempfile.TemporaryDirectory() as tmp:
     write('=== reply T1\nFixed\n=== summary\nDone\n=== description\nNew desc')
     fail_on += ['interrupt']
     assert approved('post', state, draft)[0] == 6
-    before_check = open(state).read()
+    before_check = rnd.load(state)
     comments.append({'id': 77, 'user': {'login': 'ci[bot]', 'type': 'Bot'}, 'body': 'CI started', 'created_at': '2026-12-10T00:00:00Z'})
     code, text = go('check', state, draft)
-    assert code == 0 and 'already out' in text and 'note: new since gather, @ci' in text and open(state).read() == before_check
+    assert code == 0 and 'already out' in text and 'note: new since gather, @ci' in text
+    assert {**rnd.load(state), 'drafted_on': {}} == before_check  # check records only which description the draft was written on
     fail_on.append('pending once')  # only the final check sees the submission
     assert approved('post', state, draft)[0] == 1 and writes == ['addPullRequestReview', 'ThreadReply', 'manual submit']
     pr['body'] = 'New desc'
@@ -3066,6 +3069,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reviews[-1].update(state='COMMENTED', body=rnd.load(state)['text']['review_body'])
     pr['body'] = 'Edited on GitHub'
     go('gather', url, dest)
+    write(submit_full.replace('New body', 'Redone body'))
     code, text = go('post', '--submit', state, draft, token())
     assert code == 1 and 'Stage-only' in text and pr['body'] == 'Edited on GitHub', text
 
@@ -3116,6 +3120,49 @@ with tempfile.TemporaryDirectory() as tmp:
     # Discarding a second review does not unlock the first one, which was submitted by hand.
     rnd.save(state, {**rnd.load(state), 'pending': 'gone', 'by_hand': {'R1': {}}, 'stage_only': True})
     assert go('discard', state)[0] == 0 and rnd.load(state)['stage_only'] is True
+
+    # The description changed after some replies were staged: the rest is not staged either.
+    world(one(), two())
+    go('gather', url, dest)
+    write(both + '=== description\nNew body\n')
+    tok = token()
+    fail_on.append('denied')
+    assert 'FORBIDDEN' in exits(go, 'post', '--submit', state, draft, tok)
+    pr['body'] = 'Edited on GitHub'
+    writes.clear()
+    code, text = go('post', '--submit', state, draft, tok)
+    assert code == 1 and 'description changed on GitHub' in text and not writes, text
+
+    # Another gather does not make an old description draft current: it would undo somebody's edit.
+    for stop in ('desc refused', 'edit desc before submit', 'before check'):
+        world(one())
+        go('gather', url, dest)
+        write(submit_full)
+        if stop == 'before check':
+            pr['body'] = 'Their edit'
+            assert go('check', state, draft)[0] == 1
+        else:
+            tok = token()
+            fail_on.append(stop)
+            if stop == 'desc refused':
+                exits(go, 'post', '--submit', state, draft, tok)
+            else:
+                assert go('post', '--submit', state, draft, tok)[0] == 1
+        pr['body'] = 'Their edit'
+        go('gather', url, dest)
+        go('check', state, draft)
+        code, text = submit_post()
+        assert code == 1 and 'description changed on GitHub' in text and pr['body'] == 'Their edit', (stop, text)
+        write(submit_full.replace('New body', 'Their edit, and mine'))
+        assert go('post', '--submit', state, draft, token())[0] == 0 and pr['body'] == 'Their edit, and mine', stop
+
+    # check says when a round is Stage-only, before anyone is asked to approve a submit.
+    world(one())
+    go('gather', url, dest)
+    write(submit_full)
+    assert 'Stage-only' not in go('check', state, draft)[1]
+    assert go('post', state, draft, token())[0] == 6
+    assert 'Stage-only' in go('check', state, draft)[1]
 
     # A plain rerun after a failed description update does not lock out the approved --submit.
     world(one())
