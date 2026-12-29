@@ -752,14 +752,14 @@ class SyncTest(unittest.TestCase):
         suite_stub = self.repo / "scripts" / "check.sh"
 
         def guarded(script):
-            path = shlex.quote(str(self.repo / "scripts" / script))
-            return f"test ! -f {path} || python3 {path}"
+            path = shlex.quote(str(self.repo.resolve() / "scripts" / script))
+            return {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
 
         managed = [
-            ("SessionStart", None, "command", guarded("git_identity_hook.py")),
-            ("PreToolUse", "Bash", "command", guarded("git_identity_hook.py")),
-            ("PreToolUse", "Bash", "command", guarded("address_review_post_hook.py")),
-            ("UserPromptSubmit", None, "command", guarded("secret_mention_hook.py")),
+            ("SessionStart", None, guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("address_review_post_hook.py")),
+            ("UserPromptSubmit", None, guarded("secret_mention_hook.py")),
         ]
         for name in ("fresh", "seeded"):
             home = self.home / name
@@ -802,7 +802,7 @@ class SyncTest(unittest.TestCase):
                     self.assertEqual({event: len(groups) for event, groups in hooks.items()},
                                      {"SessionStart": 1, "PreToolUse": 2, "UserPromptSubmit": 1})
                     self.assertCountEqual(
-                        [(event, group.get("matcher"), h["type"], h["command"])
+                        [(event, group.get("matcher"), h)
                          for event, groups in hooks.items() for group in groups for h in group["hooks"]],
                         managed)
 
