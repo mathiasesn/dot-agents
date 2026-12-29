@@ -118,7 +118,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 
 | Skill | What it does |
 |---|---|
-| [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run. [Its script](skills/full-review/references/contributions.md) shows which reviewers found verified bugs alone |
 | [`blast-radius`](skills/blast-radius/SKILL.md) | Finds what a change could break outside its diff, and proves the one fact that makes it safe (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vets a performance number with seven questions before you report or act on it (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |

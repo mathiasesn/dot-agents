@@ -5,7 +5,7 @@ Usage: contributions.py record --dir DIR < run.json
        contributions.py report [--decisions PATH] [--runs FILE ...]
 
 record writes one private run file into DIR. report reads only the files named and
-prints aggregate counts. All input is untrusted: no value from it is ever printed.
+prints aggregate counts.
 """
 
 import argparse
@@ -50,7 +50,6 @@ def fail(message):
 
 
 def parse(data):
-    """Raises ValueError or RecursionError on anything that is not UTF-8 JSON."""
     return json.loads(data.decode("utf-8"))
 
 
@@ -68,15 +67,10 @@ def positive(value, field):
 
 
 def is_amount(value):
-    # The upper bound rejects infinity and ints too large for a float. NaN fails both comparisons.
     return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
 def validate(data, stored):
-    """Return (allowlisted record with findings keyed by id, ids dropped as conflicting).
-
-    stored: data is a run file, not record input. Raises ValueError naming the field.
-    """
     if not isinstance(data, dict):
         raise ValueError("record")
     if stored and (type(data.get("version")) is not int or data["version"] != 1):
@@ -218,7 +212,6 @@ def read_lines(path, option):
 
 
 def load_runs(paths):
-    """Return ({run_id: record}, Counter of malformed, replayed and conflicting)."""
     versions, counts = {}, Counter()
     for path in paths:
         try:
@@ -237,7 +230,6 @@ def load_runs(paths):
 
 
 def load_decisions(path):
-    """Return (usable rows, Counter of rows, malformed, replayed and conflicting)."""
     plain, by_id, counts = [], {}, Counter()
     for line in read_lines(path, "--decisions"):
         if not line.strip():
@@ -269,7 +261,6 @@ def load_decisions(path):
 
 
 def reporters(record, finding):
-    """The finding's reviewers, or none when the attribution cannot be trusted."""
     names = finding["raised_by"]
     complete = all(record["reviewers"].get(name, {}).get("state") in COMPLETED for name in names)
     return names if complete else []
@@ -284,7 +275,6 @@ def incomplete(record):
 
 
 def tally(findings):
-    """Count [(finding, reporters)] by the summary and table column names."""
     counts = Counter()
     for finding, who in findings:
         counts["Merged"] += 1
@@ -361,26 +351,22 @@ def label(row, key, allowed):
     return value if value in allowed else "other"
 
 
-def exact(row, key, shown):
-    """A value to compare, never to print: two unrecognised values both show as "other"."""
+def comparable(row, key, shown):
     return json.dumps(row[key], sort_keys=True) if shown == "other" else shown
 
 
 def decision_label(row):
-    """Return (disposition to compare, label the tables show)."""
     if row.get("decision") == "fix":
         return "applied", "applied (legacy fix)"
-    # address-review logs a deferral as "skipped". Its bot status rows defer nothing.
     if row.get("mode") == "address" and row.get("decision") == "skipped" and row.get("category") != "status":
         return "deferred", "deferred"
     decision = label(row, "decision", DECISIONS)
     if decision == "applied" and row.get("mode") == "ship" and row.get("via") in ("auto", "asked"):
         return decision, f"applied ({row['via']})"
-    return exact(row, "decision", decision), decision
+    return comparable(row, "decision", decision), decision
 
 
 def source_names(row):
-    """The recognised reviewer keys of a decision row, "other source" for the rest."""
     sources = row.get("sources")
     if not isinstance(sources, list) or not sources:
         sources = [row["source"]] if row.get("source") else []
@@ -392,7 +378,6 @@ def source_names(row):
 
 
 def resolve(refs, index):
-    """The keys of the findings a row's review_refs name, or None unless every ref resolves."""
     if not isinstance(refs, list) or not refs:
         return None
     keys = set()
@@ -407,7 +392,6 @@ def resolve(refs, index):
 
 
 def decision_lines(rows, runs):
-    """Return (report lines, Counter of unlinked, unresolved, replayed and conflicting)."""
     index = {
         (run_id, f["number"]): reporters(record, f)
         for run_id, record in runs.items()
@@ -440,8 +424,8 @@ def decision_lines(rows, runs):
         usable["run and finding link"] += 1
         for key in keys:
             dispositions.setdefault(key, set()).add(disposition)
-        versions = linked.setdefault((keys, exact(row, "mode", mode), disposition), set())
-        version = (mode, decision, severity, exact(row, "severity", severity))
+        versions = linked.setdefault((keys, comparable(row, "mode", mode), disposition), set())
+        version = (mode, decision, severity, comparable(row, "severity", severity))
         counts["replayed"] += version in versions
         versions.add(version)
         if len(versions) > 1:
