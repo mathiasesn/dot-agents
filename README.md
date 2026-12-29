@@ -183,6 +183,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
+├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
@@ -453,7 +454,10 @@ client loaded or ran anything.
 | **CI** | Requires SkillEvaluator Tier 1 for every top-level skill on PRs and pushes to `main` |
 | **Verification report** (CI) | Lists in a PR's Actions summary which files that define or approve "passing" changed. Not a check |
 
-Run the full suite locally with `./scripts/check.sh`.
+Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
+fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
+one. It does not show that a model follows `/ship-spec`; see
+[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 <details>
 <summary><b>How the blocklist works</b></summary>
