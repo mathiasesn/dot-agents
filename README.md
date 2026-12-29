@@ -239,7 +239,7 @@ one from each harness's own config.
 > changes what your agents read next, committed or not. Keep that checkout on code you have
 > accepted, edit in a separate worktree, and never run a real `./sync.sh` from that worktree: it
 > repoints your setup, and it writes `core.hooksPath` and the blocklist mirror into the Git
-> directory all worktrees share. A different `HOME` or `--only` does not stop those Git writes.
+> directory all worktrees share. Those Git writes can still happen with a different `HOME` or `--only`.
 
 <details>
 <summary><b>🧪 Compare a change with the accepted version in two temporary homes</b></summary>
@@ -353,8 +353,9 @@ echo "scratch: $root"
 EOF
 ```
 
-`OK` means each home links only to its own export. It says nothing about how an agent behaves with
-the change. Compare the two hook lists yourself: a hook that only one side registers is listed, not
+`OK` means the `plan-task` links and the Claude Code hook paths stay in their own export, and a second
+sync changes nothing. It doesn't cover your real `mcp.json` (the example uses a dummy) or the Git hooks
+in `.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook lists yourself: a hook that only one side registers is listed, not
 treated as a failure. If both SHAs are the same, it only shows that the two homes are separate. The
 scratch directory is disposable: never sync it into your normal home.
 
