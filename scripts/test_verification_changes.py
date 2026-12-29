@@ -465,6 +465,14 @@ class ReporterTest(Repo):
             ("a\nVerification change: reason=coverage-expansion; previous-check=not-rerun\nb",
              said("coverage expansion", "not rerun")),
             ("Verification change: reason=test-correction; previous-check=unknown", said("test correction", "unknown")),
+            (f"<!--\n{good}\n-->", UNKNOWN),
+            (f"<!--\n{good}", UNKNOWN),
+            (f"```text\r\n{good}\r\n```\r\n", UNKNOWN),
+            (f"~~~\n{good}\n```\n~~~", UNKNOWN),
+            (f"```\n{good}", UNKNOWN),
+            (f"    {good}", UNKNOWN),
+            (f"\t{good}", UNKNOWN),
+            (f"<!-- {good} -->\n```\n{good}\n```\n{good}", said("test correction", "passed")),
             (None, UNKNOWN),
             ("", UNKNOWN),
             ("CANARY", UNKNOWN),
@@ -604,6 +612,21 @@ class ReporterTest(Repo):
         rows.append(("uv option values", {check: "uv run -q --script a.py\n"},
                      {check: "uv run -q --python 3.12 --with pyyaml --script a.py\n"},
                      {"Files touched": [entry(modified)]}))
+        marker = "uv run -q --with 'tomli; python_version < \"3.11\"'"
+        for call in (f"{marker} python3 a.py", f"{marker} --script a.py", "python3.11 -I a.py", "python3 -W error a.py",
+                     "if ! python3 a.py; then exit 1; fi", 'python3 "a.py"', "uv run --with x#y python a.py"):
+            rows += [(f"still called: {call}", {check: "python3 a.py\n"}, {check: call + "\n"},
+                      {"Files touched": [entry(modified)]}),
+                     (f"call removed: {call}", {check: call + "\n"}, {check: "true\n"},
+                      {"Observations": [entry(modified, GONE + "`a.py`")]})]
+        rows.append(("a script as an argument of another one", {check: "uv run -q --script a.py\n"},
+                     {check: "uv run -q other.py --script a.py\n"},
+                     {"Observations": [entry(modified, GONE + "`a.py`", "new invocation: `other.py`")]}))
+        broken = "evals/b/evals.json"
+        rows.append(("unreadable files are observations", {check: "run_py a.py\n", broken: evals({"id": "a"})},
+                     {check: b"true # \xff\n", broken: "{"},
+                     {"Observations": [entry(f"modified · evaluations · `{broken}`", "details unavailable"),
+                                       entry(modified, "details unavailable")]}))
         target = "evals/ship-spec/tests/check_cases.py"
         for call in ("uv run --offline --no-config --no-project --python '>=3.11' python -I", "python3 -I"):
             without, having = {check: "true\n"}, {check: f"true\n  {call} {target} --token CANARY\n"}
@@ -753,6 +776,24 @@ class ReporterTest(Repo):
                 self.assertEqual([bullet for bullet, _ in out["Changed expectations"]],
                                  [f"modified · evaluations · `{p}`" for p in large])
                 self.assertEqual(out["Files touched"], [entry(f"modified · checks · `{p}`") for p in small])
+        with self.subTest("details use the room that earlier files left"):
+            gone = [f"scripts/test_{i:03}{'x' * 30}.py" for i in range(250)]
+            path = "evals/demo/evals.json"
+            fork, head = self.pair(
+                {path: evals(*({"id": str(i), "expected_output": "a"} for i in range(20))), **dict.fromkeys(gone, "a\n")},
+                {path: evals(*({"id": str(i), "expected_output": "b"} for i in range(20))), **dict.fromkeys(gone)})
+            out = self.report(fork, head)
+            self.assertEqual(len(out["Observations"]), 250)
+            self.assertEqual([len(items) for _, items in out["Changed expectations"]], [20])
+        for pad in range(0, 80, 20):  # the cut line is 20 bytes, so one of these needs its last byte
+            with self.subTest("room for the cut line", pad=pad):
+                later = f"scripts/test_{'x' * pad}.py"
+                calls = "".join(f"run_py {i:03}.py\n" for i in range(600))
+                fork, head = self.pair({"scripts/check.sh": calls, later: "a\n"}, {"scripts/check.sh": "true\n", later: "b\n"})
+                out = self.report(fork, head)
+                self.assertNotIn("omitted", out)
+                self.assertIn("details omitted", out["Observations"][0][1])
+                self.assertEqual(out["Files touched"], [entry(f"modified · checks · `{later}`")])
         with self.subTest("the whole budget is used before a file is omitted"):
             paths = [f"scripts/test_{i:03}{'x' * 20}.py" for i in range(491)]  # a report of 32564 bytes
             fork, head = self.pair(dict.fromkeys(paths, "a\n"), dict.fromkeys(paths, "b\n"))
