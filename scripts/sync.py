@@ -330,6 +330,14 @@ class Syncer:
             raise e
         print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
 
+    def _denied(self, path: Path) -> bool:
+        try:
+            raise_denied(path)
+        except PermissionError as e:
+            self._skip_denied(path, e)
+            return True
+        return False
+
     def _can_inspect(self, path: Path, *, follow_symlinks: bool = False) -> bool:
         try:
             path.stat() if follow_symlinks else path.lstat()
@@ -575,12 +583,8 @@ class Syncer:
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
             if self._is_broken_link(link):
-                if check_denied:
-                    try:
-                        raise_denied(link)
-                    except PermissionError as e:
-                        self._skip_denied(link, e)
-                        continue
+                if check_denied and self._denied(link):
+                    continue
                 target = Path(os.readlink(link))
                 if (
                     target.is_absolute()
@@ -913,12 +917,8 @@ class Syncer:
         # Keep AGENTS.md and prompts links for fresh machines too.
         for dst, src in self.file_links("pi"):
             # Preview only: a denied target says nothing about a moved checkout or ownership.
-            if self.dry_run:
-                try:
-                    raise_denied(dst)
-                except PermissionError as e:
-                    self._skip_denied(dst, e)
-                    continue
+            if self.dry_run and self._denied(dst):
+                continue
             if self.pi_relocated(dst, src, old_roots):
                 raise_denied(dst)
                 self.ensure_symlink(dst, src)
