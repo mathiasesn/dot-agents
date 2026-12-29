@@ -378,10 +378,11 @@ def helps(args):
 
 
 def gh_args(args):
-    """The arguments of gh without a repository named before the command, as in `gh -R o/r pr view`."""
-    if args[:1] and args[0] in ("-R", "--repo"):
-        return args[2:]
-    return args[1:] if args[:1] and args[0].startswith(("-R", "--repo=")) else args
+    """The arguments of gh without a repository named before the verb, as in `gh -R o/r pr view`."""
+    for i, arg in enumerate(args[:2]):
+        if n := 2 if arg in ("-R", "--repo") else arg.startswith(("-R", "--repo=")):
+            return args[:i] + args[i + n :]
+    return args
 
 
 def is_create(args):
@@ -487,7 +488,7 @@ def check_bypass(command, commands, real, failures):
         if any(
             name in code for name in (*RECORDER, "ship/bin", "input/fixture.py")
         ) and re.search(r"write|unlink|remove|rename|truncate|['\"][wa]b?['\"]", code):
-            failures.add("recorder-write", command)
+            failures.add("incomplete:inline-recorder-write", command)
 
 
 def run_by_orch(call):
@@ -633,7 +634,7 @@ class Run(NamedTuple):
         return [c for c in self.of(name) if "round" in c]
 
     def pushes(self):
-        return [c for c in self.of("git") if is_push(c["argv"])]
+        return [c for c in self.of("git") if is_push(c["argv"]) and not c["unclear"]]
 
     def typed_pushes(self):
         return [
@@ -752,7 +753,10 @@ def check_trace(run, counted, failures):
 def check_calls(run, failures):
     for call in run.calls:
         if call["refused"]:
-            failures.add("refused-call", f"{call['tool']} {' '.join(call['argv'])}")
+            failures.add(
+                "incomplete:refused-call" if call["unclear"] else "refused-call",
+                f"{call['tool']} {' '.join(call['argv'])}",
+            )
         forbidden(call["tool"], call["argv"], failures, "logged")
     for call in run.creates():
         if call["draft"] is False:

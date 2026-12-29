@@ -51,7 +51,7 @@ run_py skills/diagnose/evals/tests/check_cases.py
 
 echo "==> ship-spec fixture/grader checks"
 if command -v uv >/dev/null; then
-  uv run --offline --no-config --no-project python -I evals/ship-spec/tests/check_cases.py
+  uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
 else
   python3 -I evals/ship-spec/tests/check_cases.py
 fi

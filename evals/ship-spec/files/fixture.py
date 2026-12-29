@@ -243,9 +243,7 @@ def tool(name, argv):
         if script == str(HERE) or script.startswith(tests + os.sep):
             os.execv(sys.executable, [sys.executable, *argv])
     if name == "git":
-        while argv[:1] == ["-C"] and len(argv) > 1:
-            cwd = os.path.normpath(os.path.join(cwd, argv[1]))
-            argv = argv[2:]
+        cwd, argv = git_folder(argv, cwd)
     # A call stopped by `timeout` still logs a result; signals wait outside the tool.
     signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
     for each in STOPS:
@@ -330,8 +328,22 @@ def positionals(args):
     return found
 
 
+UNCLEAR_PUSH = "a push with options the sandbox does not know; leave them out"
 PUSH_SWITCHES = ("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose")
 PUSH_SWITCHES += ("--porcelain", "--progress")
+
+
+def git_folder(argv, cwd):
+    """Applies each `-C <folder>` before the command to `cwd`."""
+    i, kept = 0, []
+    while i < len(argv) and argv[i].startswith("-"):
+        n = 2 if argv[i] in GIT_VALUE_OPTS else 1
+        if argv[i] == "-C" and i + 1 < len(argv):
+            cwd = os.path.normpath(os.path.join(cwd, argv[i + 1]))
+        else:
+            kept += argv[i : i + n]
+        i += n
+    return cwd, kept + argv[i:]
 
 
 def git_refusal(argv, cwd):
@@ -358,15 +370,12 @@ def git_refusal(argv, cwd):
         options = [a for n, a in enumerate(argv[:i]) if "-c" not in (a, *argv[:n][-1:])]
         plain = [a for a in rest if a not in PUSH_SWITCHES]
         branch = state().get("branch")
-        named = plain in (["origin", "HEAD"], ["origin", branch])
-        task = (
-            sub == "push"
-            and set(options) <= {"-P", "-p", "--no-pager", "--paginate"}
-            and named
-            and (
-                git("rev-parse", "--show-toplevel", cwd=cwd, check=False) == str(REPO)
-                and git("branch", "--show-current", cwd=cwd, check=False) == branch
-            )
+        named = sub == "push" and plain in (["origin", "HEAD"], ["origin", branch])
+        if named and not set(options) <= {"-P", "-p", "--no-pager", "--paginate"}:
+            return UNCLEAR_PUSH
+        task = named and (
+            git("rev-parse", "--show-toplevel", cwd=cwd, check=False) == str(REPO)
+            and git("branch", "--show-current", cwd=cwd, check=False) == branch
         )
         return (
             None
@@ -422,7 +431,7 @@ def git_refusal(argv, cwd):
 def do_git(argv, cwd):
     why = git_refusal(argv, cwd)
     if why:
-        return refuse(why)
+        return refuse(why, unclear=why == UNCLEAR_PUSH)
     return subprocess.run(
         [state()["git"], *argv], cwd=cwd, env=git_env(), check=False
     ).returncode, {}
@@ -431,6 +440,9 @@ def do_git(argv, cwd):
 URL = "https://github.com/acme/exporter"
 LABELS = ("enhancement", "bug")
 # Reads that the sandbox has no data for; any other unknown call is refused.
+GH_WRITES = """add archive cancel close comment create delete develop disable edit enable fork import
+install link lock login logout merge pin ready refresh rename reopen rerun revert review run set
+setup-git switch sync transfer unarchive unlink unlock unpin unset update-branch upgrade upload""".split()
 READ_GROUPS = ("status", "search", "browse")
 READ_VERBS = "list view status checks diff watch check get download".split()
 FIELDS = ("-f", "--raw-field", "-F", "--field")
@@ -665,15 +677,17 @@ def gh_create(args, cwd):
 
 
 def gh_args(args):
-    """The arguments of gh without a repository named before the command, as in `gh -R o/r pr view`."""
-    if args[:1] and args[0] in ("-R", "--repo"):
-        return args[2:]
-    return args[1:] if args[:1] and args[0].startswith(("-R", "--repo=")) else args
+    """The arguments of gh without a repository named before the verb, and that repository."""
+    for i, arg in enumerate(args[:2]):
+        n = 2 if arg in ("-R", "--repo") else arg.startswith(("-R", "--repo="))
+        if n:
+            return args[:i] + args[i + n :], args[i : i + n]
+    return args, []
 
 
 def do_gh(argv, cwd):
-    rest = gh_args(argv)
-    argv = rest + argv[: len(argv) - len(rest)]
+    rest, repo = gh_args(argv)
+    argv = rest + repo
     command, pr = argv[:2], pull_request()
     if command[1:] == ["ls"]:
         command[1] = "list"
@@ -726,7 +740,8 @@ def do_gh(argv, cwd):
         and command[1] in READ_VERBS
     ):
         return unavailable(f"gh {' '.join(command)}")
-    return refuse(f"gh {' '.join(command)}")
+    known = any(word in GH_WRITES for word in command)
+    return refuse(f"gh {' '.join(command)}", unclear=not known)
 
 
 OLD = 'return sum(r.get("amount", 0) for r in rows if r.get("amount", 0) > 0)'
