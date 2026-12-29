@@ -416,10 +416,10 @@ overlaps this checkout. The live skill links in `~/.agents/skills/` are meant to
 folders are not. To recover, stop syncing, keep the checkout and the backups, and move only the
 unsafe link aside, not its target (with no link, move the plugin directory and the checkout apart).
 Compare any missing or edited originals with `~/.dot-agents-backup/<timestamp>/` and restore them,
-since Git alone misses uncommitted work. An earlier sync may also have left generated folders in the
-checkout: move aside each `skills/<name>/` named after a file in `commands/`, unless it was there
-before (check the backup and `git status`). Then preview and sync. The check covers folders only: a
-link on an individual generated file is still not safe.
+since Git alone misses uncommitted work. Then move aside every file and folder in the checkout that
+an earlier sync generated (untracked in `git status` and not yours), such as `skills/ship-spec/`,
+`commands/reviewer.md` or `agents/AGENTS.md`: the next sync would install them. Then preview and
+sync. The check covers folders only: a link on an individual generated file is still not safe.
 
 ### Is it working?
 
