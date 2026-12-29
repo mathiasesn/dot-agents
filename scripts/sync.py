@@ -221,7 +221,9 @@ def broken_link(path: Path) -> str | None:
     try:
         os.stat(path)
     except OSError as e:
-        return {errno.ENOENT: "dangling", errno.ELOOP: "looping"}.get(e.errno)
+        return {
+            errno.ENOENT: "dangling", errno.ENOTDIR: "dangling", errno.ELOOP: "looping",
+        }.get(e.errno)
     return None
 
 
@@ -483,7 +485,7 @@ class Syncer:
         var = OVERRIDES.get(harness)
         if var and os.environ.get(var) and path == self.root(harness):
             return "fix or remove that override"
-        return "move that directory" if os.path.isdir(path) else "move that file"
+        return "move that file" if dir_problem(path) else "move that directory"
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
         root = self.root(harness)
@@ -1069,8 +1071,11 @@ class Doctor:
                     and not s.same_entry(dst, src)
                 ):
                     reason = broken_link(dst)
+                    fix = "fix or remove that link"
+                    if not reason and not os.access(dst, os.R_OK):
+                        reason, fix = "inaccessible", "fix the permissions on the way there"
                     unusable = unusable or bool(reason)
-                    step = f"fix or remove that link first, then {self.preview(h)}"
+                    step = f"{fix} first, then {self.preview(h)}"
                     if reason == "dangling" and s.is_stale(dst):
                         self.add("ERROR", h, f"managed links — {reason}: {dst.name}; {step}")
                     elif reason:

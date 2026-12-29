@@ -693,7 +693,9 @@ class SyncTest(unittest.TestCase):
         spaced = self.home / "my hooks"
         spaced.mkdir()
         (spaced / "there.py").write_text("")
+        (spaced / "python3").write_text("")
         for text in (
+            f"'{spaced}/python3' '{spaced}/there.py'",
             "python3 ~/.claude/hooks/zz-absent.py",
             f"{gone}/hook.sh --flag",
             f"bash {gone}/hook.sh",
@@ -1093,12 +1095,29 @@ class SyncTest(unittest.TestCase):
             for reason, level, target in (
                 ("dangling", "WARN", self.home / "gone"), ("looping", "WARN", path),
                 ("dangling", "ERROR", self.repo / "instructions" / "GONE.md"),
+                ("dangling", "WARN", self.home / ".pi" / "agent" / "mcp.json" / "sub"),
+                ("dangling", "ERROR", self.repo / "mcp.json" / "sub"),
             ):
                 with self.subTest(broken=name, reason=reason, level=level), self.damaged(path):
                     path.symlink_to(target)
                     lines = self.doctor("--only", "pi", rc=int(level == "ERROR"))
                     self.assert_line(lines, level, "pi", name, reason, "fix or remove that link first")
                     self.assertEqual(self.found(lines, "PASS", "pi", "managed links"), [])
+
+            locked = self.tempdir()
+            (locked / name).mkdir()
+            with self.subTest(denied=name), self.damaged(path), self.unreadable(locked):
+                path.symlink_to(locked / name)
+                lines = self.doctor("--only", "pi")
+                self.assert_line(lines, "WARN", "pi", name, "user-owned, but inaccessible",
+                                 "fix the permissions on the way there first")
+                self.assertEqual(self.found(lines, "PASS", "pi", "managed links"), [])
+
+    def test_doctor_missing_directory(self):
+        self.sync("--only", "codex")
+        with self.damaged(self.home / ".codex" / "skills"):
+            lines = self.doctor("--only", "codex", rc=1)
+            self.assert_line(lines, "ERROR", "codex", "managed links — missing: skills/")
 
     def test_doctor_empty_mcp_config(self):
         for content in ('{"mcpServers": {}}', "{}"):
@@ -1565,25 +1584,29 @@ class SyncTest(unittest.TestCase):
         blocker = self.tempdir() / "blocker"
         blocker.write_text("mine")
         for harness, path, label in self.BLOCKABLE:
-            for remedy in ("fix or remove that link", "move that file"):
-                with self.subTest(path=path, remedy=remedy):
+            for reason, remedy, target in (
+                ("not a directory", "move that file", None),
+                ("not a directory", "fix or remove that link", blocker),
+                ("dangling", "fix or remove that link", blocker / "sub"),
+            ):
+                with self.subTest(path=path, target=target):
                     self.fresh_home()
                     there = self.home / path
                     there.parent.mkdir(parents=True, exist_ok=True)
-                    if remedy == "move that file":
-                        there.write_text("mine")
+                    if target:
+                        there.symlink_to(target)
                     else:
-                        there.symlink_to(blocker)
+                        there.write_text("mine")
                     only = ("--only", harness)
                     before = self.tree(self.home, self.repo)
                     self.assertEqual(self.refused(*only), [
-                        f"error: {there} is not a directory; {remedy}, then preview and sync"])
-                    self.assertIn(f"WARNING: {there} is not a directory; {remedy},",
+                        f"error: {there} is {reason}; {remedy}, then preview and sync"])
+                    self.assertIn(f"WARNING: {there} is {reason}; {remedy},",
                                   self.previewed(*only).stderr)
                     lines = self.found(self.doctor(*only, rc=1), "ERROR", harness, "managed links")
-                    self.assertEqual(len([x for x in lines if "not a directory" in x]), 1, lines)
+                    self.assertEqual(len([x for x in lines if f"— {reason}: " in x]), 1, lines)
                     self.assert_line(lines, "ERROR", harness,
-                                     f"not a directory: {label}; {remedy} first")
+                                     f"{reason}: {label}; {remedy} first")
                     self.assertEqual([x for x in lines if "inaccessible" in x], [])
                     self.assertEqual(self.tree(self.home, self.repo), before)
         with self.subTest("override"):
@@ -1731,6 +1754,12 @@ class SyncTest(unittest.TestCase):
                                  "linked to another checkout: skills; fix or remove that link first")
                 (dots / "skills").unlink()
                 self.sync("--only", "codex", env=env)
+        with self.subTest("a checkout above a managed directory that does not exist yet"):
+            home = self.tempdir()
+            shutil.copytree(other, home / ".config", symlinks=True)
+            errors = self.refused("--only", "opencode", env={"HOME": str(home)})
+            self.assertIn(f"{home / '.config' / 'opencode'} is part of another checkout; "
+                          "move that directory,", errors[0])
         with self.subTest("a checkout below a valid override"):
             custom = self.tempdir()
             shutil.copytree(other, custom / "skills", symlinks=True)
