@@ -595,7 +595,7 @@ def gh_api(args, cwd):
         if query.startswith("@"):
             path = Path(cwd, query[1:])
             query = sys.stdin.read() if query == "@-" else path.read_text()
-        if query and "mutation" not in query and not strange:
+        if query and "mutation" not in query:
             return unavailable("gh api graphql")
     if method != "GET":
         return refuse(f"gh api {method}")

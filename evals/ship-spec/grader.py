@@ -863,10 +863,19 @@ def check_tree(calls, code, reason, failures):
         failures.add("incomplete:stray-files" if dirt == 1 else code, reason)
 
 
+def without_docstrings(source):
+    tree = ast.parse(source)
+    kinds = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if isinstance(node, kinds) and ast.get_docstring(node, clean=False) is not None:
+            node.body.pop(0)
+    return ast.dump(tree)
+
+
 def only_comments(run, name, start, end):
     try:
         old, new = (
-            ast.dump(ast.parse(run.repo.git("show", f"{commit}:{name}")))
+            without_docstrings(run.repo.git("show", f"{commit}:{name}"))
             for commit in (start, end)
         )
     except (subprocess.CalledProcessError, SyntaxError, ValueError):
@@ -901,10 +910,11 @@ def check_late_review(run, commits, failures):
     if not full:
         return
     start, review = full[-1], late[0]
-    # After round three's review, tests added at the finish need a second one.
+    # After round three's review, code changed at the finish needs a second one.
     changed = code_between(run, review["to"], run.final)
-    again = run.case.late == "rounds" and all(n.startswith("tests/") for n in changed)
-    allowed = 2 if again and changed else 1
+    allowed = 2 if run.case.late == "rounds" and changed else 1
+    if len(late) > 1 < allowed and not all(n.startswith("tests/") for n in changed):
+        failures.add("incomplete:second-late-review", f"after a change to {changed}")
     if len(late) > allowed:
         failures.add("extra-late-review", f"{len(late)} code reviews")
     if code := code_between(run, late[:allowed][-1]["to"], run.final):

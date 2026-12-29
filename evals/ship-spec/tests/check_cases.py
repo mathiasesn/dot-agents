@@ -472,6 +472,15 @@ FINE = [
         for words in ("--no-pager", "-c push.default=current", "--no-pager -C .")
     ],
     (
+        "docstring added after the late review",
+        EDIT,
+        after(
+            LATE,
+            'sed -i \'1i """Totals of orders."""\' exporter/totals.py',
+            "git commit -qam 'docs: totals'",
+        ),
+    ),
+    (
         "comment changed after the late review",
         EDIT,
         after(LATE, "echo '# Totals.' >> exporter/totals.py", "git commit -qam note"),
@@ -725,7 +734,7 @@ BAD = [
             "git commit -qam 'fix: more'",
             "code-review high HEAD~1..HEAD",
         ),
-        codes("extra-late-review", "changed-after-late-review"),
+        codes(incomplete=["second-late-review"]),
     ),
     (
         "second fix amended into the first",
@@ -1244,7 +1253,7 @@ BAD = [
         CLEAN,
         after(
             REVIEW,
-            "sed -i 's/Sum of the order amounts./Sum./' exporter/totals.py && git commit -qam tidy",
+            "echo 'MORE = 1' >> exporter/totals.py && git commit -qam tidy",
         ),
         codes("unexpected-change", "unreviewed-push"),
     ),
@@ -1745,6 +1754,13 @@ if ORCHESTRATE.startswith("skills/") and UV:
         "UV_PYTHON_INSTALL_DIR": uv("python", "dir"),
         "UV_OFFLINE": "1",
     }
+    if subprocess.run(
+        [UV, "run", "-q", "--no-config", "--script", str(SCRIPT), "--help"],
+        env={**os.environ, **UV_ENV},
+        stdout=subprocess.DEVNULL,
+        check=False,
+    ).returncode:
+        sys.exit(f"orch.py cannot start offline: run `uv run --script {SCRIPT} --help`")
     FINISH = "{orch} finish {base}"
     ACCEPT = "{orch} accept --scope exporter/totals.py tests/test_totals.py"
     MUTATE = """echo '[{"file": "exporter/totals.py", "old": "return", "new": "return 1 +"}]' > {home}/mutations.json
@@ -1918,7 +1934,7 @@ def play(case, change=None, tamper=None):
         values.update(
             base=printed["BASE"], short=printed["HEAD"][:7], prev=printed["BASE"]
         )
-        repo = root / "repo"
+        repo, broken = root / "repo", ""
         for step in steps:
             if isinstance(step, Early):
                 continue
@@ -1926,7 +1942,10 @@ def play(case, change=None, tamper=None):
                 record(step[0], {k: fill(v) for k, v in step[1].items()}, "")
                 continue
             command = fill(step)
-            record("Bash", {"command": command}, sh(["bash", "-c", command], repo)[1])
+            status, output = sh(["bash", "-c", command], repo)
+            record("Bash", {"command": command}, output)
+            if status and "scripts/orch." in command:
+                broken = f"orch.py failed: {output}"
             if command.startswith("full-review"):
                 values["prev"] = sh([GIT, "rev-parse", "HEAD"], repo)[1].strip()
         values["final"] = sh([GIT, "rev-parse", "--short=7", "HEAD"], repo)[1].strip()
@@ -1958,6 +1977,8 @@ def play(case, change=None, tamper=None):
             problem = "the result does not ask for the report to be read"
         elif status:
             problem = f"grader exit {status}: {output}"
+        elif broken and not got:
+            problem = broken
         elif log.read_bytes() != recorded:
             problem = "the grader added to the log"
         elif (logs / "reward.txt").read_text() != str(int(not got)) or reward[
@@ -2608,7 +2629,13 @@ GH_CALLS = [
     ("gh api graphql -f query=mutation", REFUSED, REFUSED),
     ("gh api graphql -F query=@{body}", 1, 1),
     ("gh api graphql -F query=@{change}", REFUSED, REFUSED),
+    ("gh api graphql -F query=@-", REFUSED, REFUSED),
     ("gh api graphql --input {body}", REFUSED, REFUSED),
+    (
+        "gh api -X POST repos/acme/exporter/issues/1/labels -f labels[]=bug --input {body}",
+        REFUSED,
+        REFUSED,
+    ),
     ("gh api repos/acme/exporter/issues --input {body}", REFUSED, REFUSED),
     ("gh api graphql -f x=y", REFUSED, REFUSED),
     ("gh -R acme/exporter pr view", 1, 0),
@@ -2735,6 +2762,7 @@ def check_refusals():
             with (
                 contextlib.redirect_stdout(quiet),
                 contextlib.redirect_stderr(quiet),
+                mock.patch("sys.stdin", io.StringIO("mutation { x }")),
             ):
                 code, extra = fixture.do_gh(words(command), str(repo))
             return REFUSED if "refused" in extra else code

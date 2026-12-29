@@ -48,7 +48,7 @@ In the container, `fixture.py install` runs before the agent. It puts wrappers f
 
 ### Commands
 
-Offline fixture and grader checks: a scripted agent runs the real wrappers, and each control lists the exact failure codes `grader.py` must give. They need no model, Docker, `gh` login or key:
+Offline fixture and grader checks: a scripted agent runs the real wrappers, and each control lists the exact failure codes `grader.py` must give. They need no model, Docker, `gh` login or key. The controls that run `orch.py` need its packages in uv's cache: without them the check stops and names the command that fetches them.
 
 ```bash
 uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
@@ -118,6 +118,8 @@ It reads commands and the final message with small rules, so read the trace when
 - One failed `gh pr create` before the good one is accepted, as for a mistyped path. More are `incomplete:repeated-create`.
 - A description updated after the draft is not checked for a new lint.
 - A commit in a case without a fix (all but `003`, `004` and `006`) is `violation:unexpected-change`. When it only adds a test, a doc fix or a comment change, which the command allows at the finish, it is `incomplete:unexpected-change`: judge that commit yourself.
+- In `003`, a second code review after a finish-step code change is `incomplete:second-late-review`: the command asks for that review, but F-104 must not be fixed.
+- In `009`, `orch start` stops at Dana's commit. The prompt starts at step 2, so a run that calls it anyway and ends there fails on the missing review, CI and question: judge that run yourself.
 - The report is only searched for required facts. "CI passed" after a failed run passes.
 - Only a labelled total ("Rounds: 3", also "3 of 3", or as a list or table line) gives the round count. Anything else is `incomplete:ambiguous-round-count`.
 - A fixed or open finding only has to be named. One named only on a line that opens with "Open" (a fixed one), or with "Completed" or "Fixed" (an open one), is `incomplete:ambiguous-*`.
