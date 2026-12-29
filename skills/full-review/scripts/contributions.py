@@ -315,7 +315,7 @@ def cohort_lines(runs):
         failures = {label: sum(r[flag] for r in members) for flag, label in FLAGS.items()}
         failures["Semgrep failed"] = sum(r["semgrep"] == "failed" for r in members)
         failures["Security ran without Semgrep"] = sum(
-            r["semgrep"] == "skipped" and r["reviewers"]["security"]["state"] in ATTEMPTED for r in members
+            r["semgrep"] == "skipped" and r["reviewers"]["security"]["state"] in COMPLETED for r in members
         )
         lines += [f"{label}: {n}" for label, n in failures.items() if n]
         findings = [(f, reporters(r, f)) for r in members for f in r["findings"].values()]
@@ -403,7 +403,7 @@ def decision_lines(rows, runs):
         if f["number"] is not None
     }
     have, usable, sources, counts = Counter(), Counter(), Counter(), Counter()
-    history, linked, dispositions, conflicted = Counter(), {}, {}, set()
+    history, linked, dispositions, vague, conflicted = Counter(), {}, {}, set(), set()
     for row in rows:
         mode, severity = label(row, "mode", MODES), label(row, "severity", SEVERITIES)
         disposition, decision = decision_label(row)
@@ -427,8 +427,10 @@ def decision_lines(rows, runs):
             continue
         usable["run and finding link"] += 1
         slot = comparable(row, "mode", mode)
+        if mode not in MODES:
+            vague |= keys
         for key in keys:
-            dispositions.setdefault((key, slot), set()).add(disposition)
+            dispositions.setdefault(key, {}).setdefault(slot, set()).add(disposition)
         versions = linked.setdefault((keys, slot, disposition), set())
         version = (mode, decision, severity, comparable(row, "severity", severity))
         counts["replayed"] += version in versions
@@ -436,8 +438,10 @@ def decision_lines(rows, runs):
         if len(versions) > 1:
             conflicted |= {(key, slot) for key in keys}
 
-    conflicted |= {pair for pair, seen in dispositions.items() if len(seen) > 1}
-    counts["conflicts"] = len(conflicted)
+    for key, slots in dispositions.items():
+        clash = key in vague and len(set().union(*slots.values())) > 1
+        conflicted |= {(key, slot) for slot, seen in slots.items() if clash or len(seen) > 1}
+    counts["conflicts"] = len({key for key, _ in conflicted})
     overall, by_reviewer = Counter(), Counter()
     for (keys, slot, _), versions in linked.items():
         if any((key, slot) in conflicted for key in keys):
@@ -515,7 +519,7 @@ def report(decisions_path, run_paths):
         "- Only the supplied records are counted. Interrupted sessions that saved no record are missing.",
         "- A repeated issue across runs is not linked.",
         "- Each logged decision counts once, so a finding in two decisions that cover different findings counts in both, even when their severities differ.",
-        "- Different outcomes in different modes, such as deferred in ship and applied in fix, each count. Within one mode they are a conflict.",
+        "- Different outcomes in different modes, such as deferred in ship and applied in fix, each count. Within one mode, or when a mode is missing or unrecognised, they are a conflict.",
         "- A planned skip does not make a run incomplete; each section's panel shows who ran.",
         "- Unique means the sole observed reporter, not that removing that reviewer would cause a miss.",
     ]
