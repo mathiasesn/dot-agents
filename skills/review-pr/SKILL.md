@@ -54,6 +54,7 @@ Otherwise follow `/full-review` on `START..HEAD_SHA`, with these differences:
 - **Workflow args:** add `untrusted: true` (the PR is someone else's) and `regressionBase: "<MERGE_BASE>"`, so a follow-up's bugs are compared with the PR's base and not with the last push. If you launch the agents without the workflow, put `Regression base: <MERGE_BASE>` and the template's `Untrusted: yes` line in every verifier prompt instead.
 - **Live tester:** give it the PR's own untested or `NOT DONE` rows first.
 - **Report:** write it to its file. Don't print it or its closing lines.
+- **Run record:** record the run with `caller` `review-pr` and `phase` `initial` in a first round, `follow-up` after. When `/full-review` is skipped there is no run.
 
 **Earlier points:** if the reviewer has open threads or points in their last review body, launch one `review-worker` Agent (`model: "sonnet"`, `effort: "high"`) in the same message as the workflow. Tell it to follow `~/.claude/skills/review-pr/references/thread-checker.md` and give it the fields that file names. Don't check the threads yourself meanwhile.
 
@@ -70,7 +71,7 @@ Then end the turn, and continue when both have finished.
 
 First `cd` back to the checkout you started in. `/full-review` left the session in the PR's worktree, where the container hook blocks the proof and lint commands below, and cleanup removes that directory.
 
-Give **every numbered finding** one row, Unverified and nits included, before choosing what to post: `# | what ran + input | expected | observed | status`. Refuted items stay dropped. Check the numbers, not just the count: none missing, none twice.
+Give **every numbered finding** one row, Unverified and nits included, before choosing what to post: `# | what ran + input | expected | observed | status`. Refuted items stay dropped. Check the numbers, not just the count: none missing, none twice. Keep each row's origin, the Run ID from the private report's **Run** line and the finding's number, for the log in step 5.
 
 | Finding | What to do here | Status |
 | --- | --- | --- |
@@ -108,7 +109,7 @@ Give **every numbered finding** one row, Unverified and nits included, before ch
 
 On a yes, read `headRefOid`, the PR state, and any comments and replies since the snapshot again. If the head is not `HEAD_SHA`, the PR state changed, or a new reply touches a drafted point, stop and say what changed: the evidence and the permission were for what the user saw. Otherwise post exactly what was shown, as one review pinned to `HEAD_SHA`: without thread replies, one `gh api .../pulls/<n>/reviews --input <file>`; with them, one pending review, then `addPullRequestReviewThreadReply` for each reply, then `submitPullRequestReview`. Never send a `COMMENT` followed by an `APPROVE`.
 
-Then resolve only the approved thread IDs (`resolveReviewThread`). If cleanup was approved, remove only what this review created: its containers by name prefix, and its worktree and `full-review-pr-<n>` branch if the worktree is clean and holds no commits of the user's own: `git -C <wt> log --format=%ce HEAD full-review-pr-<n> --not <HEAD_SHA>` must not list `git config user.email`. (After a rebase it lists the PR's old commits; those are safe to drop, and a kept branch would put the next review on old code.) Keep the context file and proofs. Append each decision to `~/.claude/review-log.jsonl` with `json.dumps`: `date, repo, target, sources, category, severity, verified, mode: "draft", decision: applied|rejected, reason, title`, never code or secrets. Report the review URL and anything left behind.
+Then resolve only the approved thread IDs (`resolveReviewThread`). If cleanup was approved, remove only what this review created: its containers by name prefix, and its worktree and `full-review-pr-<n>` branch if the worktree is clean and holds no commits of the user's own: `git -C <wt> log --format=%ce HEAD full-review-pr-<n> --not <HEAD_SHA>` must not list `git config user.email`. (After a rebase it lists the PR's old commits; those are safe to drop, and a kept branch would put the next review on old code.) Keep the context file and proofs. Append each decision to `~/.claude/review-log.jsonl` with `json.dumps`: `date, repo, target, sources, category, severity, verified, mode: "draft", decision: applied|rejected, reason, title`, never code or secrets. Add `review_refs` from the origins of the rows behind the decision, as `~/.claude/skills/triage-findings/SKILL.md` Step 4 describes; none when `/full-review` was skipped. Report the review URL and anything left behind.
 
 ## Examples
 
