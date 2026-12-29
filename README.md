@@ -175,6 +175,7 @@ dot-agents/
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
+├── evals/          Experiments that compare skill versions, never installed
 ├── mcp.json        Canonical MCP servers (huggingface, playwright)
 ├── assets/         README artwork
 ├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
