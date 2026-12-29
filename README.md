@@ -313,7 +313,7 @@ absent() { # text file: a read error is a failure, not "absent"
 skill_dirs=(.agents/skills .claude/skills .codex/skills .pi/agent/skills .config/opencode/skills)
 
 check_side() {
-  local d=$root/$1 other=$root/$2 before after extra s link hook hooks n
+  local d=$root/$1 other=$root/$2 before after extra s link
   run_sync "$1" >"$d/sync-1.log"
   before=$(digest "$1")
   run_sync "$1" >"$d/sync-2.log"
@@ -327,12 +327,22 @@ check_side() {
     [ "$(readlink "$link")" = "$d/src/skills/plan-task" ] || fail "wrong link: $link"
     [ -f "$link/SKILL.md" ] && [ -r "$link/SKILL.md" ] || fail "unreadable: $link/SKILL.md"
   done
-  hooks=$(sed -nE "s|.*($d/src/scripts/[^\" ]+).*|\1|p" "$d/home/.claude/settings.json" | sort | uniq -c)
-  grep -qF /git_identity_hook.py <<<"$hooks" || fail "$1: git_identity_hook.py not registered"
-  while read -r n hook; do
-    [ -f "$hook" ] || fail "missing: $hook"
-    echo "$1 hook: ${hook##*/} x$n"
-  done <<<"$hooks"
+  python3 -I - "$1" "$d" <<'PY' || fail "$1: check its hooks"
+import json, os, re, sys
+side, root = sys.argv[1:]
+path, lines = f"{root}/home/.claude/settings.json", []
+settings = json.load(open(path)) if os.path.exists(path) else {}
+for event, entries in settings.get("hooks", {}).items():
+    for entry in entries:
+        for hook in entry["hooks"]:
+            text = json.dumps(hook)
+            for script in re.findall(re.escape(root) + r'/src/[^\s"\\;]+', text):
+                os.path.isfile(script) or sys.exit(f"missing: {script}")
+            matcher = entry.get("matcher", "*")
+            lines.append(f"{side} hook: {event} {matcher} {text.replace(root, '<root>')}")
+print(*sorted(lines), sep="\n")
+"/git_identity_hook.py" in str(lines) or sys.exit("git_identity_hook.py not registered")
+PY
   absent "$other/" "$d/home/.claude/settings.json"
 }
 
@@ -355,9 +365,10 @@ EOF
 
 `OK` means the `plan-task` links and the Claude Code hook paths stay in their own export, and a second
 sync changes nothing. It doesn't cover your real `mcp.json` (the example uses a dummy) or the Git hooks
-in `.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook lists yourself: a hook that only one side registers is listed, not
-treated as a failure. If both SHAs are the same, it only shows that the two homes are separate. The
-scratch directory is disposable: never sync it into your normal home.
+in `.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook
+lists yourself: a hook that differs between the sides is listed, not treated as a failure. If both
+SHAs are the same, it only shows that the two homes are separate. The scratch directory is
+disposable: never sync it into your normal home.
 
 To try an edit without committing it, keep the worktree clean and add the edit to the example, at the
 comment before the first sync. Check that it shows up under `candidate/home`, and report the result as
