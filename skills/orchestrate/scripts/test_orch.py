@@ -368,10 +368,11 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(box, 'start', '--here', '--spec', str(spec), '--keep-session'), 'no "Acceptance criteria"')
     # start: a later run on the branch, and one for another task
     yctx.write_text('# My title\n\n## Intent' + yctx.read_text().split('\n## Intent')[1] + '\n## Callers\n\nold.py:1\n')
-    orch(box, 'start', '--here')
+    for _ in range(2):
+        orch(box, 'start', '--here')
     kept = yctx.read_text()
     runs = [sh('git rev-parse HEAD', box)]
-    has(kept, f'## Baselines\n\n{runs[0]}\n\n## Intent\n')
+    has(kept, f'## Baselines\n\n{runs[0]}\n\n## Intent\n')  # once, though two runs began there
     note.write_text(f'Baseline: 120ms\n## Baselines\n{first}\n')  # text of the user is not the record
     for name in ('next', 'after', 'rebased'):  # every one stays, also when a rebase has removed it from the branch
         sh(f"git commit -q {'--amend' if name == 'rebased' else ''} --allow-empty -m {name}", box)
