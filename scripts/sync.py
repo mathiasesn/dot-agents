@@ -279,7 +279,7 @@ def is_checkout(root: Path) -> bool:
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
-        self.foreign: list[Path] = []
+        self.skip_dirs: list[Path] = []
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -332,7 +332,7 @@ class Syncer:
         return target.is_relative_to(REPO) and not target.exists()
 
     def _prune_links(self, d: Path):
-        if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
+        if under(d, self.skip_dirs) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
             return
         try:
             entries = list(d.iterdir())
@@ -370,7 +370,7 @@ class Syncer:
             return False
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if under(dst, self.foreign) or not self._can_inspect(dst):
+        if under(dst, self.skip_dirs) or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
@@ -391,7 +391,7 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
-        if under(dst, self.foreign):
+        if under(dst, self.skip_dirs):
             return
         target = dst.resolve() if dst.is_symlink() else dst
         if target.exists() and target.is_file() and target.read_text() == content:
@@ -743,7 +743,7 @@ class Syncer:
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
         # Clean up removed commands (or legacy symlinks) from plugin skills/
-        if not under(cmd_skills_dir, self.foreign) and cmd_skills_dir.is_dir():
+        if not under(cmd_skills_dir, self.skip_dirs) and cmd_skills_dir.is_dir():
             for existing in cmd_skills_dir.iterdir():
                 if existing.name not in expected_cmds:
                     if existing.is_symlink():
@@ -794,7 +794,7 @@ class Syncer:
             )
             self.write_text(agents_dir / f"{ag_name}.md", ag_md)
 
-        if not under(agents_dir, self.foreign) and agents_dir.is_dir():
+        if not under(agents_dir, self.skip_dirs) and agents_dir.is_dir():
             for existing in agents_dir.iterdir():
                 if existing.name not in expected_agents:
                     if self.dry_run:
@@ -1551,8 +1551,9 @@ def main():
 
     try:
         for h in targets:
-            syncer.foreign = [d for owner, d, _, reason in blocked
-                              if owner == h and reason.endswith("checkout")]
+            syncer.skip_dirs = [d for owner, d, _, reason in blocked
+                                if owner == h and (reason in ("dangling", "looping")
+                                                   or reason.endswith("checkout"))]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:
