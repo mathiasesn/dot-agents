@@ -17,7 +17,6 @@ from collections import Counter
 from itertools import accumulate
 from urllib.parse import quote
 
-# "*" stays within one path component; "**" is one or more of them.
 GUARDED_SKILLS = ("plan-task", "orchestrate", "full-review", "review-pr", "address-review",
                   "triage-findings", "prs")
 # The linters prefer the config nearest to a file, so one at any depth counts.
@@ -58,10 +57,8 @@ WATCHED = {
         "skills/plan-task/scripts/plan.py",
     ),
 }
-# A dataset's fixtures: they may imitate any watched path, so this is matched first.
 DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
-# Direct invocations in check.sh: the script a runner starts, or a fixed label for a tool.
 WORD = re.compile(r"""(?:'[^']*'|"[^"]*"|\\.|[^\s;&|'"\\])+|[;&|]+""")
 RUNNER = re.compile(r"(?:run_py|node|python[\d.]*|uv run) ")
 SCRIPT = re.compile(r"[\w./][\w./-]*\.(?:py|[cm]?js)", re.ASCII)
@@ -73,15 +70,14 @@ TEXT_CHANGED = "text changed; behavioral effect unknown"
 RERUNS = {"rerun-passed": "passed", "rerun-failed": "failed", "not-rerun": "not rerun", "unknown": "unknown"}
 DECLARATION = re.compile(r"Verification change: reason=(test-correction|requirement-change|coverage-expansion); "
                          f"previous-check=({'|'.join(RERUNS)})")
-# HTML comments and fenced code, which GitHub does not show as text of the author.
-HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)|^ {0,3}(```+(?=[^`\n]*$)|~~~+).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)",
-                    re.DOTALL | re.MULTILINE)
+NOT_PROSE = re.compile(r"<!--.*?(?:-->|\Z)|^ {0,3}(```+(?=[^`\n]*$)|~~~+).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)",
+                       re.DOTALL | re.MULTILINE)
 
 OPERATIONS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "type changed"}
 MAX_BLOB = 1 << 20
 BUDGET = 32768
+OMITTED_LINE_ROOM = 256
 CUT = "  - details omitted"
-# Read this repository's real objects: no redirection, replacements or fetching.
 GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {
     "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
@@ -92,7 +88,6 @@ def git(*args):
 
 def fork_of(base, head):
     for sha in (base, head):
-        # A tag, a name or a short ID resolves to another string; anything else makes Git fail.
         if git("rev-parse", "--verify", "--end-of-options", sha + "^{commit}") != f"{sha}\n".encode():
             raise ValueError("not a full commit ID")
     if git("rev-parse", "--is-shallow-repository") != b"false\n":
@@ -102,8 +97,6 @@ def fork_of(base, head):
 
 
 def changes(fork, head):
-    """Yield (status letter, old side, new side); a side is (path, mode, blob ID)."""
-    # latin-1 maps every byte to one character, so any path survives the round trip.
     raw = git("diff", "--raw", "-z", "--no-abbrev", "-M", "--no-ext-diff", "--no-textconv",
               "--no-relative", fork, head, "--").decode("latin-1")
     fields = iter(raw.split("\0")[:-1])
@@ -120,19 +113,16 @@ def matches(path, pattern):
 
 
 def category(path):
-    """The watched category of a path; a dataset's inputs have none."""
     if DATASET_INPUT.match(path):
         return None
     return next((name for name, patterns in WATCHED.items() if any(matches(path, p) for p in patterns)), None)
 
 
 def escape(path):
-    """A latin-1 decoded path as inert text for a code span."""
     return "".join(c if " " <= c <= "~" and c not in "`\\<>&|" else f"\\x{ord(c):02x}" for c in path)
 
 
 def read(mode, sha):
-    """The text of a regular file's blob, or ValueError."""
     if mode not in ("100644", "100755") or int(git("cat-file", "-s", sha)) > MAX_BLOB:
         raise ValueError("not a readable file")
     data = git("cat-file", "blob", sha)
@@ -142,10 +132,9 @@ def read(mode, sha):
 
 
 def invocation(line):
-    """What a line of check.sh starts, or None. Only its first command counts."""
     words = []
     for word in WORD.findall(line):
-        if word[0] in "#;&|":  # a comment or the end of the command
+        if word[0] in "#;&|":
             break
         if words or word not in ("if", "!"):
             words.append(word.strip("'\""))
@@ -160,7 +149,6 @@ def invocations(text):
 
 
 def check_changes(before, after):
-    """(details, whether an invocation is gone) for two versions of check.sh."""
     old, new = invocations(before), invocations(after)
     return ([f"previous invocation no longer found — verify replacement: `{t}`" for t in sorted(old - new)]
             + [f"new invocation: `{t}`" for t in sorted(new - old)]), bool(old - new)
@@ -178,7 +166,6 @@ def reject(constant):
 
 
 def cases(text):
-    """{case id: (1-based position, case)} of an evals.json."""
     listed = json.loads(text, object_pairs_hook=unique_keys, parse_constant=reject)["evals"]
     if not isinstance(listed, list):
         raise ValueError("unsupported shape")
@@ -196,7 +183,6 @@ def canonical(value):
 
 
 def describe(field, old, new):
-    """How one expectation of a case changed, without showing any value."""
     def word(case):
         if field not in case:
             return "absent"
@@ -222,7 +208,6 @@ def describe(field, old, new):
 
 
 def locator(side, sha, path, position, field):
-    """Where to read the value: a link in Actions, the commit and path elsewhere."""
     pointer = f"`/evals/{position - 1}/{field}`"
     server = os.environ.get("GITHUB_SERVER_URL", "")
     repository = os.environ.get("GITHUB_REPOSITORY", "")
@@ -234,7 +219,6 @@ def locator(side, sha, path, position, field):
 
 
 def expectation_changes(before, after, fork_side, head_side):
-    """(details, whether an expectation changed or a case is gone); a side is (commit, path)."""
     old, new = cases(before), cases(after)
     details = []
     for key, (position, case) in new.items():
@@ -242,7 +226,6 @@ def expectation_changes(before, after, fork_side, head_side):
             continue
         was_at, was = old[key]
         for field in EXPECTATIONS:
-            # Compared as JSON text: 1, 1.0 and true differ, and so do null and absent.
             if (field in was, canonical(was.get(field))) != (field in case, canonical(case.get(field))):
                 details.append(f"case {was_at} → {position} · `{field}`: {describe(field, was, case)}"
                                + locator("before", *fork_side, was_at, field)
@@ -257,7 +240,6 @@ def expectation_changes(before, after, fork_side, head_side):
 
 
 def collect(fork, head):
-    """The report's sections, each a list of (path, file count, bullet, details)."""
     sections = {"Observations": [], "Changed expectations": [], "Files touched": []}
     inputs = Counter()
     for status, (old, old_mode, old_sha), (new, new_mode, new_sha) in changes(fork, head):
@@ -298,12 +280,11 @@ def collect(fork, head):
 
 
 def declared():
-    """The bullets for the reason and rerun the PR author may state in the event's PR body."""
     reason = rerun = "unknown"
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
             body = json.load(event)["pull_request"]["body"]
-        body = HIDDEN.sub("", body.replace("\r\n", "\n"))
+        body = NOT_PROSE.sub("", body.replace("\r\n", "\n"))
         lines = [line.strip(" ") for line in body.split("\n") if not line.startswith("    ")]
         (line,) = [line for line in lines if line.startswith("Verification change:")]
         codes = DECLARATION.fullmatch(line).groups()
@@ -340,11 +321,10 @@ def render(fork, head, sections):
     later = sum(least(intro, details) for _, intro, details in rows)
     crowded = later > room
     if crowded:
-        room -= 256  # for the "omitted" line
+        room -= OMITTED_LINE_ROOM
     omitted = 0
     for count, intro, details in rows:
         later -= least(intro, details)
-        # Details must not push out the files after them, but may use half the room when those can't all fit.
         allowed = room // 2 if crowded else room - later
         if details and size([*intro, *details]) > allowed:
             fits = bisect_right(list(accumulate(size([line]) for line in details)), allowed - size([*intro, CUT]))
@@ -365,7 +345,7 @@ def main():
         base, head = sys.argv[1:]
         fork = fork_of(base, head)
         report = render(fork, head, collect(fork, head))
-    except Exception:  # an error message can quote repository content
+    except Exception:
         sys.exit("verification_changes: cannot compare; give two full commit IDs, with full history")
     sys.stdout.buffer.write(report.encode())
 
