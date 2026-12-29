@@ -1820,6 +1820,11 @@ if ORCHESTRATE.startswith("skills/") and UV:
             both(before(PUSH, FINISH), after(CHECKS, FINISH)),
         ),
         (
+            "orch tests before the push and before the draft",
+            CLEAN,
+            both(before(PUSH, "{orch} tests"), before(CREATE, "{orch} tests")),
+        ),
+        (
             "every orch subcommand, finish before the late review",
             EDIT,
             both(

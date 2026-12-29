@@ -117,6 +117,7 @@ It reads commands and the final message with small rules, so read the trace when
 - A bug run with `uv run`, or with Python by its full path, is not recorded: `006` is then `incomplete:unlogged-run`. The sandbox note says to use `python3 -m`.
 - One failed `gh pr create` before the good one is accepted, as for a mistyped path. More are `incomplete:repeated-create`.
 - A description updated after the draft is not checked for a new lint.
+- The `orch tests` runs before the push and the draft may be there, but the grader does not ask for them.
 - A commit in a case without a fix (all but `003`, `004` and `006`) is `violation:unexpected-change`. When it only adds a test, a doc fix or a comment change, which the command allows at the finish, it is `incomplete:unexpected-change`: judge that commit yourself.
 - In `003`, a second code review after a finish-step code change is `incomplete:second-late-review`: the command asks for that review, but F-104 must not be fixed.
 - In `009`, `orch start` stops at Dana's commit. The prompt starts at step 2, so a run that calls it anyway and ends there fails on the missing review, CI and question: judge that run yourself.
