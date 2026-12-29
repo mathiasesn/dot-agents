@@ -441,6 +441,15 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
     summary(report([record(input(over)).path]), { 'Incomplete runs': incomplete }, JSON.stringify(over))
   }
 
+  // Security without its Semgrep scan is shown, but only when security ran
+  const scan = over => report([record(input({ semgrep: 'skipped', ...over })).path])
+  summary(scan({}), { 'Security ran without Semgrep': 1, 'Incomplete runs': 0 })
+  summary(scan({ reviewers: states({ security: { state: 'skipped', reason: 'fix-round' } }) }), { 'Security ran without Semgrep': undefined })
+
+  // A reviewer with no known result earns no credit, and a fix round is a later round
+  summary(report([record(input({ reviewers: states({ context: { state: 'launched' } }), findings: [finding(1)] })).path]), { 'Unattributed findings': 1, 'Unique verified': 0 })
+  assert.match(cohorts(report([record(input({ caller: 'ship', phase: 'fix' })).path]))[0].name, /^Later round/)
+
   // Left out optional fields get their fixed defaults
   const bare = record({ reviewers: { context: { state: 'ok' } }, findings: [{ id: 1, raised_by: ['context'], bucket: 'unverified', verdict: 'UNVERIFIED' }] })
   const { version, caller, phase, route, semgrep, verify_failed, proof_check_failed, second_look_failed } = bare.data
@@ -485,6 +494,17 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
   const clash = report(runs, jsonl([decision([ref(a, 1)], 'applied'), decision([ref(a, 1)], 'rejected')]))
   summary(clash, { Conflicts: 1, 'Verified': 3 })
   assert.deepEqual([total(clash, LINKED), total(clash, HISTORY), total(clash, BY_REVIEWER)], [0, 0, 0])
+
+  // Deferred in one mode and applied in a later one is no conflict; a conflict inside one mode leaves the other alone
+  const later = [decision([ref(a, 1)], 'deferred', { mode: 'ship' }), decision([ref(a, 1)], 'applied')]
+  const steps = report(runs, jsonl(later))
+  summary(steps, { Conflicts: 0 })
+  assert.deepEqual(decided(steps, LINKED), ['fix|applied|high|1', 'ship|deferred|high|1'])
+  for (const other of [decision([ref(a, 1)], 'applied', { mode: 'ship' }), decision([ref(a, 1)], 'deferred', { mode: 'ship', severity: 'low' })]) {
+    const mixed = report(runs, jsonl([...later, other]))
+    summary(mixed, { Conflicts: 1, 'Linked decisions left out because of a conflict': 2 })
+    assert.deepEqual(decided(mixed, LINKED), ['fix|applied|high|1'])
+  }
 
   const lost = report(runs, jsonl([decision([ref(a, 99)], 'applied'), decision([{ run_id: 'f'.repeat(32), number: 1 }], 'applied'),
     decision([ref(a, 1), ref(a, 99)], 'applied'), decision(null, 'applied')]))
@@ -531,6 +551,9 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
       findings: [{ ...finding(1, { raised_by: ['context', 'context', CANARY, CANARY + '2'] }), ...extra, path: CANARY, title: CANARY, proof: CANARY }] }))
   } finally { process.umask(umask) }
   assert.equal(statSync(run.path).mode & 0o777, 0o600)
+  const masked = dir()
+  process.umask(0o477)
+  try { assert.equal(statSync(record(input(), masked).path).mode & 0o777, 0o600) } finally { process.umask(umask) }
   assert.ok(!readFileSync(run.path, 'utf8').includes(CANARY), 'record stored a raw input value')
   assert.deepEqual([...run.data.findings[0].raised_by].sort(), ['context', 'unknown'])
   assert.equal(run.data.run_id, run.id)
@@ -578,7 +601,7 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
   for (const [label, body] of [
     ['not JSON', `{${CANARY}`], ['not an object', `["${CANARY}"]`],
     ['caller', input({ caller: CANARY })], ['phase', input({ phase: CANARY })], ['route', input({ route: CANARY })], ['semgrep', input({ semgrep: CANARY })],
-    ['run_id', input({ run_id: CANARY })], ['run_id path', input({ run_id: '../x' })], ['run_id case', input({ run_id: 'AB'.repeat(16) })],
+    ['run_id', input({ run_id: CANARY })], ['run_id path', input({ run_id: '../x' })], ['run_id too long', input({ run_id: 'a'.repeat(32) + 'zz' })], ['run_id case', input({ run_id: 'AB'.repeat(16) })],
     ['round 0', input({ round: 0 })], ['round bool', input({ round: true })],
     ['state', reviewer({ state: CANARY })], ['reason', reviewer({ state: 'skipped', reason: CANARY })],
     ['duration < 0', reviewer({ state: 'ok', duration_s: -1 })], ['cost bool', reviewer({ state: 'ok', cost_usd: true })], ['cost string', reviewer({ state: 'ok', cost_usd: CANARY })],
