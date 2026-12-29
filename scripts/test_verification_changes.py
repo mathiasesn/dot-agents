@@ -320,6 +320,7 @@ class ReporterTest(Repo):
                 "skills/demo/scripts/test_demo.py", "skills/full-review/tests/fanout-harness.mjs",
                 "workflows/full-review-fanout.js",
                 "ruff.toml",
+                ".ruff.toml",
             ],
             "evaluations": [
                 "evals/demo/config.yml", "evals/demo/grader.py", "skills/demo/evals/EVAL.md",
@@ -592,6 +593,8 @@ class ReporterTest(Repo):
             ("deleted", {check: "run_py a.py\n", data: evals({"id": "a"})}, {check: None, data: None},
              {"Observations": [entry(f"deleted · evaluations · `{data}`"), entry(f"deleted · checks · `{check}`")]}),
         ]
+        rows.append(("commented-out call", {check: "run_py a.py\n"}, {check: "uv run true # python3 a.py\n"},
+                     {"Observations": [entry(modified, GONE + "`a.py`")]}))
         target = "evals/ship-spec/tests/check_cases.py"
         for call in ("uv run --offline --no-config --no-project --python '>=3.11' python -I", "python3 -I"):
             without, having = {check: "true\n"}, {check: f"true\n  {call} {target} --token CANARY\n"}
@@ -726,6 +729,21 @@ class ReporterTest(Repo):
                 entry(f"modified · {category} · `{p}`") for p, category in sorted(others.items())])
             self.assertRegex(text, r"\n  - details omitted\n+### Files touched\n")
             self.assertNotIn("omitted", out)
+        for datasets, scripts in ((20, 14), (1, 400)):
+            with self.subTest("every file is listed when the bullets fit", datasets=datasets, scripts=scripts):
+                large = [f"evals/{i:02}/evals.json" for i in range(datasets)]
+                small = [f"scripts/test_{i:03}.py" for i in range(scripts)]
+
+                def tree(value):
+                    data = evals(*({"id": str(i), "expected_output": value} for i in range(150)))  # noqa: B023
+                    return {**dict.fromkeys(large, data), **dict.fromkeys(small, value + "\n")}  # noqa: B023
+
+                fork, head = self.pair(tree("a"), tree("b"))
+                out = self.report(fork, head, env=LINKS)
+                self.assertNotIn("omitted", out)
+                self.assertEqual([bullet for bullet, _ in out["Changed expectations"]],
+                                 [f"modified · evaluations · `{p}`" for p in large])
+                self.assertEqual(out["Files touched"], [entry(f"modified · checks · `{p}`") for p in small])
         with self.subTest("too many files keep a missing invocation"):
             fork, head = self.pair({"scripts/check.sh": "run_py scripts/test_gone.py\n"},
                                    {"scripts/check.sh": "true\n", **dict.fromkeys(long, "assert True\n")})
