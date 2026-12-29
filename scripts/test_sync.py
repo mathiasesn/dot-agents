@@ -1067,6 +1067,7 @@ class GitIdentityHookTest(unittest.TestCase):
         self.g("checkout", "-q", "-b", "known", "main")
         old = self.commit("known foreign", OTHER)
         self.g("push", "-q", str(fork), "known")
+        self.g("update-ref", "-d", "refs/remotes/origin/known")
         self.assertEqual(self.g("for-each-ref", "--contains", old, "refs/remotes").stdout, "")
         self.g("config", "core.hooksPath", ".githooks")
 
