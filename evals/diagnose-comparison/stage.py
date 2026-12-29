@@ -130,10 +130,12 @@ def main():
     dest = Path(os.path.realpath(sys.argv[1]))
     listing = git("worktree", "list", "--porcelain", "-z", why="not inside a Git repository").decode()
     roots = [Path.home() / p for p in SEARCH_PATHS]
-    roots += [Path(os.environ[name]) for name in HOME_VARS if os.environ.get(name)]
+    roots += [Path(os.environ[name]).expanduser() for name in HOME_VARS if os.environ.get(name)]
     roots += [Path(f.removeprefix("worktree ")) for f in listing.split("\0") if f.startswith("worktree ")]
     for root in roots:
         check(not dest.is_relative_to(os.path.realpath(root)), f"destination is inside the repo or a skill search path: {str(root)!r}")
+
+    check("skills" not in dest.parts, "destination is under a skills folder")
 
     source = export()
     mode, skill = source["SKILL.md"]

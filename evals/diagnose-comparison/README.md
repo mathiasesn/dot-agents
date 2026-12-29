@@ -25,7 +25,7 @@
 | Tools | SkillEvaluator 1.4.0, Harbor 0.27.0 |
 | Task limits | 2 CPUs, 4,096 MB memory, 2,048 MB storage, timeout multiplier 4 |
 
-Still to record before the smoke, because they need a decision or a build: agent CLI version, exact agent and judge model IDs, provider, built image ID. The Dockerfile installs unpinned apt and pip packages, so build the image once and use the same image ID for all arms. If the ID differs between arms, the comparison is void.
+Still to record before the smoke, because they need a decision or a build: agent CLI version, exact agent and judge model IDs, provider, and the ID of every built image. SkillEvaluator builds one image per case and arm and copies the skill and inputs into it, so those IDs always differ. What must match is everything below that: the Dockerfile installs unpinned apt and pip packages, so keep Docker's build cache between arms and compare the layers up to the first `COPY skills/` (`docker image inspect --format '{{json .RootFS.Layers}}' <image>`, while the image exists). If those layers differ, the output of `dpkg-query -W` and `pip freeze` must be identical in every container. If that differs too, or can't be shown, the comparison is void.
 
 A change to any of these, to the cases or to the rubric after measuring starts a new comparison.
 
@@ -118,7 +118,7 @@ jq -r '.arms[].tree_sha256, .evals_json.staged_sha256' "$root/manifest.json" |
   while read -r digest; do grep -q "$digest" evals/diagnose-comparison/README.md || echo "DRIFT: $digest"; done
 ```
 
-`stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses an existing destination, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
+`stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses an existing destination, one inside a checkout of this repo, a default or relocated harness home or any folder named `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
 
 Then check the grader against its known answers, and both datasets:
 
@@ -197,7 +197,7 @@ Check the case IDs that actually ran, not just their number. Never combine the t
 
 The estimate uses the average agent cost per trial from #14 ($0.194 with the skill, also assumed for B, and $0.185 without), on an older skill version. It is not a current price or an upper limit. Judge calls, retries, probes and compute come on top, and failed trials can cost money too. `--max-cost-usd` needs a price file and leaves out the judge, so set the real ceiling at the provider.
 
-**Stop** when the budget is reached or spend is unknown, isolation fails, the image or a digest differs between arms, or C can't attempt the task because `/diagnose` doesn't exist there. Always stop after the smoke: it only shows that the setup works, names no winner, and its rows don't count in the pilot.
+**Stop** when the budget is reached or spend is unknown, isolation fails, the shared image layers and the installed packages both differ between arms, a frozen digest differs, or C can't attempt the task because `/diagnose` doesn't exist there. Always stop after the smoke: it only shows that the setup works, names no winner, and its rows don't count in the pilot.
 
 Raw jobs, traces and logs stay in the private directory (mode 0700), never in Git.
 
