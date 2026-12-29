@@ -5,13 +5,12 @@
 # ///
 """The bookkeeping of /orchestrate, one call per step.
 
-    uv run --script orch.py start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE]
-    uv run --script orch.py accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
-    uv run --script orch.py context BASELINE [--add FILE]
-    uv run --script orch.py mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
-    uv run --script orch.py finish BASELINE [--base REF] [--allow TEXT]...
-    uv run --script orch.py tests [--tests-at SHA | --pin SHA -- PATH... | --correct SHA --reason TEXT -- PATH...
-                                    | --release --reason TEXT]
+    orch.sh start (--branch feat/slug | --here | --pr N) [--base REF] [--spec FILE] [--intent FILE] [--new-task]
+    orch.sh accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
+    orch.sh context BASELINE [--add FILE]
+    orch.sh mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
+    orch.sh finish BASELINE [--base REF] [--allow TEXT]...
+    orch.sh tests [--tests-at SHA | --pin SHA -- PATH... | --correct SHA --reason TEXT -- PATH... | --release --reason TEXT]
 
 start makes or finds the worktree and the review context file. accept checks one subtask's changes and commits them.
 context fills in the parts of the context file that git knows. mutate breaks the code in scratch copies and reports
@@ -23,9 +22,9 @@ Nothing here pushes, or writes to GitHub. Exit 1: something must be fixed. Exit 
 Exit 3: the PR is someone else's. Exit 4: the session is too large to start in.
 """
 import argparse
-import collections
 import concurrent.futures
 import contextlib
+import io
 import json
 import os
 import re
@@ -37,25 +36,29 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 MAX_WORKFLOW = 8000  # characters
 BIG_SESSION = 100_000  # tokens; every later turn reads them again
 SPEC_PARTS = ('Goals', 'Non-goals', 'Constraints', 'Acceptance criteria', 'Test seams', 'Defaults')
 PIN_HEAD = 'Protected tests'
-LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum)$')
-MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod)$')
-DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
-TEST = re.compile(r'(^|/)(tests?|__tests__|e2e|spec)/|(^|/)test_[^/]*$|[._-](test|spec)\.\w+$|_test\.\w+$|(^|/)tests\.py$|Tests?\.(java|kt|cs|swift|scala|php)$')
-# Broad on purpose: every test framework has its own way to skip, and --allow takes one that is meant to be there.
-SKIP = re.compile(r'skip|xfail|expectedfailure|\btodo\b|\bfixme\b|\bpending\b|disabled|runif|\.only\b|\bfocus|\bx(it|test|describe|context)\b|\bf(it|describe|context)\b'
-                  r'|[@\[]ignore\b|,\s*ignore\)', re.IGNORECASE)
-LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-f]{4}\b|^(<{7}|>{7}) |\bponytail:')
+BY_HAND = ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source', 'Env vars and config keys', 'PR discussion')
+LOCKS = re.compile(r'(^|/)(uv\.lock|poetry\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|deno\.lock|composer\.lock|Gemfile\.lock|Pipfile\.lock|pdm\.lock|Cargo\.lock|go\.sum)$')
+MANIFEST = re.compile(r'(^|/)(pyproject\.toml|package\.json|requirements[\w.-]*\.txt|Cargo\.toml|go\.mod|composer\.json|Gemfile|Pipfile)$')
+DEPLOY = re.compile(r'(^|/)(\.github/workflows/|k8s/|deploy/|charts?/|[\w.-]*Dockerfile|[\w.-]*compose[\w.-]*\.ya?ml|\.env\.[\w.-]*(example|sample))')
+# Short on purpose, and SKILL.md gives both lists in full: what they don't have is for whoever reads the diff.
+TEST = re.compile(r'(^|/)((tests?|__tests__|__snapshots__)/.+|test_[^/]*|[^/]*(_test|\.test|_spec|\.spec)\.[^/]+|conftest\.py)$')
+SKIP = re.compile(r'skip|xfail|\.only\b|@disabled|#\[ignore', re.IGNORECASE)
+LEFTOVER = re.compile(r'\[?DEBUG-[0-9a-fA-F]{4}\b|\bponytail:')
+CONFLICT = re.compile(r'^(<{7}|>{7}) ')
 
 
 def run(*cmd, cwd=None):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd, errors='replace')
+        r = subprocess.run(cmd, capture_output=True, check=False, cwd=cwd, env=command_env())
+        # not text=True: it makes a line break of a lone carriage return, and the rest of that line would lose its + or -
+        return subprocess.CompletedProcess(cmd, r.returncode, *(x.decode(errors='replace') for x in (r.stdout, r.stderr)))
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, 127, '', f'{cmd[0]} is not installed')
 
@@ -104,7 +107,8 @@ def gh_json(*args):
 
 
 def gh_login():
-    return run('gh', 'api', 'user', '-q', '.login').stdout.strip()
+    r = run('gh', 'api', 'user', '-q', '.login')
+    return r.stdout.strip() if r.returncode == 0 else ''  # it prints an error to stdout
 
 
 def author(pr):
@@ -133,7 +137,10 @@ def tracks_specs(ref='HEAD'):
 def changed(cwd=None):
     """[(status, path)] of uncommitted files, both sides of a rename."""
     rows = git('status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', cwd=cwd).split('\0')
-    return [(r[:2], r[3:]) for r in rows if r]
+    root = Path(git('rev-parse', '--show-toplevel', cwd=cwd))
+    trees = [f'worktree {root / r[3:-1]}' for r in rows if r.endswith('/')]  # the worktree of another task can be in this one
+    trees = {x for x in trees if x in git('worktree', 'list', '--porcelain').split('\n')} if trees else ()
+    return [(r[:2], r[3:]) for r in rows if r and f'worktree {root / r[3:-1]}' not in trees]
 
 
 def is_new_spec(s, p):
@@ -172,11 +179,15 @@ def fences(text, old=False):
         yield line, i < until, marker if last is None else ''
 
 
-def sections(text, old=False):
+def sections(text):
     """{heading: body} of the ## sections, ignoring # lines inside code fences. Text above the first one is under ''.
     A fence that is never closed is plain text: it must not hide the sections below it."""
+    return by_heading(fences(text))
+
+
+def by_heading(rows):
     found, name = {'': []}, ''
-    for line, inside_fence, _ in fences(text, old):
+    for line, inside_fence, _ in rows:
         if not inside_fence and line.startswith('## '):
             name = line[3:].strip()
             found.setdefault(name, [])
@@ -217,6 +228,27 @@ def record_section(lines):
     return f'\n## {PIN_HEAD}\n\n' + ''.join(f'{x}\n' for x in lines)
 
 
+def whole_intent(text, generated=False):
+    """The sections of text. A PR body in Intent can have ## headings of its own: make them ###. Intent ends at the first
+    section that is written by hand, or in the context file itself at the last Range, which the script writes."""
+    lines = list(fences(text, old=generated))
+    heads = [(i, x[3:].strip()) for i, (x, fence, _) in enumerate(lines) if not fence and x.startswith('## ')]
+    begin = next((i for i, name in heads if name == 'Intent'), len(lines))
+    after = [(i, name) for i, name in heads if i > begin]
+    last = next((i for i, name in reversed(after) if generated and name == 'Range'), len(lines))
+    end = next((i for i, name in after if name in BY_HAND and i < last), last)
+    inner = {i for i, _ in after if i < end}
+    return by_heading(('#' * (i in inner) + x, *row) for i, (x, *row) in enumerate(lines))
+
+
+def set_aside(ctx):
+    """An earlier task's context file is not that of the new one. It is moved, not removed."""
+    if ctx.exists():
+        old = ctx.with_name(ctx.name + '.old')
+        ctx.replace(old)
+        print(f'The context file of an earlier task is now {old}')
+
+
 def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     """Put new sections in the context file. Those of the file add replace the old ones, but its Intent and the text above
     its first heading are added to the old Intent. With only_intent, a file without an Intent section is all Intent.
@@ -225,25 +257,29 @@ def merge_context(ctx, new, add=None, only_intent=False, spec=''):
     if count > 1 or count and not record or any(not x.startswith('{') for x in record):
         sys.exit(f'{ctx}: "## {PIN_HEAD}" stands there more than once, or without a record, or above other text. Not rewritten: '
                  'ask the user to take the quoted heading out')
-    old = sections(rest, old=True)
-    more = sections(read(add)) if add else {}
+    old = whole_intent(rest, generated=True)
+    more = whole_intent(read(add)) if add else {}
     if more.pop(PIN_HEAD, None) is not None:
         print(f'WARNING: the "## {PIN_HEAD}" section of {add} is ignored')
     spec = quoted(spec)
     old, new, more = ({k: quoted(v) for k, v in x.items()} for x in (old, new, more))
     if only_intent and 'Intent' not in more:
         more = {'Intent': '\n\n'.join(f'### {k}\n\n{closed(v)}' if k else closed(v) for k, v in more.items())}
+    if ignored := [k for k in more if k in new or k == 'Baselines']:
+        print(f'Ignored in {add}, as this script fills them in: {", ".join(ignored)}')
+        more = {k: v for k, v in more.items() if k not in ignored}
     top = old.pop('', '')
     intent = old.pop('Intent', '')
     if spec:
         lines = spec.split('\n')
         block = re.compile(rf'^{re.escape(lines[0])}\n(?:(?!{re.escape(lines[0])}$).*\n)*?{re.escape(lines[-1])}$', re.MULTILINE)
         intent = block.sub(lambda m: spec, intent) if block.search(intent) else f'{closed(intent)}\n\n{spec}'
-    for x in (new.pop('Intent', ''), more.pop('', ''), more.pop('Intent', '')):
+    for x in (more.pop('', ''), more.pop('Intent', '')):
         if x and f'\n\n{closed(x)}\n\n' not in f'\n\n{intent}\n\n':
             intent = f'{closed(intent)}\n\n{closed(x)}'
     intent = intent.strip().removeprefix('none given').strip()
-    body = {'Intent': intent or 'none given'} | new | {**old, **more, **new}
+    # Baselines come first: every heading after Intent can belong to it.
+    body = {k: v for k, v in {**old, **more, **new}.items() if k == 'Baselines'} | {'Intent': intent or 'none given'} | new | {**old, **more, **new}
     ctx.parent.mkdir(exist_ok=True)
     ctx.write_text('\n\n'.join([*([closed(top)] if top else []), *(f'## {k}\n\n{closed(v)}' for k, v in body.items())]) + '\n'
                    + (record_section(record) if count else ''))
@@ -424,29 +460,35 @@ def session_tokens():
     return size
 
 
-def not_yours(what, names, more=''):
-    print(f'STOP: {what}. Building it would run code of others here: use /review-pr.\n'
-          'Only if the user says that this code is safe, add: ' + ' '.join(f'--trust {shlex.quote(n)}' for n in names) + more)
+def not_yours(what, names, base=''):
+    print(f'STOP: {what}\nBuilding it would run code of others here: use /review-pr.\n'
+          'Only if the user says that this code is safe, add: ' + ' '.join(f'--trust {shlex.quote(n)}' for n in names)
+          + (f'\nOnly if the user says that this work starts from another shared branch, add: --base {base}' if base else ''))
     return 3
 
 
 def strangers(refs, known, trusted):
     """{email: a commit} of the commits in refs that are in none of the refs in known, and by neither you nor someone trusted.
     An email in a commit can be forged: this finds the code of colleagues, it does not stop an attacker."""
-    fine = {git('config', '--default', '', 'user.email').lower(), gh_login().lower(), *trusted} - {''}
+    me = gh_login().lower()
+    fine = {git('config', '--default', '', 'user.email').lower(), me, *trusted} - {''}
     found = {}
-    for line in git('log', '--format=%ae%x09%h %s', *refs, '--not', *known, '--').splitlines():
+    for line in git('log', '--format=%ae%x09%h %s', *refs, '--not', *known, '--').split('\n'):
+        if not line:
+            continue
         email, commit = line.split('\t', 1)
         email = email or 'unknown'
         web = re.fullmatch(r'(?:\d+\+)?(.+)@users\.noreply\.github\.com', email.lower())
         if email.lower() not in fine and not (web and web[1] in fine):
+            if web and not me:
+                sys.exit(f'could not read your GitHub login, so nothing was started: {email} can be you')
             found.setdefault(email, commit)
     return found
 
 
 def pr_of_branch():
     """gh knows the PR of a branch that it checked out."""
-    r = run('gh', 'pr', 'view', '--json', 'number,author,state')
+    r = run('gh', 'pr', 'view', '--json', 'number,author,state,baseRefName')
     if r.returncode == 0:
         return json.loads(r.stdout)
     if any(x in r.stderr for x in ('no pull requests found', 'known GitHub host', 'no git remotes found')):
@@ -467,7 +509,7 @@ def start(a):
         return 4
     fetched = run('git', 'fetch', '-q', 'origin')
     here = Path(git('rev-parse', '--show-toplevel'))
-    branch, base_name, trusted = a.branch, a.base, [x.lower() for x in a.trust]
+    pr, branch, base_name, trusted = None, a.branch, a.base, [x.lower() for x in a.trust]
     if a.pr:
         pr = gh_json('pr', 'view', a.pr, '--json', 'number,author,headRefName,baseRefName,isCrossRepository')
         me = gh_login()
@@ -482,49 +524,74 @@ def start(a):
     base = pick_base(base_name)
     if a.here:
         branch = try_git('branch', '--show-current')
-        if not branch or branch in (base.removeprefix('origin/'), 'main', 'master', 'development'):
+        if not branch or branch in ('main', 'master', 'development', *(x.removeprefix('origin/') for x in (base, *trunks()))):
             sys.exit(f"--here needs a feature branch, not {branch or 'a detached HEAD'}: pass --branch")
         pr = pr_of_branch()
         if pr and pr['state'] != 'MERGED' and author(pr).lower() not in trusted:
             me = gh_login() or sys.exit('could not read your GitHub login, so nothing was started')
             if author(pr) != me:
                 return not_yours(f"PR #{pr['number']} of this branch is by {author(pr)}", [author(pr)])
+        if pr and pr['state'] == 'OPEN' and not a.base and exists(f"origin/{pr['baseRefName']}"):
+            base = f"origin/{pr['baseRefName']}"
         refs = ['HEAD']
     else:
-        refs = [x for x in (f'origin/{branch}', branch) if exists(x)] if a.pr else [base]
+        refs = [x for x in (f'origin/{branch}', f'refs/heads/{branch}') if exists(x)] if a.pr else [base]
+        if not refs:
+            sys.exit(f'origin has no branch {branch}, so nothing was started')
     # Before anything is checked out or merged: git hooks can be in the repo. A base that the user named is their choice,
     # but one that a PR names can be a colleague's branch.
     known = [*(trunks() or [base]), *([base] if a.base else [])]
-    if refs and (theirs := strangers(refs, known, trusted)):
-        return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()) + '\n', theirs,
-                         '' if base in known else f"\nOr, if {base} is a shared branch: --base {shlex.quote(base.removeprefix('origin/'))}")
+    if theirs := strangers(refs, known, trusted):
+        return not_yours(f'{branch} holds unmerged commits by others:\n' + '\n'.join(f'  {who}: {commit}' for who, commit in theirs.items()), theirs,
+                         '' if a.base else shlex.quote(pr['baseRefName']) if pr and f"origin/{pr['baseRefName']}" not in known else 'BRANCH')
+    ctx = context_file(branch)
+    if twin := next((x for x in git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n') if x != branch and context_file(x) == ctx), None):
+        sys.exit(f'the branches {twin} and {branch} would share the context file {ctx}, so nothing was started: '
+                 + ('pick another name' if a.branch else 'rename one of them, or delete it if it is no longer needed'))
     if a.here:
         tree = here
     else:
         trees = dict(re.findall(r'^worktree (.+)\n(?:HEAD .+\n)?branch refs/heads/(.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE))
         tree = next((Path(p) for p, b in trees.items() if b == branch), None)
         if tree and not tree.is_dir():
-            sys.exit(f'the worktree {tree} of branch {branch} is gone: run git worktree prune, then start again')
+            sys.exit(f'the worktree {tree} of branch {branch} is gone: run git worktree prune, then '
+                     + ('start again' if a.pr else f'pick another name, or git switch {branch} and start --here'))
         if tree and not a.pr:
             sys.exit(f'branch {branch} is already checked out in {tree}: pick another name, or run this there with --here')
         if not tree:
             main = Path(git('worktree', 'list', '--porcelain').split('\n')[0].removeprefix('worktree '))
             tree = main / branch
-            new = [] if a.pr else ['--no-track', '-b', branch]
-            git('worktree', 'add', '-q', *new, str(tree), branch if a.pr else base)
+            if tree.exists():
+                sys.exit(f'{tree} exists already and is not the worktree of {branch}, so nothing was started' + ('' if a.pr else ': pick another name'))
+            if not a.pr:
+                if exists(f'refs/heads/{branch}'):
+                    sys.exit(f'there is a branch {branch} already: pick another name, or git switch {branch} and start --here')
+                if exists(f'origin/{branch}'):
+                    sys.exit(f'origin has a branch {branch} already: pick another name, or git switch {branch} and start --here (git fetch -p, if it is gone there)')
+                what = ['--no-track', '-b', branch, str(tree), base]
+            elif exists(f'refs/heads/{branch}'):
+                what = [str(tree), branch]
+            else:  # by its full name: with only the branch, git can take it from another remote
+                what = ['-b', branch, str(tree), f'origin/{branch}']
+            if (r := run('git', 'worktree', 'add', '-q', *what)).returncode:
+                why = (r.stderr or r.stdout).strip() or f'exit {r.returncode}'
+                if not tree.is_dir():
+                    sys.exit(f'git worktree add failed: {why}')
+                print(f'WARNING: the worktree is made, but a git hook failed: {why}')
     if dirty := [(s, p) for s, p in changed(tree) if not is_new_spec(s, p)]:
-        print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n' + '\n'.join(f'  {s} {p}' for s, p in dirty[:20]))
-        return 1
+        listed = '\n'.join(f'  {s} {p}' for s, p in dirty[:20])
+        if not a.branch:
+            print(f'STOP: uncommitted changes in {tree}. Ask how to handle them:\n{listed}')
+            return 1
+        print(f'WARNING: a git hook or filter changed files in the new worktree:\n{listed}')
     if a.pr and try_git('rev-parse', '-q', '--verify', f'origin/{branch}') and (r := run('git', 'merge', '-q', '--ff-only', f'origin/{branch}', cwd=tree)).returncode:
-        sys.exit(f'{tree} and origin/{branch} have different commits, so nothing was started. Merge or rebase first: {r.stderr.strip()[:300]}')
+        sys.exit(f'{tree} and origin/{branch} have different commits, and this run stops here. Merge or rebase in that worktree, then start again: {r.stderr.strip()[:300]}')
     head = git('rev-parse', 'HEAD', cwd=tree)
     print(f'Worktree: {tree}\nBranch: {branch}\nBaseline: {head}')
     print(f"Base: {base}, {git('rev-list', '--count', f'{head}..{base}')} commits ahead of the baseline"
-          + (' (FETCH FAILED, may be old)' if fetched.returncode else ''))
-    ctx = context_file(branch)
-    existed = ctx.exists()
+          + (' (FETCH FAILED, may be old)' if fetched.returncode else '') + ('' if base in trunks()[:1] else f'. Pass --base {shlex.quote(base)} to finish'))
     os.chdir(tree)
-    if existed and guard(None, show=True):
+    if ctx.exists() and guard(None, show=True):
         print(f'Context file: {ctx}')
         return 1
     parts = sections(text)
@@ -532,7 +599,23 @@ def start(a):
     if spec:
         body = [f'### {k}\n\n{closed(parts[k])}' for k in SPEC_PARTS if parts.get(k)]
         block = '\n\n'.join([f'<!-- spec: {spec} -->\n\nSpec: {spec}', *body, f'<!-- end of spec: {spec} -->'])
-    merge_context(ctx, {'Intent': f'Baseline: {head}'}, a.intent, only_intent=True, spec=block)
+    if a.new_task or a.branch:
+        if load_pins()[2]:
+            print(f'STOP: the pin above is still active, and a new task moves its record away. Ask the user whether to release it.\nContext file: {ctx}')
+            return 1
+        set_aside(ctx)
+    existed = ctx.exists()
+    # Not worked out here which one counts: after a rebase, a merge or a push to the base only the reader can tell.
+    starts = whole_intent(ctx.read_text(), generated=True).get('Baselines', '').split() if existed else []
+    own = git('log', '--no-merges', '--format=  %h %s', f'{base}..HEAD', cwd=tree)
+    if own or [x for x in starts if x != head]:
+        print(''.join(f'{x}\n' for x in ['Earlier runs on this branch started at:', *(f'  {x}' for x in starts)] if starts)
+              + f'Commits of the branch that are not in {base}, newest first:\n{own or "  none"}\n'
+              'Which baseline to use:\n  a new task, or a new round on a PR: HEAD, as above\n  a task you go on with: '
+              + (f"{try_git('merge-base', base, head)} if all these commits are of that task, which leaves out what came from {base}. Else " if own else '')
+              + 'the commit before its first one, which can be in the base already'
+              + ('\nIf the context file is about another task, run this again with --here --new-task in the worktree' if existed else ''))
+    merge_context(ctx, {'Baselines': '\n'.join(dict.fromkeys([*starts, head]))}, a.intent, only_intent=True, spec=block)
     print(f"Context file: {ctx} ({'existed: read it' if existed else 'new'}{', spec sections copied' if spec else ''}{', your intent added' if a.intent else ''})")
     if spec and not parts.get('Acceptance criteria'):
         print('WARNING: the spec has no "Acceptance criteria" section')
@@ -569,21 +652,25 @@ def diff_lines(text):
 def flags(*span, allow=()):
     """Lines that make a test weaker, or that must not be committed. allow: texts of skips and leftovers that are meant to be there."""
     found = []
-    for p, s, x in diff_lines(git_diff(*span)):
-        kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if not p.endswith('.md') and LEFTOVER.search(x) else ''
+
+    def show(line):
+        return ''.join(c if c.isprintable() or c == '\t' else '?' for c in line.strip()[:140])
+
+    def lines(moves):
+        # --text: git shows no lines of a file that it takes for binary. The other one: a line that only gains or loses its line end is the same.
+        return diff_lines(git_diff('--text', '--ignore-cr-at-eol', *span, moves=moves))
+    for p, s, x in lines('-M'):
+        x = x.replace('\0', '')  # UTF-16 has one in each letter
+        kind = 'test skipped' if TEST.search(p) and SKIP.search(x) else 'leftover' if CONFLICT.search(x) or (not p.endswith('.md') and LEFTOVER.search(x)) else ''
         if s == '+' and kind and not any(t.strip() and t.strip() in x for t in allow):
-            found.append(f'{kind}: {p}: {x.strip()[:140]}')
+            found.append(f'{kind}: {p}: {show(x)}')
     # An existing test may only grow. Without moves: a file with another name can be one that the test runner does not find.
-    rows = [(p, s, x.strip()) for p, s, x in diff_lines(git_diff(*span, moves='--no-renames')) if TEST.search(p) and x.strip()]
-    kept = collections.Counter((p, x) for p, s, x in rows if s == '+')
     gone = {}
-    for p, s, x in rows:
-        if s == '-':
-            kept[p, x] -= 1
-            if kept[p, x] < 0:
-                gone.setdefault(p, []).append(x[:140])
-    for p, lines in gone.items():
-        found += [f'test changed: {p}: {x}' for x in lines[:3]] + ([f'test changed: {p}: and {len(lines) - 3} more lines'] if len(lines) > 3 else [])
+    for p, s, x in lines('--no-renames'):
+        if s == '-' and TEST.search(p) and x.strip():
+            gone.setdefault(p, []).append(show(x))
+    for p, old in gone.items():
+        found += [f'test changed: {p}: {x}' for x in old[:3]] + ([f'test changed: {p}: and {len(old) - 3} more lines'] if len(old) > 3 else [])
     return found
 
 
@@ -591,6 +678,18 @@ LIVE = set()  # process groups of the commands that run now
 COPIES = set()  # the scratch folder of mutate
 STOPPED = []
 STARTING = threading.Lock()  # held until a new command is in LIVE
+
+
+class Output(io.TextIOBase):
+    """stdout that writes each text at once, so that a killed run keeps it, and that carries on when its reader is gone."""
+    def __init__(self, out):
+        self.out = out
+
+    def write(self, text):
+        with contextlib.suppress(BrokenPipeError):
+            self.out.write(text)
+            self.out.flush()
+        return len(text)
 
 
 def on_signals(do):
@@ -615,9 +714,6 @@ def stop(signum):
         if not any(map(os.path.exists, list(COPIES))):
             break
         time.sleep(0.02)
-    flush = threading.Thread(target=sys.stdout.flush, daemon=True)  # it waits as long as nobody reads a full pipe
-    flush.start()
-    flush.join(2)
     os._exit(128 + signum)  # sys.exit would only end this thread
 
 
@@ -638,19 +734,19 @@ def command_env():
     if Path(sys.prefix).name.startswith('orch-'):
         env.pop('VIRTUAL_ENV', None)
         env['PATH'] = os.pathsep.join(x for x in env['PATH'].split(os.pathsep) if x != os.path.join(sys.prefix, 'bin'))
-        with contextlib.suppress(OSError):  # ponytail: only Linux has /proc, elsewhere VIRTUAL_ENV stays unset
+        with contextlib.suppress(OSError):  # only Linux has /proc, elsewhere VIRTUAL_ENV stays unset
             old = Path(f'/proc/{os.getppid()}/environ').read_bytes().split(b'\0')
             env |= dict(os.fsdecode(x).split('=', 1) for x in old if x.startswith(b'VIRTUAL_ENV='))
     return env | {'PYTHONDONTWRITEBYTECODE': '1'}
 
 
-def shell(cmd, cwd=None, timeout=1800):
+def shell(cmd, cwd=None, timeout=1800, env=None):
     """(exit code or None on a timeout, output)"""
     with tempfile.TemporaryFile('w+', errors='replace') as out:  # a file: a pipe would wait for what the command left running
         with STARTING:
             park()
             p = subprocess.Popen(['bash', '-o', 'pipefail', '-c', cmd], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 cwd=cwd, env=command_env(), start_new_session=True)
+                                 cwd=cwd, env=env or command_env(), start_new_session=True)
             LIVE.add(p.pid)
         try:
             rc = p.wait(timeout)
@@ -684,6 +780,8 @@ def accept(a):
     os.chdir(git('rev-parse', '--show-toplevel'))
     if guard(a.tests_at):
         return 1
+    if a.message and any(try_git('rev-parse', '-q', '--verify', x) for x in ('MERGE_HEAD', 'CHERRY_PICK_HEAD')):
+        sys.exit('a merge or cherry-pick is in progress, and git commits only all of it: check it, then run git commit --no-edit')
     scope, pending = [repo_path(s) for s in a.scope], [repo_path(s) for s in a.pending]
     bad = []
     for cmd, red in [*((c, None) for c in a.run), *a.red]:
@@ -702,26 +800,29 @@ def accept(a):
         files = [(s, p) for s, p in files if p not in specs]
     mine = [p for _, p in files if inside(p, scope)]
     bad += [f'outside the scope: {s.strip()} {p}' for s, p in files if not inside(p, scope) and not inside(p, pending)]
+    bad += [f'in both --scope and --pending: {p}: name a narrower --scope or --pending' for p in mine if inside(p, pending)]
     # Named one by one: a file that a command wrote looks just like one that belongs in the commit.
     listed = {repo_path(p) for p in a.new}
     bad += [f'--new {p}: not a new file in the scope (is it ignored?)' for p in sorted(listed - {p for s, p in files if (s == '??' or 'A' in s) and p in mine})]
-    bad += [f'new file: {p}: remove or ignore it, or add --new {shlex.quote(p)} if it belongs in the commit'
+    bad += [f'nested git repo: {p}: remove or ignore it' if p.endswith('/') else f'new file: {p}: remove or ignore it, or add --new {shlex.quote(p)} if it belongs in the commit'
             for s, p in files if (s == '??' or 'A' in s) and p in mine and p not in listed and not LOCKS.search(p)]
     if not mine:
         bad.append('no changes inside the scope')
-    new = [p for s, p in files if s == '??' and p in mine]
+    new = [p for s, p in files if s == '??' and p in mine and not p.endswith('/')]  # not a nested repo: git diff can fail on it
 
     def unstage():
         if new:
             run('git', 'reset', '-q', '--', *literal(new))
     if mine:
-        if new:
-            git('add', '-N', '--', *literal(new))
-        shown = [p for p in mine if not LOCKS.search(p)]
-        code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
-        bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
-        unstage()  # git checkout empties a file that is only announced
-        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff]' if len(code) > a.max_diff else ''))
+        try:
+            if new:
+                git('add', '-N', '--', *literal(new))
+            shown = [p for p in mine if not LOCKS.search(p)]
+            code = git_diff('HEAD', '--', *literal(shown)) if shown else ''
+            bad += [f for f in flags('HEAD', '--', *literal(mine), allow=a.allow) if not (a.tests_change and f.startswith('test changed'))]
+        finally:
+            unstage()  # git checkout empties a file that is only announced
+        print(code[:a.max_diff] + (f'\n[... diff cut at {a.max_diff} characters: read the rest with git diff (open new files yourself), or git show HEAD once it is committed]' if len(code) > a.max_diff else ''))
     if bad:
         print('\nREJECTED, nothing committed:\n' + '\n'.join(f'- {b}' for b in bad))
         return 1
@@ -744,6 +845,7 @@ def accept(a):
 
 
 def context(a):
+    add = Path(a.add).resolve() if a.add else None
     os.chdir(git('rev-parse', '--show-toplevel'))
     ctx = context_file(git('branch', '--show-current') or git('rev-parse', '--short', 'HEAD'))
     span = f"{git('rev-parse', a.baseline)}..{git('rev-parse', 'HEAD')}"
@@ -753,18 +855,31 @@ def context(a):
     new = {
         'Range': f'{span}\n\nDiff command: `git diff {span}`\n\n{git_diff("--stat", span)}',
         'Commits': git('log', '--no-color', '--format=%h %s%n%w(0,4,4)%b', span),
-        'Dependency changes': '\n'.join((locks + deps)[:60] + ([f'(+{len(locks + deps) - 60} more lines)'] if len(locks + deps) > 60 else [])) or 'none',
-        'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none',
+        'Dependency changes': '\n'.join((locks + deps)[:60] + ([f'(+{len(locks + deps) - 60} more lines)'] if len(locks + deps) > 60 else [])) or 'none found by file name',
+        'Deploy and config changes': '\n'.join(f for f in files if DEPLOY.search(f)) or 'none found by file name',
     }
-    merge_context(ctx, new, a.add)
-    missing = [k for k in ('Callers', 'Wrapping control flow', 'Sibling files', 'Dependency source') if k not in sections(ctx.read_text())]
+    merge_context(ctx, new, add)
+    missing = [k for k in BY_HAND[:4] if k not in sections(ctx.read_text())]
     print(f'{ctx}\nFilled in: {", ".join(new)}. Still missing: {", ".join(missing) or "nothing"}.')
     print(git_diff('--stat', span).splitlines()[-1] if files else 'the range is empty')
     return 0
 
 
+def plain_env(scratch):
+    """The environment of the caller without an active virtualenv, conda environment or PYTHONPATH: they can hold the code of the checkout, and then no mutation is seen."""
+    env = {k: v for k, v in command_env().items() if k not in ('VIRTUAL_ENV', 'CONDA_PREFIX', 'PYTHONPATH')}
+    path = [x for x in env['PATH'].split(os.pathsep) if not any(os.path.exists(os.path.join(x, '..', y)) for y in ('pyvenv.cfg', 'conda-meta'))]
+    for name in ('uv', 'uvx'):  # they can be installed in one
+        if (tool := shutil.which(name, path=env['PATH'])) and not shutil.which(name, path=os.pathsep.join(path)):
+            Path(scratch, name).mkdir()
+            Path(scratch, name, name).symlink_to(os.path.abspath(tool))
+            path.append(str(Path(scratch, name)))
+    return env | {'PATH': os.pathsep.join(path)}
+
+
 def mutate(a):
     root = git('rev-parse', '--show-toplevel')
+    trees = [Path(x) for x in re.findall(r'^worktree (.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE)]
     if dirty := [p for s, p in changed(root) if not is_new_spec(s, p)]:
         print(f'WARNING: the copies are made from HEAD, without {len(dirty)} uncommitted files')
     try:
@@ -780,7 +895,6 @@ def mutate(a):
         if (real / 'pyvenv.cfg').exists():
             sys.exit(f'--link {link}: a linked virtualenv runs the real code, and uv changes it. Leave it out: uv run makes one in the copy')
         inner = real.resolve()
-        trees = [Path(x) for x in re.findall(r'^worktree (.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE)]
         own = []
         for d, folders, others in os.walk(inner):
             for x in (Path(d) / n for n in folders + others if os.path.islink(os.path.join(d, n))):
@@ -802,6 +916,7 @@ def mutate(a):
         park()
         scratch = tempfile.TemporaryDirectory(prefix='orch-mutate-', ignore_cleanup_errors=True)  # removed at exit
         COPIES.add(scratch.name)
+    env = plain_env(scratch.name)
 
     def trial(m):
         with tempfile.TemporaryDirectory(dir=scratch.name, ignore_cleanup_errors=True) as d:
@@ -829,7 +944,7 @@ def mutate(a):
                 f.write_bytes(code.replace(old, new))
             if not (top / a.cwd).is_dir():
                 return 'ERROR', f'--cwd {a.cwd}: not in HEAD, commit it first'
-            rc, out = shell(a.run, cwd=top / a.cwd, timeout=a.timeout)
+            rc, out = shell(a.run, cwd=top / a.cwd, timeout=a.timeout, env=env)
             last = out.splitlines()[-1][:160] if out else ''
             return 'TIMEOUT' if rc is None else 'KILLED' if rc else 'SURVIVED', last
 
@@ -839,7 +954,8 @@ def mutate(a):
     failed = [last for state, last in plain if state != 'SURVIVED']
     print(f'unmodified: {"FAILS" if failed else "passes"} | {(failed or [plain[0][1]])[0]}')
     if failed:
-        print('The command fails without any mutation, so it proves nothing. Fix it first (does the copy need --link node_modules?).'
+        print('The command fails without any mutation, so it proves nothing. Fix it first (does the copy need --link node_modules?). '
+              'It runs without your active virtualenv, conda environment and PYTHONPATH, as they can hold the real code: uv run makes a virtualenv in the copy.'
               + (f' {len(failed)} of {len(plain)} copies failed when run at once: if they share a port, a database or a file, use --jobs 1.' if len(plain) > 1 else ''))
         return 1
     alive = 0
@@ -920,11 +1036,13 @@ def overlaps(files, here):
     if len(prs) == most:
         print(f'NOT CHECKED: open PRs after the newest {most}')
     me = gh_login() if prs else ''
+    if prs and not me:
+        print('NOT CHECKED: could not read your GitHub login, so any of these PRs can be yours')
     found = []
     for p in prs:
         if p['headRefName'] == here and (author(p) == me or not p.get('isCrossRepository')):
             continue
-        p['mine'] = author(p) == me
+        p['mine'] = author(p) == me if me else None
         paths = {f['path'] for f in p['files']}
         # gh lists 100 files at most, and only the new name of a renamed one
         if p.get('changedFiles', 0) > len(paths) or len(paths) >= 100 or any(f.get('changeType') == 'RENAMED' for f in p['files']):
@@ -935,6 +1053,25 @@ def overlaps(files, here):
         if both := sorted(paths & set(files)):
             found.append((p, both))
     return found
+
+
+def version(ref, f):
+    """The version of the package itself in a manifest, not that of a dependency."""
+    text = try_git('show', f'{ref}:{f}').removeprefix(chr(0xFEFF))  # a byte order mark
+    if f.endswith('.yaml'):
+        found = re.search(r'''^version:\s*["']?([^"'\s]+)''', text, re.MULTILINE)
+        return found and found[1]
+    try:
+        data = (tomllib if f.endswith('.toml') else json).loads(text)
+    except ValueError:
+        return None
+    for path in ((), ('project',), ('package',), ('workspace', 'package'), ('tool', 'poetry')):
+        at = data
+        for key in (*path, 'version'):
+            at = at.get(key) if isinstance(at, dict) else None
+        if isinstance(at, str):
+            return at
+    return None
 
 
 def finish(a):
@@ -951,7 +1088,9 @@ def finish(a):
     print(f"Base: {base}, {git('rev-list', '--count', f'HEAD..{base}')} commits ahead. {len(files)} files changed since {fork[:9]}.")
     mine = set(git('rev-list', f'{a.baseline}..HEAD').split())
     print('Commits a PR would hold (* = before this run):')
-    for line in git('log', '--format=%H %h %an: %s', f'{base}..HEAD').splitlines():
+    for line in git('log', '--format=%H %h %an: %s', f'{base}..HEAD').split('\n'):
+        if not line:
+            continue
         sha, rest = line.split(' ', 1)
         print(f"  {' ' if sha in mine else '*'} {rest}")
 
@@ -964,15 +1103,14 @@ def finish(a):
         if not is_new_spec(s, p):
             bad.append(f'uncommitted: {s.strip()} {p}')
         elif tracks_specs():
-            bad.append(f"new in specs/: {p}: commit it if it belongs to this change, else leave it and tell the user. Don't remove it")
+            print(f"NOTE: new in specs/: {p}: commit it if it belongs to this change, else leave it and tell the user. Don't remove it")
     bad += [f'spec committed: {f}' for f in files if f.startswith('specs/') and not tracks_specs(fork)]
     bad += [x for x in flags(f'{fork}..HEAD', allow=a.allow) if not x.startswith('test changed')]
     for f in files:
         if (MANIFEST.search(f) and f.endswith(('.toml', '.json'))) or f.endswith(('Chart.yaml', 'plugin.json')):
-            rx = r'''^version:\s*["']?([^"'\s]+)''' if f.endswith('.yaml') else r'''^\s*"?version"?\s*[=:]\s*["']([^"']+)'''
-            now, was, tip = (re.search(rx, try_git('show', f'{r}:{f}'), re.MULTILINE) for r in ('HEAD', fork, base))
-            if now and was and tip and now[1] != was[1] and now[1] == tip[1]:
-                bad.append(f'{f}: version {now[1]} is already on the base, so the bump releases nothing')
+            now, was, tip = (version(r, f) for r in ('HEAD', fork, base))
+            if now and was and tip and now != was and now == tip:
+                bad.append(f'{f}: version {now} is already on the base, so the bump releases nothing')
 
     same = overlaps(files, git('branch', '--show-current'))
     if same is not None:
@@ -984,7 +1122,7 @@ def finish(a):
                 t = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'FETCH_HEAD', 'HEAD')
                 state = 'merges cleanly' if t.returncode == 0 else 'CONFLICTS in ' + ', '.join(t.stdout.strip().split('\n')[1:][:5])
             print(f"  #{p['number']} {p['title'][:70]} | {', '.join(both[:4])}{f' (+{len(both) - 4})' if len(both) > 4 else ''} | {state}"
-                  + ('' if p['mine'] else f' | NOT YOURS (by {author(p)}): read its diff, do not run its code'))
+                  + ('' if p['mine'] else f" | {'OWNER NOT CHECKED' if p['mine'] is None else 'NOT YOURS'} (by {author(p)}): read its diff, do not run its code"))
         if len(same) > 15:
             print(f'  and {len(same) - 15} more, NOT CHECKED: ' + ', '.join(f"#{p['number']}" for p, _ in same[15:]))
     rules = gh_json('api', f'repos/{{owner}}/{{repo}}/rules/branches/{name}')
@@ -1016,10 +1154,11 @@ def main(argv=None):
     s.add_argument('--base', help='default: origin/development, else the default branch')
     s.add_argument('--spec')
     s.add_argument('--intent', help='markdown to add to the Intent section')
+    s.add_argument('--new-task', action='store_true', help='move the context file aside and start a new one: it is about an earlier task on this branch')
     s.add_argument('--trust', action='append', default=[], help='email or GitHub login of someone whose code the user says is safe')
     s.add_argument('--keep-session', action='store_true', help='start even when the session is already large')
     s = sub.add_parser('accept')
-    s.add_argument('--scope', nargs='+', action='extend', required=True, help='files, folders or globs the brief allowed')
+    s.add_argument('--scope', nargs='+', action='extend', required=True, help='files, folders or globs of files (packages/*/src/**) the brief allowed')
     s.add_argument('--pending', nargs='+', action='extend', default=[], help='scope of subtasks that are still running in this worktree')
     s.add_argument('--run', action='append', default=[], help='must pass')
     s.add_argument('--red', action='append', default=[], nargs=2, metavar=('CMD', 'TEXT'), help='must fail with this text in its output: a new test before its implementation')
@@ -1056,6 +1195,7 @@ def main(argv=None):
     if a.cmd == 'tests' and (a.reason is not None and a.correct is None and not a.release or a.paths and a.pin is None and a.correct is None):
         s.error('--reason goes with --correct or --release, and paths with --pin or --correct')
     on_signals(stop)
+    sys.stdout = Output(sys.stdout)
     code = {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish, 'tests': tests}[a.cmd](a)
     park()
     return code
