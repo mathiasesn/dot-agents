@@ -9,7 +9,7 @@ PATTERN='-----BEGIN [A-Z ]*PRIVATE KEY-----|ssh-(rsa|ed25519|dss) |github_pat_[A
 # '@' more per extra parent, and a line added by the merge itself has a '+' for each parent.
 added_lines() {
   awk '/^diff --/{n=0} /^@@+ /{match($0, /^@+/); n=RLENGTH-1; plus=substr($0, 1, n); gsub(/@/, "+", plus); next}
-    n && substr($0, 1, n) == plus {print substr($0, n + 1)}'
+    n && substr($0, 1, n) == plus {sub(/\r$/, ""); print substr($0, n + 1)}'
 }
 # A grep that fails must not read as "no match".
 has_match() {
@@ -23,7 +23,7 @@ has_match() {
 }
 # Settings and drivers of the user must not change what git prints for a scan.
 # shellcheck disable=SC2034 # used by the hooks that source this file
-DIFF_OPTS=(-U0 --text --no-color --no-ext-diff --no-textconv)
+DIFF_OPTS=(-U0 --text --no-color --no-ext-diff --no-textconv --submodule=short)
 
 git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)
 mirror="${git_common_dir:+$git_common_dir/info/blocked-patterns}"
@@ -45,7 +45,7 @@ else
   BLOCKLIST="$HOME/.config/dot-agents/blocked-patterns"
 fi
 
-if [ -r "$BLOCKLIST" ]; then
+if grep -q . "$BLOCKLIST" 2>/dev/null; then
   n=0
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
@@ -62,8 +62,8 @@ if [ -r "$BLOCKLIST" ]; then
     PATTERN="$PATTERN|$line"
   done < "$BLOCKLIST"
 elif [ "${DOT_AGENTS_ALLOW_NO_BLOCKLIST:-0}" = "1" ]; then
-  echo "WARNING: $BLOCKLIST missing (DOT_AGENTS_ALLOW_NO_BLOCKLIST=1); only checking generic secret patterns" >&2
+  echo "WARNING: $BLOCKLIST missing or empty (DOT_AGENTS_ALLOW_NO_BLOCKLIST=1); only checking generic secret patterns" >&2
 else
-  echo "ERROR: $BLOCKLIST unreadable (and no .git/info/blocked-patterns mirror). Run ./sync.sh outside the sandbox or set DOT_AGENTS_ALLOW_NO_BLOCKLIST=1 on a fresh machine." >&2
+  echo "ERROR: $BLOCKLIST unreadable or empty (and no .git/info/blocked-patterns mirror). Run ./sync.sh outside the sandbox or set DOT_AGENTS_ALLOW_NO_BLOCKLIST=1 on a fresh machine." >&2
   exit 1
 fi

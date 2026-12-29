@@ -779,6 +779,8 @@ class SyncTest(unittest.TestCase):
     def test_secret_mention_hook(self):
         (self.home / ".env").write_text("K=v")
         (self.home / "innocent.txt").symlink_to(self.home / ".env")
+        (self.home / "dotfiles").mkdir()
+        (self.home / ".kube").symlink_to(self.home / "dotfiles")
         blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
                    '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
                    "what is in @.env?", "@.env!", "see @.bashrc!", '@.env"', "@~/.bashrc>",
@@ -789,7 +791,8 @@ class SyncTest(unittest.TestCase):
                    "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt",
                    "@.env#L1-20", "@.env#5", "@innocent.txt#L1", "@~/.ssh/work#L1-2", "@.env-prod", "@.env_local",
                    "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
-                   "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
+                   "@app/.kube/config-prod", "@keys/work_ed25519", "@bitbucket_rsa", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
                    "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
                    "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
@@ -2719,6 +2722,16 @@ class GitIdentityHookTest(unittest.TestCase):
             self.assertIn("+ on internal-host-3", self.g("show", "--cc", merged).stdout)
             passes(merged)
             self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("conflict settled with the published side"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("b", "\0theirs internal-host-6\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("b", "\0mine\n")
+            self.g("merge", "-q", published, check=False)
+            self.g("checkout", "--theirs", "b")
+            passes(add("ok", "6\n", "merge", "-a"))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
         for kind, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
                            ("message", ("ok", "3\n", "fix\n\n# internal-host-5")),
                            ("content", ("ok", "ghp_" + "a" * 30 + "\n")),
@@ -2761,13 +2774,6 @@ class GitIdentityHookTest(unittest.TestCase):
             passes(self.base)
             self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"] = "1"
             passes(clean)
-        with self.subTest("git without --remerge-diff"):
-            fake_git(self.dir / "old-git", "--remerge-diff", 128)
-            self.env["PATH"] = f"{self.dir / 'old-git'}{os.pathsep}{self.env['PATH']}"
-            self.assertIn("WARNING: this git can't", self.pre_push(self.line(merged), remote="other"))
-            del self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"]
-            self.env["DOT_AGENTS_BLOCKLIST"] = str(self.dir / "pp-blocklist")
-            blocked(side, "content")
 
     def test_pre_push_input_sha256(self):
         self.fixture(init=("--object-format=sha256",))
@@ -3277,6 +3283,17 @@ class HookTest(unittest.TestCase):
                 self.git("config", "--unset", key)
         self.assertEqual(self.hook_result("pre-commit", env={"GIT_EXTERNAL_DIFF": "true"}).returncode, 1)
 
+    def test_pre_commit_ignores_submodule_content(self):
+        inner = self.repo / "inner"
+        inner.mkdir()
+        (inner / "f").write_text("on internal-host-3\n")
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        for args in (("init", "-q", "inner"), ("-C", "inner", "add", "f"),
+                     ("-C", "inner", *identity, "commit", "-q", "-m", "x"), ("add", "inner"),
+                     ("config", "diff.submodule", "diff")):
+            self.git(*args)
+        self.assertEqual(self.hook("pre-commit"), 0)
+
     def test_pre_commit_file_names(self):
         name = "internal-host-3 é.txt"
         (self.repo / name).write_text("ok\n")
@@ -3304,6 +3321,14 @@ class HookTest(unittest.TestCase):
         self.git("add", "f.txt")
         blocklist.write_bytes(b"# note\r\n\r\nzz-host\r\n")
         self.assertEqual(self.hook("pre-commit"), 0)
+        blocklist.write_text("")
+        res = self.hook_result("pre-commit")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("empty", res.stderr)
+        blocklist.write_text("zz-host$\n")
+        (self.repo / "f.txt").write_bytes(b"on zz-host\r\n")
+        self.git("add", "f.txt")
+        self.assertEqual(self.hook("pre-commit"), 1)
         msg = self.repo / "MSG"
         msg.write_text("fine\n")
         for text in ("bad(\nzz-host\n", "a(\nb)\n", "(internal)-\\1-host\n"):

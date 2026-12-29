@@ -15,21 +15,22 @@ SECRET = re.compile(r"""(?ix) (?:^|/) (?:
   | \.zlog(?:in|out) | \.bash_log(?:in|out)
   | \.bash_(?:aliases|history) | \.netrc | \.git-credentials | \.pgpass | \.npmrc | \.pypirc
   | \.vault-token | \.dev\.vars | \.claude\.json | credentials(?:\.json)? | id_[\w-]+
-  | (?:id|deploy|git(?:hub|lab))[\w.-]*[_-](?:rsa|dsa|ecdsa|ed25519) | ssh_host_\w+_key | deploy_key
+  | (?!(?:sign|verify|test|bench)_)[^/]*_(?:rsa|dsa|ecdsa|ed25519) | ssh_host_\w+_key | deploy[_-]key
+  | (?:id|deploy|git(?:hub|lab))[\w.-]*-(?:rsa|dsa|ecdsa|ed25519)
   | [^/]*\.(?:pem|key|p12|pfx|tfvars) | secrets?\.(?:ya?ml|json) | [^/]*service[-_]account[^/]*\.json
   | \.ssh/(?!config\.d/)(?:.+/)?(?!(?:known_hosts|config|authorized_keys)$)[^/]+
-  | \.aws/config | \.docker/config\.json | \.kube/config | gh/hosts\.ya?ml
+  | \.aws/config | \.docker/config\.json | \.kube/config[\w.-]* | gh/hosts\.ya?ml
   | application_default_credentials\.json | \.config/gcloud/(?:[^/]*\.db|legacy_credentials/.+)
   | \.azure/(?:msal_token_cache|service_principal_entries|accessTokens)[^/]*
 ) $""")
 HARMLESS = re.compile(r"(?i)(?:\.pub|[._-](?:example|sample|template|dist))$")
 BACKUP = re.compile(r"(?i)(?:~|\.(?:(?:old|bak|backup|orig|save)\d*|\d+))$")
-KUBE_DIRS = {os.path.join(home, ".kube") for home in (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))}
+KUBE_DIR = os.path.expanduser("~/.kube")
 
 
 def is_secret(path):
     path = BACKUP.sub("", path)
-    return (SECRET.search(path) or os.path.dirname(path) in KUBE_DIRS) and not HARMLESS.search(path)
+    return (SECRET.search(path) or os.path.dirname(path) in (KUBE_DIR, os.path.realpath(KUBE_DIR))) and not HARMLESS.search(path)
 
 
 data = json.loads(sys.stdin.read() or "{}")

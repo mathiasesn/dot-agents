@@ -538,7 +538,7 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
 - Each line is one extended regex (`grep -E`) without backreferences, and `#` starts a comment line. An invalid
   line **blocks** every commit, and every push that sends new commits, until you fix it.
 - `sync.sh` creates the mirror. After that, each commit, and each push with new commits, updates it from your home
-  blocklist, unless that is empty or unreadable or `DOT_AGENTS_BLOCKLIST` is set.
+  blocklist, unless that is empty or unreadable or `DOT_AGENTS_BLOCKLIST` is set. An empty blocklist counts as missing.
 - The push check names each commit that matches, not the text. Rewrite that commit: removing the text in a later
   one still publishes it. Only commits that the remote you push to already has are skipped, so the first push to a
   new remote, or to a URL, scans the whole history.
@@ -547,8 +547,7 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
     at a file instead of a commit, and branch and tag names.
   - `git commit` itself skips message lines that start with `#`. The push scan catches the ones Git keeps.
   - Names you added since the mirror was last updated, when a sandbox hides your home blocklist.
-  - What a merge itself changed in a binary file, with Git older than 2.36 (with a warning) or when it joins three or
-    more branches.
+  - A binary file that a merge itself changed is scanned whole, so text in it that was already published blocks too.
   - Anything pushed with `--no-verify`, or from a checkout whose Git hooks are off.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
   are optional locally. If the CLI is missing, local checks warn and skip them.

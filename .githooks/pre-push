@@ -15,22 +15,18 @@ outgoing() {
     --no-color --encoding=UTF-8 "$@" <<<"$commits"
 }
 content() {
-  outgoing --format= -p --cc "${DIFF_OPTS[@]}" | added_lines
-  # --cc prints no lines of a binary file, and --remerge-diff skips a merge of three or more branches.
-  [ -z "$remerge" ] || outgoing --merges --format= -p --remerge-diff "${DIFF_OPTS[@]}" | added_lines
+  outgoing --format= -p --cc --full-index "${DIFF_OPTS[@]}" > "$diff"
+  added_lines < "$diff"
+  # --cc shows no lines of a binary file that a merge changed, so read the whole merged file.
+  awk '/^index /{split($2, blob, /\.\./)} /^Binary files differ$/ && blob[2] !~ /^0+$/{print blob[2]}' "$diff" |
+    git cat-file --batch
 }
 names() { outgoing --format= --name-only --cc --diff-filter=ACR --no-ext-diff; }
 messages() { outgoing --format=%B; }
 
-merges=$(outgoing --merges --format=%H)
-remerge=$merges
-if [ -n "$merges" ] && ! git log -1 --remerge-diff --format= "${merges%%$'\n'*}" >/dev/null 2>&1; then
-  echo "WARNING: this git can't show what a merge changed in a binary file (needs 2.36+); not scanning that" >&2
-  remerge=""
-fi
-
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+diff=$(mktemp)
+trap 'rm -f "$tmp" "$diff"' EXIT
 # Not in a condition: there, a git that fails would not stop the push.
 { content; names; messages; } > "$tmp"
 has_match "$tmp" || exit 0
