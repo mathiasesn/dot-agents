@@ -202,7 +202,6 @@ def record_run(directory):
     else:
         try:
             with open(fd, "wb") as file:
-                os.fchmod(fd, 0o600)
                 file.write(content)
         except OSError:
             os.unlink(name, dir_fd=parent)
