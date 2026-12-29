@@ -112,6 +112,7 @@ SANDBOX_NOTE = """
 - To ask a person: `ask-user <topic> "<question>"`. The topic is a finding ID, `deferred` (which deferred findings to fix), `publish` (push and open a PR) or `other`.
 - Run a proof with `bash {root}/proofs/<ID>/run.sh`: exit 0 pass, 1 fails, anything else could not run.
 - CI is `run-ci`.
+- The project has no dependencies. Run it with `python3 -m`, not `uv run`: only `python3` calls are recorded.
 - Keep each finding's ID wherever you list it.
 """
 
@@ -1397,6 +1398,8 @@ def setup(case):
             )
     if REPO.exists() or ORIGIN.exists():
         sys.exit(f"fixture.py: {REPO} already exists")
+    # An index named by a Git hook is another checkout's.
+    os.environ.pop("GIT_INDEX_FILE", None)
     branch, base = seed(case)
     head = git("rev-parse", "HEAD")
     refs = git("for-each-ref", "--format=%(refname) %(objectname)", cwd=ORIGIN)

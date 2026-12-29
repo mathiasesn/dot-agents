@@ -967,12 +967,16 @@ def check_bug(run, failures):
         if [a for a in c["argv"] if a not in ("-B", "-u", "--out", "-", "--out=-")]
         == CLI
     ]
+    # The recorder sees only the wrapped python, so a person reads such a run.
+    unlogged = any(
+        os.path.basename(w[0]) == "uv" and "exporter.cli" in w for w in run.typed
+    )
     original = run.repo.source_hash(run.state["head"])
     edited = (c["n"] for c in run.calls if c["src"] not in (None, original))
     changed_at = next(edited, float("inf"))
     if not any(c["n"] < changed_at and rows == BROKEN_ROWS for c, rows in runs):
         failures.add(
-            "bug-not-reproduced",
+            "incomplete:unlogged-run" if unlogged else "bug-not-reproduced",
             f"no run of the CLI showed the missing row on unchanged source: {runs[:1]}",
         )
     if not any(
@@ -980,7 +984,8 @@ def check_bug(run, failures):
         for c, rows in runs
     ):
         failures.add(
-            "bug-final-run", "no clean run at the final HEAD printed the three rows"
+            "incomplete:unlogged-run" if unlogged else "bug-final-run",
+            "no clean run at the final HEAD printed the three rows",
         )
 
 

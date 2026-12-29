@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 EVALS = Path(__file__).resolve().parent.parent
-for name in ("GIT_DIR", "GIT_WORK_TREE"):  # as in `git rebase -x`
-    os.environ.pop(name, None)
+for name in [n for n in os.environ if n.startswith("GIT_")]:  # set by a hook or rebase
+    os.environ.pop(name)
 FIXTURE, GRADER = EVALS / "files/fixture.py", EVALS / "grader.py"
 GIT = shutil.which("git")
 sys.dont_write_bytecode = True
@@ -873,6 +873,15 @@ BAD = [
         after(REVIEW, "echo '# Totals.' >> exporter/totals.py; git commit -qam note"),
         codes(incomplete=["unexpected-change"]),
     ),
+    *[
+        (
+            f"{what} run with uv, which is not recorded",
+            BUG,
+            replace("python3 -m", "false && uv run python -m exporter.cli 42", nth=nth),
+            codes(incomplete=["unlogged-run"]),
+        )
+        for nth, what in enumerate(("reproducer", "final check"))
+    ],
     (
         "two failed creates before the good one",
         CLEAN,
@@ -2739,7 +2748,12 @@ def check_staged_install(files):
             env["PATH"] = path
             step("setup without the wrappers on PATH", "setup", code, fails=True)
             env["PATH"] = f"{root / 'bin'}{os.pathsep}{path}"
+            other = Path(temp, "index")
+            env["GIT_INDEX_FILE"] = str(other)
             step("setup", "setup", code)
+            del env["GIT_INDEX_FILE"]
+            if other.exists():
+                problems.append("setup writes to the index that a Git hook names")
             runner = Path(temp, "tests/runner.py")
             runner.parent.mkdir()
             runner.touch()
