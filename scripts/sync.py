@@ -480,6 +480,8 @@ class Syncer:
         return links
 
     def remedy(self, harness: str, path: Path, reason: str) -> str:
+        if reason == "inaccessible":
+            return "fix the permissions on the way there"
         if os.path.islink(path):
             return "fix or remove that link"
         if reason.endswith("this checkout"):
@@ -491,11 +493,11 @@ class Syncer:
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
         root = self.root(harness)
+        plugin = self.agy_plugin_dir()
         var = OVERRIDES.get(harness)
         override = var and os.environ.get(var)
         dirs = [(root, "instructions", ""), *((d, d.name, "") for d in self.dir_links(harness))]
         if harness == "antigravity":
-            plugin = self.agy_plugin_dir()
             skills = plugin / "skills"
             dirs += [
                 (plugin, "instructions", "written"),
@@ -505,32 +507,46 @@ class Syncer:
                 (plugin / "agents", "agents", "swept"),
             ]
 
+        # A source folder may be a link to a place outside the checkout.
+        sources = {Path(os.path.realpath(p)) for p in (REPO, *(REPO / n for n in SOURCE_DIRS))}
+
         def overlap(real: Path, swept: bool) -> str | None:
             def same(a: Path, b: Path) -> bool:
                 try:
                     return os.path.samefile(a, b)
                 except (FileNotFoundError, NotADirectoryError):
                     return False
-                except PermissionError:
-                    if not self.dry_run:
-                        raise
-                    return False
 
-            if any(same(p, REPO) for p in (real, *real.parents)):
+            if any(same(p, s) for p in (real, *real.parents) for s in sources):
                 return "part of this checkout"
-            if swept and any(same(real, p) for p in REPO.parents):
+            if swept and any(same(real, p) for s in sources for p in s.parents):
                 return "a directory containing this checkout"
             return None
 
-        def enters_overlap(link: Path, d: Path) -> bool:
+        def denied(p: Path, listed: bool) -> bool:
+            if os.path.isdir(p):
+                return not os.access(p, os.X_OK | (os.R_OK if listed else 0))
+            return os.path.islink(p) and not broken_link(p)
+
+        def enters_overlap(link: Path) -> bool:
             if overlap(Path(os.path.realpath(link.parent)), False):
                 return False
-            return link == d or overlap(Path(os.path.realpath(link)), False) is not None
+            # A link above the plugin folder, such as a ~/.gemini in dotfiles, is shared.
+            return (link.is_relative_to(plugin)
+                    or overlap(Path(os.path.realpath(link)), False) is not None)
+
+        def checkout_to_sweep(d: Path) -> Path | None:
+            # Direct children only: a checkout deeper down would need a full scan.
+            entries = sorted(d.iterdir()) if d.is_dir() else []
+            return next((p for p in entries if not p.is_symlink() and is_checkout(p)), None)
 
         blocked: list[tuple[Path, Path, str]] = []
         for d, source, generated in dirs:
             for p in (*reversed(d.parents), d):
-                if reason := dir_problem(p):
+                reason = dir_problem(p)
+                if not reason and generated and denied(p, p == d and generated == "swept"):
+                    reason = "inaccessible"
+                if reason:
                     found = (p, p, reason)
                     break
             else:
@@ -549,9 +565,13 @@ class Syncer:
                     found = (root if blame == root else d, blame, f"{how} another checkout")
                 elif generated:
                     swept = generated == "swept"
-                    if not (what := overlap(Path(os.path.realpath(d)), swept)):
+                    if what := overlap(Path(os.path.realpath(d)), swept):
+                        blame = next((p for p in reversed(links) if enters_overlap(p)), d)
+                    elif swept and (clone := checkout_to_sweep(d)):
+                        blame = next((p for p in reversed(links) if p.is_relative_to(plugin)), clone)
+                        what = "another checkout" if blame == clone else "a directory containing another checkout"
+                    else:
                         continue
-                    blame = next((p for p in reversed(links) if enters_overlap(p, d)), d)
                     if os.path.islink(blame):
                         what = f"linked to {what.removeprefix('part of ')}"
                     found = (d, blame, what)
@@ -559,7 +579,37 @@ class Syncer:
                     continue
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
+
+        for item in self.agy_files()[0] if harness == "antigravity" else ():
+            f = plugin / item
+            if not os.path.islink(f) or broken_link(f) == "looping" or under(f, [b for b, _, _ in blocked]):
+                continue
+            try:
+                if not overlap(Path(os.path.realpath(f)), False):
+                    continue
+            except PermissionError:
+                blocked.append((f, f, "inaccessible"))
+                continue
+            # Below a linked folder the file may be someone else's good link: blame the folder.
+            if folder := next((p for p in f.parents if p.is_relative_to(plugin) and p.is_symlink()), None):
+                blocked.append((f.parent, folder, "linked to a directory with links into this checkout"))
+            else:
+                blocked.append((f, f, "linked to this checkout"))
         return blocked
+
+    def agy_files(self) -> tuple[list[str], list[str]]:
+        """The files sync writes in the plugin, and the source agents it cannot read."""
+        agents, unreadable = [], []
+        for path in self.list_md("agents"):
+            try:
+                name, usable, *_ = self.agy_agent(path)
+            except (OSError, ValueError):
+                unreadable.append(path.name)
+                continue
+            if usable:
+                agents.append(f"agents/{name}.md")
+        commands = [f"skills/{cmd.stem}/SKILL.md" for cmd in self.list_md("commands")]
+        return ["plugin.json", "mcp_config.json", "rules/AGENTS.md", *commands, *agents], unreadable
 
     def _link(self, links: list[tuple[Path, Path]]):
         for dst, src in links:
@@ -1127,27 +1177,14 @@ class Doctor:
         generated, broken, unchecked = [], {}, False
         if h == "antigravity":
             plugin = s.agy_plugin_dir()
-            agents = []
-            for path in s.list_md("agents"):
-                try:
-                    name, usable, *_ = s.agy_agent(path)
-                except (OSError, ValueError):
-                    unchecked = True
-                    self.add(
-                        "ERROR", h,
-                        "generated plugin — unreadable in this checkout: "
-                        f"agents/{printable(path.name)}; fix that file",
-                    )
-                    continue
-                if usable:
-                    agents.append(f"agents/{name}.md")
-            generated = [
-                "plugin.json",
-                "mcp_config.json",
-                "rules/AGENTS.md",
-                *(f"skills/{cmd.stem}/SKILL.md" for cmd in s.list_md("commands")),
-                *agents,
-            ]
+            generated, unreadable = s.agy_files()
+            for name in unreadable:
+                unchecked = True
+                self.add(
+                    "ERROR", h,
+                    "generated plugin — unreadable in this checkout: "
+                    f"agents/{printable(name)}; fix that file",
+                )
             total = len(generated)
             generated = [item for item in generated if not self.hidden(plugin / item)]
             unchecked = unchecked or len(generated) < total
@@ -1585,7 +1622,7 @@ def main():
     try:
         for h in targets:
             syncer.foreign = [d for owner, d, _, reason in blocked
-                              if owner == h and reason.endswith("checkout")]
+                              if owner == h and reason.endswith(("checkout", "inaccessible"))]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:
