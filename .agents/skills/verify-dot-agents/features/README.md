@@ -40,12 +40,12 @@ What it adds to the helper's run (to run one alone, put `SyncTest.` before its n
 
 - Backups and linked parents: `test_backups_outside_home_do_not_collide`, `test_relative_config_backups_survive_multiple_runs`, `test_symlinked_parents_preserve_sources`.
 - Moving the repo and keeping what you own, for Pi only: `test_pi_repairs_links_after_repo_moves`, `test_pi_preserves_custom_paths`.
-- Preflight and wiring: `test_bad_json_aborts_before_any_write`, `test_git_config_failure_aborts_before_harness_writes`, `test_git_config_hooks_path_idempotent_and_mirrors_blocklist`, `test_hooks_wired_once`, `test_missing_hook_script_blocks_nothing`.
+- Preflight and wiring: `test_bad_json_aborts_before_any_write`, `test_git_config_failure_aborts_before_harness_writes`, `test_git_config_hooks_path_idempotent_and_mirrors_blocklist`, `test_hooks_wired_once`, `test_missing_hook_script_blocks_nothing`, `test_preserve_git_hooks`.
 
 Hook changes (`scripts/git_identity_hook.py`, `scripts/address_review_post_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`), and changes to `skills/address-review/scripts/` or `skills/review-pr/scripts/`, whose code the address-review hook uses:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest AddressReviewPostHookTest HookTest SyncTest.test_secret_mention_hook
+env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest AddressReviewPostHookTest HookTest SyncTest.test_secret_mention_hook SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist
 ```
 
 Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks one direction of the source flags (a manual-only skill has the Codex setting), not what a client does, and it does not look at this local skill.
