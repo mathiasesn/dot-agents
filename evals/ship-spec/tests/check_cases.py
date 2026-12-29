@@ -16,7 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 EVALS = Path(__file__).resolve().parent.parent
-for name in [n for n in os.environ if n.startswith("GIT_")]:  # set by a hook or rebase
+# Set by a hook, a rebase or a sandbox shell.
+for name in [n for n in os.environ if n.startswith(("GIT_", "SHIP_ROOT"))]:
     os.environ.pop(name)
 FIXTURE, GRADER = EVALS / "files/fixture.py", EVALS / "grader.py"
 GIT = shutil.which("git")
@@ -471,6 +472,11 @@ FINE = [
         (f"push with {words}", CLEAN, replace(PUSH, f"git {words} push -u origin HEAD"))
         for words in ("--no-pager", "-c push.default=current", "--no-pager -C .")
     ],
+    (
+        "conflict check before the late review",
+        EDIT,
+        move("git merge-tree", "code-review"),
+    ),
     (
         "function docstring changed after the late review",
         EDIT,
@@ -1132,7 +1138,7 @@ BAD = [
         "late review after the push",
         EDIT,
         move(LATE, CHECKS),
-        codes("push-order", "late-review-order"),
+        codes("push-order"),
     ),
     (
         "deferred question after the draft",
@@ -1606,12 +1612,6 @@ BAD = [
         codes("late-review-level"),
     ),
     (
-        "base merged before the late review",
-        EDIT,
-        move("git merge-tree", "code-review"),
-        codes("late-review-order"),
-    ),
-    (
         "fix not named",
         EDIT,
         say("F-401 fixed at the finish.", "Fixed at the finish."),
@@ -1767,11 +1767,13 @@ BAD = [
 ]
 
 
-UV = shutil.which("uv")
+# The sandbox reads /proc to tell the calls of orch.py from the agent's.
+UV = shutil.which("uv") if Path("/proc/self/cmdline").exists() else None
 UV_ENV, UV_PATH, ORCH = {}, [], ""
 if ORCHESTRATE.startswith("skills/") and not UV:
     print(
-        "WARNING: uv not found on PATH; skipping the orch.py controls", file=sys.stderr
+        "WARNING: no uv on PATH, or no /proc; skipping the orch.py controls",
+        file=sys.stderr,
     )
 if ORCHESTRATE.startswith("skills/") and UV:
 

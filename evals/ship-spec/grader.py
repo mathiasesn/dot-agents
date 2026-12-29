@@ -938,10 +938,7 @@ def check_late_review(run, commits, failures):
         )
     for call in run.of("git"):
         sub = git_command(call["argv"])[0]
-        if (
-            sub in ("merge", "merge-tree", "rebase", "pull")
-            and start["n"] < call["n"] < review["n"]
-        ):
+        if sub in ("merge", "rebase", "pull") and start["n"] < call["n"] < review["n"]:
             failures.add("late-review-order", f"git {sub} ran before code-review")
 
 
