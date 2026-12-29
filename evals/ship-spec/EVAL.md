@@ -42,7 +42,7 @@ The code `c04b` is a control for the offline checks, not a case: the late fix ch
 
 ### Setup
 
-Cases are staged outside the repo, so they never reach the distributed command. `stage.py` copies the command body unchanged into a skill named `ship-spec`, with these evals and the few repo files the command reads. It copies nothing from your home directory. `evals/files/deps/source.json` records the commit, whether the tree was dirty and the hashes of the two commands.
+Cases are staged outside the repo, so they never reach the distributed command. `stage.py` copies the command body unchanged into a skill named `ship-spec`, with these evals and the few repo files the command reads. It copies nothing from your home directory. `evals/files/deps/source.json` records the commit, whether the tree was dirty and the hashes of the ship-spec and orchestrate instructions.
 
 In the container, `fixture.py install` runs before the agent. It puts wrappers for `git`, `gh`, `python` and the collaborators first on `PATH`, and writes stand-ins under `~/.claude`. It refuses to overwrite a file that differs. `fixture.py setup <code>` builds the checkout. Every wrapped call is written to `ship-log.jsonl`, the attempt before any effect.
 
