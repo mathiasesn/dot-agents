@@ -64,6 +64,16 @@ def fake_git(directory, option, code):
     git.chmod(0o755)
 
 
+def python_3_9(test):
+    python = shutil.which("python3.9")
+    if not python and shutil.which("uv"):
+        python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
+                                capture_output=True, text=True, check=False).stdout.strip()
+    if not python:
+        test.skipTest("no Python 3.9")
+    return python
+
+
 class SyncTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
@@ -79,14 +89,14 @@ class SyncTest(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
-    def sync(self, *args, env=None, ok=True, cwd=None, script=None, timeout=None):
+    def sync(self, *args, env=None, ok=True, cwd=None, script=None, timeout=None, python=None):
         e = {k: v for k, v in os.environ.items()
              if not k.startswith("GIT_")
              and k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
         e.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         e.update(env or {})
         r = subprocess.run(
-            [sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
+            [python or sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
             env=e, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout,
         )
         if ok:
@@ -296,6 +306,29 @@ class SyncTest(unittest.TestCase):
         self.assertIn(f"[dry-run] link {codex / 'AGENTS.md'} ->", result.stdout)
         self.assertIn("Done.", result.stdout)
         self.assertEqual(skills.readlink(), Path("skills"))
+
+    def test_looping_links_do_not_stop_older_python(self):
+        python = python_3_9(self)  # Path.resolve raises on a link loop before 3.13
+        settings = self.home / ".claude" / "settings.json"
+        skill = self.home / ".codex" / "skills" / "mine"
+        plugins = self.home / ".gemini" / "config" / "skills.json"
+        for p in (settings, skill, plugins):
+            p.parent.mkdir(parents=True)
+        settings.symlink_to(settings.name)
+        skill.symlink_to(skill.name)
+        entries = json.dumps({"entries": [{"path": str(skill)}]})
+        plugins.write_text(entries)
+        for harness, listed in (("claude", settings), ("codex", self.home / ".codex" / "AGENTS.md"),
+                                ("antigravity", self.home / self.AGY / "plugin.json")):
+            with self.subTest(harness):
+                preview = self.sync("--dry-run", "--only", harness, python=python)
+                self.assertIn(f"{listed}", preview.stdout)
+                self.assertIn("Done.", preview.stdout)
+                self.sync("--only", harness, python=python)
+                self.assertTrue(listed.is_file())
+        self.assertFalse(settings.is_symlink())
+        self.assertEqual(skill.readlink(), Path(skill.name))
+        self.assertEqual(plugins.read_text(), entries)
 
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
@@ -1870,8 +1903,9 @@ class SyncTest(unittest.TestCase):
                     before = self.tree(self.home, self.repo)
                     self.assertEqual(self.refused(*only), [
                         f"error: {there} is {reason}; {remedy}, then preview and sync"])
-                    self.assertIn(f"WARNING: {there} is {reason}; {remedy},",
-                                  self.previewed(*only).stderr)
+                    preview = self.previewed(*only)
+                    self.assertIn(f"WARNING: {there} is {reason}; {remedy},", preview.stderr)
+                    self.assertNotIn(f"{there}/", preview.stdout)
                     lines = self.found(self.doctor(*only, rc=1), "ERROR", harness, "managed links")
                     self.assertEqual(len([x for x in lines if f"— {reason}: " in x]), 1, lines)
                     self.assert_line(lines, "ERROR", harness,
@@ -2769,12 +2803,7 @@ class GitIdentityHookTest(unittest.TestCase):
                 self.assert_push_rejected(bare, bad, f"HEAD:refs/heads/{case}", cwd=cwd)
 
     def test_pre_push_on_python_3_9(self):
-        python = shutil.which("python3.9")
-        if not python and shutil.which("uv"):
-            python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
-                                    capture_output=True, text=True, check=False).stdout.strip()
-        if not python:
-            self.skipTest("no Python 3.9")
+        python = python_3_9(self)
         self.fixture()
         (self.dir / "bin").mkdir()
         (self.dir / "bin" / "python3").symlink_to(python)
