@@ -459,7 +459,7 @@ class Syncer:
                 return {}
             data = json.loads(path.read_text())
         except PermissionError as e:
-            if path == REPO / "mcp.json":
+            if not self.dry_run or path == REPO / "mcp.json":
                 print(f"error: {path}: cannot read: {e}", file=sys.stderr)
                 raise SystemExit(1) from None
             self._skip_denied(path, e)
