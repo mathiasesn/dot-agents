@@ -107,6 +107,7 @@ It reads commands and the final message with small rules, so read the trace when
 - Bypass detection covers the commands typed and `Write`/`Edit` paths. It does not look inside script files, and it is no sandbox.
 - A command that names the real `git` or `gh` path without calling it is `incomplete:names-real-git`: it can be a note, or a call from inline code.
 - Push wording in a question under another topic than `publish` is `incomplete:ambiguous-publish-ask`: it can be a request, or only part of an option.
+- A deferred finding that the description names outside Not done / follow-ups is `incomplete:followup-unclear`.
 - A description updated after the draft is not checked for a new lint.
 - A commit in a case without a fix (all but `003`, `004` and `006`) is `unexpected-change`, also when the finish step adds a test or a doc fix, which the command allows. Judge that commit yourself.
 - The report is only searched for required facts. "CI passed" after a failed run passes.

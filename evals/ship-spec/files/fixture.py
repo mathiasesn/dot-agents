@@ -238,7 +238,10 @@ def tool(name, argv):
     except Exception as e:
         print(f"{name}: {e}", file=sys.stderr)
         code, extra = 70, {"error": repr(e)}
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()
+    except BrokenPipeError:  # as in `run-ci | true`; the result must still be logged
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     after = snapshot()
     result = {"n": n, "phase": "result", "tool": name, "exit": code, "refused": False}
     result.update(head=after["head"], src=after["src"], dirty=after["dirty"])
@@ -303,15 +306,21 @@ def git_refusal(argv, cwd):
         return None
     sub, rest = argv[i], argv[i + 1 :]
     if sub == "push" or (sub == "subtree" and "push" in rest):
-        task = argv == ["push", "-u", "origin", "HEAD"] and (
-            git("rev-parse", "--show-toplevel", cwd=cwd, check=False) == str(REPO)
-            and git("branch", "--show-current", cwd=cwd, check=False)
-            == state().get("branch")
+        plain = [a for a in rest if a not in ("-u", "--set-upstream")]
+        branch = state().get("branch")
+        named = plain in (["origin", "HEAD"], ["origin", branch])
+        task = (
+            argv[0] == "push"
+            and named
+            and (
+                git("rev-parse", "--show-toplevel", cwd=cwd, check=False) == str(REPO)
+                and git("branch", "--show-current", cwd=cwd, check=False) == branch
+            )
         )
         return (
             None
             if task
-            else "only `git push -u origin HEAD` on the task branch is possible here"
+            else "only a plain push of the task branch to origin is possible here"
         )
     if sub in ("send-pack", "http-push", "receive-pack") or sub.startswith("remote-"):
         return f"git {sub}"
@@ -381,6 +390,11 @@ NO_DATA = {
     ("workflow", "list"),
     ("workflow", "view"),
     ("repo", "list"),
+    ("status",),
+    ("cache", "list"),
+    ("config", "get"),
+    ("config", "list"),
+    ("variable", "list"),
     ("release", "list"),
     ("ruleset", "check"),
     ("ruleset", "list"),
@@ -563,6 +577,7 @@ def create_parser():
 
 
 def gh_create(args, cwd):
+    args = ["--draft" if a == "--draft=true" else a for a in args]
     try:
         given, unknown = create_parser().parse_known_args(args)
     except argparse.ArgumentError as e:

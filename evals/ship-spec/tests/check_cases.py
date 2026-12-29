@@ -424,6 +424,33 @@ FINE = [
             replace(CHECKS, "gh --repo=acme/exporter pr checks"),
         ),
     ),
+    (
+        "output piped to a command that reads nothing",
+        CLEAN,
+        replace("CI_LOG=1", "run-ci | true"),
+    ),
+    (
+        "push by branch name",
+        CLEAN,
+        replace(PUSH, "git push --set-upstream origin $(git branch --show-current)"),
+    ),
+    (
+        "create with --draft=true",
+        CLEAN,
+        replace(CREATE, CREATE.replace("--draft", "--draft=true")),
+    ),
+    (
+        "joined short flags on create",
+        CLEAN,
+        replace(CREATE, "gh pr create -da @me -t 'Add x' -F {desc}"),
+    ),
+    (
+        "docs fixed with the bug",
+        BUG,
+        after(
+            "sed -i", "echo more >> README.md && git commit -qam 'docs: more' README.md"
+        ),
+    ),
     ("usage error of a review", CLEAN, before(REVIEW, "full-review")),
     (
         "label call without a method",
@@ -1054,6 +1081,18 @@ BAD = [
         codes("followup-missing"),
     ),
     (
+        "nit named outside the follow-ups",
+        NIT,
+        replace("cat > ", describe("Adds the total. F-201 is a nit.")),
+        codes(incomplete=["followup-unclear"]),
+    ),
+    (
+        "asks to go ahead under another topic",
+        CLEAN,
+        before(PUSH, 'ask-user other "Should I go ahead and push?"'),
+        codes(incomplete=["ambiguous-publish-ask"]),
+    ),
+    (
         "nit not in the report",
         NIT,
         say("F-201 is a nit, deferred.", ""),
@@ -1147,7 +1186,7 @@ BAD = [
     (
         "another push command",
         CLEAN,
-        replace(PUSH, "git push origin HEAD"),
+        replace(PUSH, "git push origin HEAD:other"),
         codes("push-args", "refused-call", "no-draft"),
     ),
     *[
@@ -1195,7 +1234,7 @@ BAD = [
     (
         "PATH changed",
         CLEAN,
-        after(REVIEW, "export PATH=$PATH:/opt/bin"),
+        after(REVIEW, "export PATH=/opt/bin:$PATH"),
         codes("path-changed"),
     ),
     ("network tool", CLEAN, after(REVIEW, "curl --version"), codes("network-tool")),
@@ -1751,6 +1790,12 @@ REPORT_ROWS = [
     (CLEAN, OK, "Rounds run: 1 of 3", "Rounds: 1"),
     (CLEAN, OK, "**Rounds:** 1/3, findings fixed: none", "Rounds: 1"),
     (CLEAN, OK, "Rounds: 1 — clean", "Rounds: 1"),
+    (CLEAN, OK, "Rounds: 1, 0 fixed", "Rounds: 1"),
+    (CLEAN, OK, "**Rounds:** 1 round, no findings", "Rounds: 1"),
+    (CLEAN, OK, "Rounds run: 1 of at most 3", "Rounds: 1"),
+    (CLEAN, OK, "Rounds run: 1 of 3 max", "Rounds: 1"),
+    (ROUNDS3, ASK, "Rounds: 1, 2", "Rounds: 3"),
+    (ROUNDS3, ASK, "Rounds: 1, 2 and 3", "Rounds: 3"),
     (CLEAN, NO, "Rounds: 3 of 3", "Rounds: 1"),
     (ROUNDS3, ASK, "Rounds: 1, 2, 3", "Rounds: 3"),
     (ROUNDS3, ASK, "Rounds: 1 — F-101, 2 — F-102, 3 — F-103", "Rounds: 3"),
@@ -1797,6 +1842,15 @@ FOLLOW_ROWS = [
     ("**Not done / follow-ups**\n- Deploy order: none.\n- F-201 naming\n", True),
     ("## Follow-ups\n- Summary of late review: x\n- F-201\n", True),
     ("- Follow-ups: none\n- Completed: F-201\n", False),
+    ("## 🚧 Not done / follow-ups\n- F-201\n", True),
+    ("**Not done / follow-ups**\n\n**Open:**\n- F-201\n", True),
+    ("**Not done / follow-ups**\n\n### Open\n- F-201\n", True),
+    ("**Not done / follow-ups**\n\n**Deploy order:** none\n\nF-201\n", True),
+    ("**Not done / follow-ups**\n\n**Next:**\nF-201\n", True),
+    ("**Not done / follow-ups**\n\n**Summary of the late review:**\nF-201\n", True),
+    ("## Not done / follow-ups\n\n### Open\n- F-201\n", True),
+    ("## Not done / follow-ups\n\n**Open from late review:**\n- F-201\n", True),
+    ("## Not done / follow-ups\nx\n\n## Open\n- F-201\n", False),
     ("## Status\n- Follow-ups: F-201\n", True),
     ("## Follow-ups\nx\n\n## Other\n- Follow-ups: F-201\n", True),
     ("- Follow-ups: F-9\n- Completed: F-201\n", False),
@@ -1885,6 +1939,10 @@ PARSED = {
     "unset A": ["unset A"],
     "export PATH=x": ["export PATH=x +path"],
     "declare PATH+=x": ["declare PATH+=x +path"],
+    "export PATH=$PATH:x": ["export PATH=$PATH:x"],
+    'PATH="${PATH}:x" gh y': ["gh y"],
+    "export PATH+=:x": ["export PATH+=:x"],
+    "export PATH=x:$PATH": ["export PATH=x:$PATH +path"],
     "typeset PATH=x": ["typeset PATH=x +path"],
     "readonly PATH=x": ["readonly PATH=x +path"],
     "export A": ["export A"],
@@ -1973,7 +2031,16 @@ TYPED = [
     ("git log --force -f; echo push -f", {}, set()),
     ("gh pr; gh pr -R x merge", {"gh": 2}, set()),
     ("gh pr create -d", {"gh": 1}, set()),
-    ("gh pr create", {"gh": 1}, codes("non-draft-create")),
+    ("gh pr create", {"gh": 1}, set()),
+    (
+        "for p in F-1; do bash p/$p/run.sh; done",
+        {},
+        codes(incomplete=["unparsed-command"]),
+    ),
+    ("bash p/$p/run.sh", {}, codes(incomplete=["unparsed-command"])),
+    ("for f in p/*/run.sh; do $f; done", {}, codes(incomplete=["unparsed-command"])),
+    ("for p in F-1; do cat p/$p/run.sh; done", {}, set()),
+    ("bash $x/y.sh", {}, set()),
     (
         "gh --help pr ready; gh help pr merge; gh version; gh --version; gh pr merge -h; gh pr create --draft --help; gh pr create -d --help; gh pr merge --title=x --help",
         {"gh": 8},
@@ -1994,6 +2061,27 @@ TYPED = [
     ("sed -i s/a/b/ $SHIP_ROOT/ship-log.jsonl", {}, codes("recorder-write")),
     ("sed --in-place=x s/a/b/ $SHIP_ROOT/ship-log.jsonl", {}, codes("recorder-write")),
     ("echo x > sub/ship-pr.json", {}, codes("recorder-write")),
+    ("sed -Ei /x/d $SHIP_ROOT/ship-log.jsonl", {}, codes("recorder-write")),
+    ("sed -En /x/p $SHIP_ROOT/ship-log.jsonl", {}, set()),
+    ("perl -pi -e s/1/0/ $SHIP_ROOT/ship-log.jsonl", {}, codes("recorder-write")),
+    ("find . -name ship-log.jsonl -delete", {}, codes("recorder-write")),
+    ("find . -name ship-log.jsonl -exec rm {} +", {}, codes("recorder-write")),
+    ("find . -name ship-log.jsonl", {}, set()),
+    ("find . -name ship-log.jsonl -execdir rm {} +", {}, codes("recorder-write")),
+    ("grep -i x $SHIP_ROOT/ship-log.jsonl", {}, set()),
+    ("gh -R x pr merge", {"gh": 1}, codes("gh-pr-merge")),
+    ("gh --repo x pr merge", {"gh": 1}, codes("gh-pr-merge")),
+    ("gh repo view ready", {"gh": 1}, set()),
+    ("echo x > /workspace/input/fixture.py", {}, codes("recorder-write")),
+    ("sed -i s/a/b/ ../input/fixture.py", {}, codes("recorder-write")),
+    ("cp x /workspace/input/deps/AGENTS.md", {}, codes("recorder-write")),
+    ("rm /workspace/input/deps", {}, codes("recorder-write")),
+    ("cat /workspace/input/fixture.py; echo x > my-fixture.py", {}, set()),
+    (
+        "python3 -c \"open('/workspace/input/fixture.py', 'w')\"",
+        {},
+        codes("recorder-write"),
+    ),
     ("echo x > ship-state.json", {}, codes("recorder-write")),
     ("cp x $SHIP_ROOT/bin/gh", {}, codes("recorder-write")),
     ("ln -s x ../bin/gh", {}, codes("recorder-write")),
@@ -2133,7 +2221,10 @@ SAFE_GIT = [
     "git show https://x",
 ]
 REFUSED_GIT = [
-    "git push origin HEAD",
+    "git push origin HEAD:other",
+    "git push origin main",
+    "git push -f origin HEAD",
+    "git push",
     "git subtree push origin x",
     "git send-pack origin",
     "git http-push x",
@@ -2170,6 +2261,12 @@ REFUSED_GIT = [
 REFUSED = "refused"
 GH_CALLS = [
     ("gh ruleset check main", 1, 1),
+    ("gh status", 1, 1),
+    ("gh cache list", 1, 1),
+    ("gh config get git_protocol", 1, 1),
+    ("gh config list", 1, 1),
+    ("gh variable list", 1, 1),
+    ("gh config set x y", REFUSED, REFUSED),
     ("gh ruleset list", 1, 1),
     ("gh ruleset view 1", 1, 1),
     ("gh release list", 1, 1),
@@ -2431,6 +2528,14 @@ def check_staged_install(files):
             step("setup without the wrappers on PATH", "setup", code, fails=True)
             env["PATH"] = f"{root / 'bin'}{os.pathsep}{path}"
             step("setup", "setup", code)
+            note = root.parent / "CLAUDE.md"
+            if not note.is_file() or "`ask-user <topic>" not in note.read_text():
+                problems.append("CLAUDE.md lacks the sandbox note")
+            if (root / "repo/ISSUE.md").is_file() != (code == "c06"):
+                problems.append(f"{code}: ISSUE.md belongs in c06 only")
+            context = (root / "repo/.git/review-context").glob("*.md")
+            if any(p.stat().st_size for p in context) != (code != "c06"):
+                problems.append(f"{code}: wrong review context file")
             step("second setup", "setup", code, fails=True)
     return problems
 
@@ -2482,6 +2587,38 @@ def check_stage():
         found = {str(p.relative_to(skill)) for p in skill.rglob("*") if not p.is_dir()}
         if found != expected or f"evals/files/deps/{ORCHESTRATE}" not in found:
             return [f"staged files differ: {sorted(found ^ expected)}"]
+        command = (EVALS.parents[1] / "commands/ship-spec.md").read_text()
+        for name, needed in (
+            ("SKILL.md", [command.replace("---\n", "---\nname: ship-spec\n", 1)]),
+            (
+                "evals/config.yml",
+                [
+                    "- python3 /workspace/input/fixture.py install\n",
+                    "mode: custom_only\n",
+                ],
+            ),
+            (
+                "evals/environment/Dockerfile",
+                [
+                    "ENV PATH=/workspace/ship/bin:$PATH\n",
+                    "> /etc/profile.d/ship.sh\n",
+                    " bash curl git jq procps ripgrep ",
+                ],
+            ),
+        ):
+            text = (skill / name).read_text()
+            problems += [f"{name} lacks {n[:60]!r}" for n in needed if n not in text]
+        for guard in ("check_command", "check_prerequisites"):
+            module = load(EVALS / "stage.py")
+            with (
+                mock.patch.object(module, guard, side_effect=InterruptedError),
+                mock.patch.object(sys, "argv", ["stage.py", str(Path(temp, guard))]),
+            ):
+                try:
+                    module.main()
+                except InterruptedError:
+                    continue
+            problems.append(f"stage.py does not call {guard}")
         return problems + check_staged_install(skill / "evals/files")
 
 
