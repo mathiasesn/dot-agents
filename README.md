@@ -460,10 +460,11 @@ add it to that project yourself, and only for code you trust. Keep it narrow, gi
 and let it accept tests that are meant to fail, as in the first step of tests-first work. Don't
 assume that a hook runs inside the shell sandbox.
 
-Checks already run in three other places: before a commit, picked by staged path; at the end of
-`/orchestrate` and `/ship-spec`, where the agent runs the CI commands as an explicit step (`orch
-finish` only prints the workflows, so its output is not a passing suite); and in CI, whether or not
-an agent stopped. Sync doesn't make CI a required check: that is a repository rule.
+Checks run in three other places. In any project, `/orchestrate` and `/ship-spec` end with an
+explicit step where the agent runs the CI commands (`orch finish` only prints the workflows, so its
+output is not a passing suite). In this repo only, the pre-commit hook picks checks by staged path,
+and CI runs whether or not an agent stopped. Sync doesn't make CI a required check: that is a
+repository rule.
 
 <details>
 <summary><b>How the blocklist works</b></summary>
