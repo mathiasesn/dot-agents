@@ -1797,6 +1797,179 @@ class SyncTest(unittest.TestCase):
         self.assertIn("Done.", r.stdout)
         return r
 
+    DENIED = "  WARNING: cannot inspect "
+    PROPOSED = re.compile(r"^  \[dry-run\] (?:unlink stale|remove stale|relink|link|write|backup) "
+                          r"(.*?)(?: -> .*| \(was .*)?$", re.MULTILINE)
+
+    def assert_skipped(self, r, denied, untouched=None):
+        """r warns about a path in denied and proposes nothing at or under one in untouched."""
+        warned = [Path(x.removeprefix(self.DENIED).split(": ")[0])
+                  for x in r.stderr.splitlines() if x.startswith(self.DENIED)]
+        self.assertTrue(any(p.is_relative_to(d) for p in warned for d in denied),
+                        f"no warning about {denied} in:\n{r.stderr}")
+        under = [p for p in self.PROPOSED.findall(r.stdout)
+                 if any(Path(p).is_relative_to(d) for d in untouched or denied)]
+        self.assertEqual(under, [], "proposed despite the denial")
+
+    def assert_proposed(self, r, root, *actions):
+        for action in actions:
+            verb, rel = action.rsplit(" ", 1)
+            self.assertIn(f"[dry-run] {verb} {root / rel}", r.stdout, r.stderr)
+
+    @contextlib.contextmanager
+    def limited(self, path, mode):
+        old = path.stat().st_mode & 0o777
+        path.chmod(mode)
+        try:
+            if os.access(path, os.R_OK) and (not path.is_dir() or os.access(path, os.X_OK)):
+                self.skipTest("chmod does not restrict this process")
+            yield
+        finally:
+            path.chmod(old)
+
+    SECRET = "SENTINEL-config-contents"
+
+    def config_home(self):
+        self.fresh_home()
+        note = {"note": self.SECRET}
+        entries = [{"path": self.SECRET}, {"path": str(self.repo / "skills")}]
+        for name, data in (
+            (".claude/settings.json", note), (".claude.json", note), (".pi/agent/mcp.json", note),
+            (".config/opencode/opencode.json", note), (".gemini/config/skills.json", {"entries": entries}),
+            ("alt/settings.json", note), ("alt/.claude.json", note), ("alt/mcp.json", note),
+        ):
+            path = self.home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data))
+
+    def test_preview_locked_configs(self):
+        claude_json, codex = "write .claude.json", "link .codex/AGENTS.md"
+        opencode = "write .config/opencode/opencode.json"
+        agy_skill = "link .agents/skills/handoff"
+        # What gets mode 000, the override naming it, the config symlinked into it,
+        # and actions that stay reachable.
+        cases = (
+            (".claude", None, None, (claude_json, codex)),
+            (".gemini", None, None, (agy_skill, claude_json)),
+            (".gemini/config", None, None, (agy_skill, claude_json)),
+            (".config/opencode", None, None, (codex,)),
+            (".pi/agent", None, None, (opencode,)),
+            ("alt", "CLAUDE_CONFIG_DIR", None, (codex,)),
+            ("alt", "PI_CODING_AGENT_DIR", None, (opencode,)),
+            ("locked", None, ".claude/settings.json", (claude_json, codex)),
+            ("locked", None, ".config/opencode/opencode.json", ("link .config/opencode/AGENTS.md",)),
+            (".claude/settings.json", None, None, (claude_json, codex)),
+            (".claude.json", None, None, ("write .claude/settings.json", codex)),
+            (".gemini/config/skills.json", None, None, (f"write {self.AGY}/plugin.json", claude_json)),
+            (".pi/agent/mcp.json", None, None, ("link .pi/agent/AGENTS.md", opencode)),
+            (".config/opencode/opencode.json", None, None, ("link .config/opencode/AGENTS.md",)),
+        )
+        for name, var, linked, reachable in cases:
+            with self.subTest(locked=name, override=var, linked=linked):
+                self.config_home()
+                locked, denied = self.home / name, [self.home / name]
+                if linked:
+                    link = self.home / linked
+                    locked.mkdir()
+                    link.rename(locked / link.name)
+                    link.symlink_to(locked / link.name)
+                    denied.append(link)
+                env = {var: str(locked)} if var else None
+                before = self.tree(self.home, self.repo)
+                with self.limited(locked, 0):
+                    r = self.previewed(env=env)
+                    for harness in ("antigravity", "claude", "codex", "pi", "opencode"):
+                        self.assertIn(f"[{harness}]", r.stdout)
+                    self.assert_skipped(r, denied)
+                    self.assert_proposed(r, self.home, *reachable)
+                    self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+                self.assertEqual(self.tree(self.home, self.repo), before, "preview wrote")
+                with self.limited(locked, 0):
+                    r = self.sync(env=env, ok=False)
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertNotIn("Done.", r.stdout)
+                    self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+                self.assertEqual(self.tree(self.home, self.repo), before, "real sync wrote")
+
+        self.config_home()
+        with self.subTest("unselected locks"):
+            with self.unreadable(self.home / ".claude"), self.unreadable(self.home / ".gemini"):
+                with self.unreadable(self.home / ".config/opencode"), self.unreadable(self.home / ".pi/agent"):
+                    self.assertNotIn("WARNING", self.previewed("--only", "codex").stderr)
+        with self.subTest("unreadable repository source"):
+            with self.unreadable(self.repo / "mcp.json"):
+                errors = self.refused("--dry-run")
+                self.assertIn("mcp.json", "\n".join(errors))
+        with self.subTest("malformed config after a denied one"):
+            (self.home / ".config/opencode/opencode.json").write_text("{" + self.SECRET)
+            with self.unreadable(self.home / ".claude"):
+                errors = "\n".join(self.refused("--dry-run"))
+                self.assertIn("opencode.json: invalid JSON", errors)
+                self.assertNotIn(self.SECRET, errors)
+
+    def test_preview_locked_plugin(self):
+        only = ("--only", "antigravity,codex")
+        self.sync("--only", "antigravity")
+        installed = self.home
+        plugin = installed / self.AGY
+        command = min((self.repo / "commands").glob("*.md")).stem
+        agent = min((plugin / "agents").glob("*.md")).name
+        # Leave work pending everywhere a lock can hide it.
+        for name in ("plugin.json", "rules/AGENTS.md", f"skills/{command}/SKILL.md", f"agents/{agent}"):
+            (plugin / name).unlink()
+        (plugin / "mcp_config.json").write_text(json.dumps({"note": self.SECRET}))
+        (plugin / "skills/stale").mkdir()
+        (plugin / "skills/stale/SKILL.md").write_text(self.SECRET)
+        (plugin / "skills/stale-link").symlink_to(self.repo / "skills/gone")
+        (plugin / "agents/stale.md").write_text(self.SECRET)
+        stale = ("skills/stale", "skills/stale-link", "agents/stale.md")
+
+        nested = f"write skills/{command}/SKILL.md"
+        sweeps = (
+            ("skills", ("remove stale skills/stale", "unlink stale skills/stale-link", nested)),
+            ("agents", ("remove stale agents/stale.md", f"write agents/{agent}")),
+        )
+        cases = (
+            *((name, mode, pending) for name, pending in sweeps for mode in (0, 0o100, 0o400)),
+            ("rules", 0, ("write rules/AGENTS.md",)),
+            (f"skills/{command}", 0, (nested,)),
+            ("mcp_config.json", 0, ("write mcp_config.json",)),
+        )
+        for name, mode, pending in cases:
+            with self.subTest(locked=name, mode=oct(mode)):
+                self.fresh_home()
+                shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
+                plugin = self.home / self.AGY
+                locked = plugin / name
+                before = self.tree(self.home, self.repo)
+                with self.limited(locked, mode):
+                    r = self.previewed(*only)
+                    self.assertIn("[antigravity]", r.stdout)
+                    self.assertIn("[codex]", r.stdout)
+                    # At 0100 only the listing fails: known paths may still be proposed.
+                    untouched = ([p for s in stale if (p := plugin / s).is_relative_to(locked)]
+                                 if mode == 0o100 else None)
+                    self.assert_skipped(r, [locked], untouched)
+                    self.assert_proposed(
+                        r, self.home, f"write {self.AGY}/plugin.json", "link .codex/AGENTS.md")
+                    self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+                self.assertEqual(self.tree(self.home, self.repo), before, "preview wrote")
+                self.assert_proposed(self.previewed(*only), plugin, *pending)
+
+                with self.limited(locked, mode):
+                    r = self.sync(*only, ok=False)
+                    self.assertNotEqual(r.returncode, 0, r.stdout)
+                    self.assertIn("PermissionError", r.stderr)
+                    self.assertNotIn("Done.", r.stdout)
+                self.sync(*only)
+                for entry in stale:
+                    self.assertFalse(os.path.lexists(plugin / entry), entry)
+                for entry in ("skills/stale/SKILL.md", "agents/stale.md"):
+                    backups = self.home.glob(f".dot-agents-backup/*/{self.AGY}/{entry}")
+                    self.assertEqual([p.read_text() for p in backups], [self.SECRET], entry)
+                again = self.sync(*only).stdout.splitlines()
+                self.assertEqual([x for x in again if x.startswith("  ")], [])
+
     def test_blocked_directories(self):
         self.sync()
         installed = self.home
@@ -2277,6 +2450,9 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "PASS", "pi", "config")
             preview = self.sync("--dry-run", "--only", "pi")
             self.assertIn("cannot inspect", preview.stderr)
+            preview = self.previewed("--only", "pi,opencode")
+            self.assert_skipped(preview, [pi / "skills"])
+            self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
             result = self.sync("--only", "pi", ok=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("PermissionError", result.stderr)
@@ -2291,6 +2467,45 @@ class SyncTest(unittest.TestCase):
             self.assert_line(lines, "ERROR", "pi", "managed links", "inaccessible", "skills/handoff")
             self.assert_line(lines, "PASS", "pi", "config")
             self.assert_line(lines, "WARN", "pi", "AGENTS.md", "user-owned")
+
+        # Custom targets, then the shape of a moved checkout: a denial proves neither.
+        for targets in (
+            {"AGENTS.md": "AGENTS.md", "prompts": "prompts"},
+            {"AGENTS.md": "instructions/AGENTS.md", "prompts": "commands"},
+        ):
+            for name, target in targets.items():
+                (pi / name).unlink()
+                (pi / name).symlink_to(locked / target)
+            with self.subTest(targets=targets), self.unreadable(locked):
+                preview = self.previewed("--only", "pi,opencode")
+                denied = [locked, pi / "AGENTS.md", pi / "prompts"]
+                self.assert_skipped(preview, denied)
+                self.assertNotIn("not managed", preview.stdout)
+                self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
+                self.doctor("--only", "pi", rc=1)  # also asserts an empty stderr
+
+        # A skill link into a locked folder is not a broken one: its checkout has not moved.
+        old = self.home / "old"
+        (old / "skills" / "handoff").mkdir(parents=True)
+        for name, target in (("skills/handoff", "skills/handoff"), ("AGENTS.md", "instructions/AGENTS.md")):
+            (pi / name).unlink()
+            (pi / name).symlink_to(old / target)
+        with self.unreadable(old / "skills"):
+            preview = self.previewed("--only", "pi,opencode")
+            self.assertNotIn(f"relink {pi / 'AGENTS.md'}", preview.stdout)
+            self.assertIn(f"{self.DENIED}{pi / 'skills' / 'handoff'}: ", preview.stderr)
+            self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
+            # Doctor keeps reading it as a moved checkout.
+            self.assert_line(self.doctor("--only", "pi", rc=1), "ERROR", "pi", "managed links", "AGENTS.md")
+        (old / "instructions").mkdir()
+        for denied in ("skills", "instructions"):
+            with self.subTest(real=denied), self.unreadable(old / denied):
+                r = self.sync("--only", "pi", ok=False)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("PermissionError", r.stderr)
+                self.assertNotIn("Done.", r.stdout)
+                self.assertEqual(os.readlink(pi / "AGENTS.md"), str(old / "instructions/AGENTS.md"))
+            shutil.rmtree(old / "skills", ignore_errors=True)  # now the skill link really is broken
 
     def test_doctor_unreadable_repo_inputs(self):
         self.sync("--only", "antigravity")

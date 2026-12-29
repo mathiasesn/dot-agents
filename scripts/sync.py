@@ -233,6 +233,16 @@ def dir_problem(path: Path) -> str | None:
     return broken_link(path)
 
 
+def raise_denied(path: Path):
+    """Raise the denial that Python 3.14's Path predicates answer with False."""
+    try:
+        path.stat()
+    except PermissionError:
+        raise
+    except OSError:
+        pass
+
+
 def other_checkout(path: Path, source: str) -> Path | None:
     real = Path(os.path.realpath(path))
     for root in (real, *real.parents):
@@ -280,6 +290,7 @@ class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
         self.foreign: list[Path] = []
+        self.denied: set[Path] = set()
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -313,13 +324,17 @@ class Syncer:
         shutil.copy2(dst, bpath)
         self.backed_up += 1
 
+    def _skip_denied(self, path: Path, e: OSError):
+        """A preview warns and carries on, a real sync stops."""
+        if not self.dry_run:
+            raise e
+        print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
+
     def _can_inspect(self, path: Path, *, follow_symlinks: bool = False) -> bool:
         try:
             path.stat() if follow_symlinks else path.lstat()
         except (PermissionError, NotADirectoryError) as e:
-            if not self.dry_run:
-                raise
-            print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
+            self._skip_denied(path, e)
             return False
         except OSError as e:
             if e.errno not in (errno.ENOENT, errno.ELOOP):
@@ -331,20 +346,20 @@ class Syncer:
         target = link.resolve()
         return target.is_relative_to(REPO) and not target.exists()
 
-    def _prune_links(self, d: Path):
+    def _entries(self, d: Path) -> list[Path]:
+        """The entries of d that may be swept."""
         if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
-            return
+            return []
         try:
             entries = list(d.iterdir())
         except PermissionError as e:
-            if not self.dry_run:
-                raise
-            print(f"  WARNING: cannot inspect {d}: {e}", file=sys.stderr)
-            return
-        for p in entries:
-            if not self._can_inspect(p) or not p.is_symlink():
-                continue
-            if self.is_stale(p):
+            self._skip_denied(d, e)
+            return []
+        return [p for p in entries if self._can_inspect(p)]
+
+    def _prune_links(self, d: Path):
+        for p in self._entries(d):
+            if p.is_symlink() and self.is_stale(p):
                 if self.dry_run:
                     self.log(f"  [dry-run] unlink stale {p}")
                 else:
@@ -393,8 +408,13 @@ class Syncer:
     def write_text(self, dst: Path, content: str):
         if under(dst, self.foreign):
             return
-        target = dst.resolve() if dst.is_symlink() else dst
-        if target.exists() and target.is_file() and target.read_text() == content:
+        try:
+            raise_denied(dst)
+            target = dst.resolve() if dst.is_symlink() else dst
+            if target.exists() and target.is_file() and target.read_text() == content:
+                return
+        except PermissionError as e:
+            self._skip_denied(dst, e)
             return
         if self.dry_run:
             self.log(f"  [dry-run] write {dst}")
@@ -421,11 +441,22 @@ class Syncer:
     def write_json(self, dst: Path, data: dict):
         self.write_text(dst, json.dumps(data, indent=2) + "\n")
 
-    def load_json(self, path: Path) -> dict:
-        if not path.is_file():
-            return {}
+    def load_json(self, path: Path) -> dict | None:
+        """{} when absent, None when a preview may not read a destination."""
+        if path in self.denied:
+            return None
         try:
+            raise_denied(path)
+            if not path.is_file():
+                return {}
             data = json.loads(path.read_text())
+        except PermissionError as e:
+            if path == REPO / "mcp.json":
+                print(f"error: {path}: cannot read: {e}", file=sys.stderr)
+                raise SystemExit(1) from None
+            self._skip_denied(path, e)
+            self.denied.add(path)
+            return None
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
             print(f"error: {path}: invalid JSON: {e}", file=sys.stderr)
             raise SystemExit(1) from None
@@ -539,11 +570,17 @@ class Syncer:
             return os.path.islink(link) and not os.path.exists(link)
         return link.is_symlink() and not link.exists()
 
-    def pi_old_roots(self) -> set[Path]:
+    def pi_old_roots(self, *, check_denied: bool = False) -> set[Path]:
         roots = set()
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
             if self._is_broken_link(link):
+                if check_denied:
+                    try:
+                        raise_denied(link)
+                    except PermissionError as e:
+                        self._skip_denied(link, e)
+                        continue
                 target = Path(os.readlink(link))
                 if (
                     target.is_absolute()
@@ -669,24 +706,23 @@ class Syncer:
             self._prune_links(d)
 
         skills_json_path = cfg_dir / "skills.json"
-        if skills_json_path.is_file():
-            skills_cfg = self.load_json(skills_json_path)
-            entries = skills_cfg.get("entries")
-            if isinstance(entries, list):
-                repo_skills = str((REPO / "skills").resolve())
-                cleaned = []
-                seen = set()
-                for entry in entries:
-                    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                        continue
-                    key = str(Path(entry["path"]).expanduser().resolve())
-                    if key == repo_skills or key in seen:
-                        continue
-                    seen.add(key)
-                    cleaned.append(entry)
-                if skills_cfg.get("entries") != cleaned:
-                    skills_cfg["entries"] = cleaned
-                    self.write_json(skills_json_path, skills_cfg)
+        skills_cfg = self.load_json(skills_json_path) or {}
+        entries = skills_cfg.get("entries")
+        if isinstance(entries, list):
+            repo_skills = str((REPO / "skills").resolve())
+            cleaned = []
+            seen = set()
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                    continue
+                key = str(Path(entry["path"]).expanduser().resolve())
+                if key == repo_skills or key in seen:
+                    continue
+                seen.add(key)
+                cleaned.append(entry)
+            if skills_cfg.get("entries") != cleaned:
+                skills_cfg["entries"] = cleaned
+                self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
         plugin_dir = self.agy_plugin_dir()
@@ -743,20 +779,19 @@ class Syncer:
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
         # Clean up removed commands (or legacy symlinks) from plugin skills/
-        if not under(cmd_skills_dir, self.foreign) and cmd_skills_dir.is_dir():
-            for existing in cmd_skills_dir.iterdir():
-                if existing.name not in expected_cmds:
-                    if existing.is_symlink():
-                        if self.dry_run:
-                            self.log(f"  [dry-run] unlink stale {existing}")
-                        else:
-                            existing.unlink()
-                            self.log(f"  unlink stale {existing}")
-                    elif self.dry_run:
-                        self.log(f"  [dry-run] remove stale {existing}")
+        for existing in self._entries(cmd_skills_dir):
+            if existing.name not in expected_cmds:
+                if existing.is_symlink():
+                    if self.dry_run:
+                        self.log(f"  [dry-run] unlink stale {existing}")
                     else:
-                        self._backup(existing)
-                        self.log(f"  remove stale {existing}")
+                        existing.unlink()
+                        self.log(f"  unlink stale {existing}")
+                elif self.dry_run:
+                    self.log(f"  [dry-run] remove stale {existing}")
+                else:
+                    self._backup(existing)
+                    self.log(f"  remove stale {existing}")
 
         # 1f. Subagents -> plugin agents/<name>.md
         agents_dir = plugin_dir / "agents"
@@ -794,14 +829,13 @@ class Syncer:
             )
             self.write_text(agents_dir / f"{ag_name}.md", ag_md)
 
-        if not under(agents_dir, self.foreign) and agents_dir.is_dir():
-            for existing in agents_dir.iterdir():
-                if existing.name not in expected_agents:
-                    if self.dry_run:
-                        self.log(f"  [dry-run] remove stale {existing}")
-                    else:
-                        self._backup(existing)
-                        self.log(f"  remove stale {existing}")
+        for existing in self._entries(agents_dir):
+            if existing.name not in expected_agents:
+                if self.dry_run:
+                    self.log(f"  [dry-run] remove stale {existing}")
+                else:
+                    self._backup(existing)
+                    self.log(f"  remove stale {existing}")
 
     # ------------------------------------------------------------------
     # 2. Claude Code
@@ -819,21 +853,24 @@ class Syncer:
         # Merge MCP servers into .claude.json without touching other keys
         cjson_path = self.claude_json_path()
         cjson = self.load_json(cjson_path)
-        servers = cjson.get("mcpServers")
-        if not isinstance(servers, dict):
-            servers = {}
-        changed = False
-        for name, spec in self.harness_mcp("claude", self.load_canonical_mcp()).items():
-            if servers.get(name) != spec:
-                servers[name] = spec
-                changed = True
-        if changed:
-            cjson["mcpServers"] = servers
-            self.write_json(cjson_path, cjson)
+        if cjson is not None:
+            servers = cjson.get("mcpServers")
+            if not isinstance(servers, dict):
+                servers = {}
+            changed = False
+            for name, spec in self.harness_mcp("claude", self.load_canonical_mcp()).items():
+                if servers.get(name) != spec:
+                    servers[name] = spec
+                    changed = True
+            if changed:
+                cjson["mcpServers"] = servers
+                self.write_json(cjson_path, cjson)
 
         # Hooks: keep commits under the global git identity; ask before round.py post --submit; block @-attaching secrets files.
         settings_path = cdir / "settings.json"
         settings = self.load_json(settings_path)
+        if settings is None:
+            return
         hooks = settings.setdefault("hooks", {})
         added = False
         for script, event, matcher, _ in CLAUDE_HOOKS:
@@ -869,13 +906,21 @@ class Syncer:
     def sync_pi(self):
         self.log("[pi]")
         pdir = self.pi_dir()
-        old_roots = self.pi_old_roots()
+        old_roots = self.pi_old_roots(check_denied=True)
         for d, links in self.dir_links("pi").items():
             self._link(links)
             self._prune_links(d)
         # Keep AGENTS.md and prompts links for fresh machines too.
         for dst, src in self.file_links("pi"):
+            # Preview only: a denied target says nothing about a moved checkout or ownership.
+            if self.dry_run:
+                try:
+                    raise_denied(dst)
+                except PermissionError as e:
+                    self._skip_denied(dst, e)
+                    continue
             if self.pi_relocated(dst, src, old_roots):
+                raise_denied(dst)
                 self.ensure_symlink(dst, src)
             elif dst.exists() or dst.is_symlink():
                 if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
@@ -885,6 +930,8 @@ class Syncer:
 
         mcp_path = pdir / "mcp.json"
         pmcp = self.load_json(mcp_path)
+        if pmcp is None:
+            return
         raw_servers = pmcp.get("mcpServers")
         servers = raw_servers if isinstance(raw_servers, dict) else {}
         changed = not isinstance(raw_servers, dict)
@@ -919,6 +966,8 @@ class Syncer:
 
         oc_path = odir / "opencode.json"
         oc = self.load_json(oc_path)
+        if oc is None:
+            return
         oc.setdefault("$schema", "https://opencode.ai/config.json")
         mcp = oc.get("mcp")
         if not isinstance(mcp, dict):
