@@ -4,7 +4,7 @@ Cases for `commands/ship-spec.md`. The reviewers are scripted, `origin` is a loc
 
 Behavioral runs: NOT RUN, agent behavior unverified.
 
-Once orchestrate is a skill with `orch.py` (and `orch.sh`, which starts it), the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate`'s test runs, and counts `orch accept`'s `--run` and `--red` commands as typed. `orch mutate`'s `--run` command gets the same bypass and forbidden-write checks, but is not counted.
+Orchestrate runs `orch.py` through `orch.sh`, so the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate`'s test runs, and counts `orch accept`'s `--run` and `--red` commands as typed. `orch mutate`'s `--run` command gets the same bypass and forbidden-write checks, but is not counted.
 
 ## Questions
 
