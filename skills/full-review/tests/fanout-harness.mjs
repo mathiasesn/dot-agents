@@ -701,5 +701,7 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
     assert.equal(cli(['record', '--dir', dir()], JSON.stringify(input({ reviewers: states({ ocr: entry }) }))).status, 1, JSON.stringify(entry))
   }
   assert.equal(cli(['report', '--decisions', put(''), '--decisions', put('')]).status, 2, 'a second log is refused, not dropped')
+  assert.equal(cli(['record', '--dir', dir()], JSON.stringify(input({ reviewers: { ...states(), [CANARY]: { state: 'ok' } } }))).status, 1, 'unknown reviewer key')
+  summary(report([run.path], jsonl([true, 1.5, '1'].map(number => decision([{ run_id: run.id, number }], 'applied')))), { 'Unresolved references': 3 })
 }
 console.log('OK')
