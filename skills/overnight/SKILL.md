@@ -52,7 +52,7 @@ Read the contract, then the log if it has rows: after a restart or a compaction,
 3. Better: commit it, staging files by name. No better: undo it, restoring the files you changed and removing the ones you added, by name.
 4. Log one row now, not in a batch at the end: a run that dies loses what wasn't logged.
 
-For a spec or a feature, follow `~/.claude/commands/ship-spec.md` (or `~/.claude/skills/ship-spec/SKILL.md`) as the loop if it exists. Its questions are answered by the rules below, its push by the contract.
+For a spec or a feature, follow `~/.claude/commands/ship-spec.md` as the loop if it exists. Its questions are answered by the rules below, its push by the contract.
 
 **Never ask.** Where you, or a skill you follow, would ask:
 

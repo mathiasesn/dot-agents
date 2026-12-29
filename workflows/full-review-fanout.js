@@ -49,8 +49,8 @@ const scope = [
   `- Repo dir: ${A.repoDir}   (cd here first)`,
   `- Diff: \`${A.diffCmd}\``,
   `- Context file: ${A.contextFile}`,
-  `- Scratchpad: ${A.scratchpad}`,
   A.pr ? `- PR: #${A.pr.number}, base branch ${A.pr.baseBranch}` : '',
+  A.regressionBase ? `- Regression base: ${A.regressionBase} (run each proof here for \`regression\`, not at the Diff's start. If the code the finding is about does not exist here, the PR added it: answer \`yes\`)` : '',
 ].filter(Boolean).join('\n')
 
 // ---- Step 2
@@ -101,6 +101,13 @@ const findings = merged.findings.slice()
   .sort((a, b) => a.path.localeCompare(b.path))
   .map((f, i) => ({ ...f, n: i + 1 }))
 
+// A directory per review: a second review in the same session numbers its findings from 1 again and would overwrite
+// the first one's proofs. Hashed, not random, so a resumed run finds its own proofs again.
+let hash = 0
+for (const c of A.diffCmd + JSON.stringify(findings)) hash = (hash * 31 + c.codePointAt(0)) >>> 0
+const scratchpad = `${A.scratchpad}/review-${hash.toString(36)}`
+const verifyScope = `${scope}\n- Scratchpad: ${scratchpad}`
+
 // Batches of up to 5, keeping a file's findings together where they fit
 const batches = []
 for (const f of findings) {
@@ -124,7 +131,7 @@ const VERDICTS = {
     // The verifier's call overrides the merge agent's: in a live run the merger tagged an intent finding as behavioral
     behavioral: { type: 'boolean', description: 'true when the finding claims wrong behavior (the PROVEN kinds in the verifier table); false for docs, description, comment, standards, intent, simplification, duplication and lint findings' },
     // Seen in a real review: a bug that the base already had landed in the main list as if the PR caused it
-    regression: { enum: ['yes', 'no', 'unknown'], description: 'PROVEN behavior findings: "no" when the same proof fails the same way at the base SHA, "yes" when it passes there; "unknown" when not run at the base or not a behavior finding' },
+    regression: { enum: ['yes', 'no', 'unknown'], description: 'PROVEN behavior findings: "no" when the same proof fails the same way at the base SHA, "yes" when it passes there or the code did not exist there; "unknown" when not run at the base or not a behavior finding' },
     detail: { ...str, description: 'the text after the verdict, without the proof path' }, proof: { ...str, description: 'run.sh path, if any' },
   } } } },
 }
@@ -136,9 +143,9 @@ const CHECKS = {
 }
 
 const verifyPrompt = (items, extra = '') =>
-  `You are a verifier. Read ${SKILL}/references/verifier.md and follow its "## Verifier" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${scope}\n\nFindings:\n\n${items.map(f => block(f) + (extra && f.earlier ? `\n${extra} ${f.earlier}` : '')).join('\n\n')}`
+  `You are a verifier. Read ${SKILL}/references/verifier.md and follow its "## Verifier" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${verifyScope}\n\nFindings:\n\n${items.map(f => block(f) + (extra && f.earlier ? `\n${extra} ${f.earlier}` : '')).join('\n\n')}`
 const checkPrompt = items =>
-  `You are a proof checker. Read ${SKILL}/references/verifier.md and follow its "## Proof checker" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${scope}\n\nFindings:\n\n${items.map(f => `${block(f)}\n**Proof:** ${f.proof}\n**Verifier saw:** ${f.detail}`).join('\n\n')}`
+  `You are a proof checker. Read ${SKILL}/references/verifier.md and follow its "## Proof checker" section exactly. Give each reply line as one structured-output entry instead of plain text.\n\n${verifyScope}\n\nFindings:\n\n${items.map(f => `${block(f)}\n**Proof:** ${f.proof}\n**Verifier saw:** ${f.detail}`).join('\n\n')}`
 const byN = res => Object.fromEntries((res?.results || []).map(r => [r.n, r]))
 
 let verifyFailed = false, checkFailed = false, secondLookFailed = false
@@ -208,6 +215,7 @@ log(`${findings.length} merged findings: ${count('main')} main, ${count('preexis
 
 return {
   reviewers: merged.reviewers,
+  proofDir: `${scratchpad}/full-review-verify`,
   verifyFailed, proofCheckFailed: checkFailed, secondLookFailed,
   liveHeader: merged.liveHeader,
   leftovers: merged.leftovers,

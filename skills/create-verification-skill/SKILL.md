@@ -33,13 +33,17 @@ If a missing asset that the app never uses blocks startup, such as a static dir 
 
 ## 2. Write the skill
 
-`<app>` is the repo or app name in kebab-case. Link the skill for Claude Code from the repo root:
+`<app>` is the repo or app name in kebab-case. Create `.agents/skills/verify-<app>/`, then link it for Claude Code from the repo root:
 
 ```bash
-mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> .claude/skills/verify-<app>
+p=.claude/skills/verify-<app>
+[ -e "$p" ] && [ ! -L "$p" ] || { mkdir -p .claude/skills && ln -sfn ../../.agents/skills/verify-<app> "$p"; }
+[ "$p" -ef .agents/skills/verify-<app> ] || echo "$p does not lead to the new skill"
 ```
 
-If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team.
+The command replaces an old link but leaves a real folder alone. If it prints a line, either that real folder holds an older version of this skill, so update the skill there instead, or `.claude/skills` leads to another folder: remove the link the command just made there and tell the user that Claude Code won't load the skill.
+
+If git ignores either path (`git check-ignore -v <path>`), tell the user that it will not reach their team. If `.claude` or `.claude/skills` is a link, git can't look behind it: check that link instead.
 
 `SKILL.md` needs frontmatter, or it never registers: `name: verify-<app>`, and a `description` with the app, the surface and when to use it. Then these sections, with real commands from this repo. The only placeholders left are values that launch prints and the arguments of a helper you document:
 
@@ -49,7 +53,7 @@ If git ignores either path (`git check-ignore -v <path>`), tell the user that it
 - **Evidence:** a folder per run outside the scratch state, by default `~/.cache/verify-<app>/<run>/evidence/`, so it survives cleanup and stays out of git. Include the proof standards below.
 - **Cleanup:** stops what this run started, removes its scratch state, keeps the evidence, and works after a failed or half-finished launch. Say when to run it: after the last step, and after a failed run too. Check that a PID is still our process before killing it. Validate the run ID, then delete that run's state files by name and `rmdir` the folder; a recursive delete on a computed path can hit the wrong tree, and safety hooks may block it.
 
-Put launch, doctor and cleanup in one executable script when they take more than a line or two each, and show every invocation in the skill. The script finds the repo root from its own location, so it also works in a copy of the repo. The next agent's shell may not keep variables or background jobs between calls, so each command must work in a fresh shell, given the run ID.
+Put launch, doctor and cleanup in one executable script when they take more than a line or two each, and show every invocation in the skill. When the app needs more than one process or service, add drive and bounded reads of the state worth checking (a DB query, a log tail) to that script, or every agent rebuilds them a little differently. The script reports state and exit codes; the agent decides what they prove. The script finds the repo root from its own location, so it also works in a copy of the repo. The next agent's shell may not keep variables or background jobs between calls, so each command must work in a fresh shell, given the run ID.
 
 **Proof standards** to write into the generated skill, leaving out those that do not fit the surface:
 
