@@ -436,19 +436,19 @@ def decision_lines(rows, runs):
         usable["run and finding link"] += 1
         for key in keys:
             dispositions.setdefault(key, set()).add(disposition)
-        if (keys, mode, decision) not in linked:
-            linked[keys, mode, decision] = severity
-        elif linked[keys, mode, decision] == severity:
-            counts["replayed"] += 1
-        else:
+        versions = linked.setdefault((keys, mode, disposition), set())
+        counts["replayed"] += (decision, severity) in versions
+        versions.add((decision, severity))
+        if len(versions) > 1:
             conflicted |= keys
 
     conflicted |= {key for key, seen in dispositions.items() if len(seen) > 1}
     counts["conflicts"] = len(conflicted)
     overall, by_reviewer = Counter(), Counter()
-    for (keys, mode, decision), severity in linked.items():
+    for (keys, mode, _), versions in linked.items():
         if keys & conflicted:
             continue
+        ((decision, severity),) = versions
         overall[mode, decision, severity] += 1
         for name in {name for key in keys for name in index[key]}:
             by_reviewer[name, mode, decision] += 1
