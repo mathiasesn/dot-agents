@@ -28,6 +28,7 @@ git clone https://github.com/mathiasesn/dot-agents.git ~/code/dot-agents
 cd ~/code/dot-agents
 ./sync.sh --dry-run   # preview, write nothing
 ./sync.sh             # wire every harness
+./sync.sh --doctor    # check what's installed, repair nothing
 ```
 
 <img src="assets/sync.svg" alt="Terminal: the first sync.sh run links skills and commands into Claude Code and Codex, the second finds nothing to change" width="100%">
@@ -400,6 +401,35 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
 
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
+Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
+link, or leads into another dot-agents checkout.
+
+### Is it working?
+
+`--dry-run` previews the writes sync proposes. `--doctor` checks whether what is installed
+works: the linked and generated files, the config sync manages, Claude Code's hooks and their
+scripts, and the [private files](#-before-you-use-it) some workflows need. It checks all five
+harnesses, or those in `--only`, honoring `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+`PI_CODING_AGENT_DIR`. A harness that isn't installed is an error, so name the ones you use.
+
+```text
+ERROR codex: not installed — run ./sync.sh --only codex
+ERROR claude: Git identity hook — restore scripts/git_identity_hook.py (a readable file)
+WARN claude: learn-from-prs Tier 3 staging unavailable — supply ~/.claude/evals/stage.sh
+```
+
+- `PASS`: what was checked is in order. `WARN`: a workflow lacks something, hooks are switched
+  off, or an item is not verified, such as a dynamic or custom shell command. `ERROR`: the
+  installation is broken.
+- Exit code `0` means passes and warnings only, `1` at least one error, and `2` a usage error,
+  such as an unknown harness or `--doctor` with `--dry-run`.
+- Everything is compared with the checkout you run it from, so an install from a second checkout
+  is reported as a mismatch. Generated Antigravity files are the exception: they are checked for
+  presence and structure, not freshness.
+
+It repairs nothing, runs no hooks or Git, uses no network and prints no config values. A link
+reached through a linked parent directory counts as correct. A `PASS` does not certify that a
+client loaded or ran anything.
 
 ---
 
@@ -497,7 +527,12 @@ It does **not** create the user-specific files some skills read:
 - the `claude-sync` skill
 
 Create them before using `plan-task`, `orchestrate`, `full-review`, `ship-spec`,
-`address-review` or `learn-from-prs`. Those skills stop and name a missing file.
+`address-review` or `learn-from-prs`. Most stop and name a missing file; some only skip the step
+that needs it.
+
+[`./sync.sh --doctor --only claude`](#is-it-working) reports which of these files are missing and
+which workflow each affects. That is a warning, or an error when a registered hook points at the
+missing file. It looks under the literal `~/.claude`, even with `CLAUDE_CONFIG_DIR` set.
 
 > [!WARNING]
 > The hooks that `sync.sh` registers are Claude Code only. Codex, Pi, OpenCode and Antigravity get
