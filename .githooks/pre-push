@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+own_dir=$(dirname -- "$(readlink -f -- "$0")")
+exec python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push
