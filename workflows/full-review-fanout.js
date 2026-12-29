@@ -50,7 +50,12 @@ const scope = [
   `- Diff: \`${A.diffCmd}\``,
   `- Context file: ${A.contextFile}`,
   A.pr ? `- PR: #${A.pr.number}, base branch ${A.pr.baseBranch}` : '',
-  A.regressionBase ? `- Regression base: ${A.regressionBase} (run each proof here for \`regression\`, not at the Diff's start. If the code the finding is about does not exist here, the PR added it: answer \`yes\`)` : '',
+  // Fails closed: agents only apply the container rule when told whose code this is
+  (A.untrusted ?? true) ? `- Untrusted: another author's code. The rules for another author's PR apply: run it only in a container` : '',
+  // Seen in real follow-up reviews: tested at the Diff's start, a bug from the branch's earlier commits was filed as not caused by it
+  // Whole files have no change to compare with: the default would resolve to HEAD, and every bug would count as pre-existing
+  A.regressionBase === 'none' ? '- Regression base: none (whole-file review: answer `regression: unknown`)' :
+  `- Regression base: ${A.regressionBase || `\`git merge-base origin/${A.pr?.baseBranch || '<default branch>'} <the Diff's end>\`, unless the Diff's start is an ancestor of that commit and not equal to it; then the Diff's start`} (run each proof here for \`regression\`. If the code the finding is about does not exist here, the branch added it: answer \`yes\`)`,
 ].filter(Boolean).join('\n')
 
 // ---- Step 2
