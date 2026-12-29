@@ -3,7 +3,7 @@ name: review-pr
 description: Use for a first or follow-up review of someone else's GitHub pull request. Reproduces every full-review finding at the PR head, checks earlier threads, and drafts one review for approval.
 argument-hint: <#PR | PR URL>
 disable-model-invocation: true
-version: 2.0.0
+version: 2.1.0
 metadata:
   tags: [github, code-review, verification]
 ---
@@ -50,8 +50,8 @@ Otherwise follow `/full-review` on `START..HEAD_SHA`, with these differences:
 
 - **Context file:** start from the script's `pr-<n>-context.md`. Keep an existing Intent, and add linked issues, Jira tickets and the remaining sections `~/.claude/REVIEW.md` lists.
 - **Worktree:** it must be at `HEAD_SHA`, but `/full-review` fetches the PR again and can get a newer push, and its fast-forward fails after a rebase. If `git -C <wt> rev-parse HEAD` differs, and the worktree is clean, run `git -C <wt> -c core.hooksPath=/dev/null checkout --detach <HEAD_SHA>` before launching. If it is dirty, stop and ask.
-- **Replayed `START`** (a local commit): leave `ocr` out, since it would also review the base's changes. If the security reviewer's Semgrep command uses `--baseline-commit`, that falls back to the merge base and repeats old hits: tell the reviewer to ignore hits on lines that `git diff START HEAD_SHA` doesn't touch.
-- **Workflow args:** add `regressionBase: "<MERGE_BASE>"`, so a follow-up's bugs are compared with the PR's base and not with the last push. If you launch the agents without the workflow, put `Regression base: <MERGE_BASE>` in every verifier prompt instead.
+- **Replayed `START`** (a local commit): leave `ocr` out, since it would also review the base's changes.
+- **Workflow args:** add `untrusted: true` (the PR is someone else's) and `regressionBase: "<MERGE_BASE>"`, so a follow-up's bugs are compared with the PR's base and not with the last push. If you launch the agents without the workflow, put `Regression base: <MERGE_BASE>` and the template's `Untrusted: yes` line in every verifier prompt instead.
 - **Live tester:** give it the PR's own untested or `NOT DONE` rows first.
 - **Report:** write it to its file. Don't print it or its closing lines.
 
@@ -93,10 +93,10 @@ Give **every numbered finding** one row, Unverified and nits included, before ch
 ## 5. Draft, ask once, post once
 
 1. Read `~/.claude/skills/triage-findings/references/draft-mode.md` and apply its draft-only handoff, comment rules and **Build the review** to the reproduced rows. Don't load the `triage-findings` skill. Bot comments are leads: hold them to the same standard before citing them.
-2. Reply in an existing thread for the same point; don't reopen settled ones. In a follow-up, only a blocking issue on unchanged code earns a new inline comment. If reviewers conflict, name the disagreement in one comment and propose a sync.
+2. Check every drafted point against the whole PR discussion, the user's own earlier comments included: drop or reword what contradicts them or was already settled. Reply in an existing thread for the same point. In a follow-up, only a blocking issue on unchanged code earns a new inline comment. If reviewers conflict, name the disagreement in one comment and propose a sync.
 3. **Event**, by draft-mode's rule: blocking → `REQUEST_CHANGES`. Complete with nothing blocking → `APPROVE`, with the remaining points marked optional or as follow-ups. `COMMENT` only for an incomplete review, a merge conflict, a blocking thread that is still open, a stale operational claim, or a change that must land before merge; say which. For deferred work with a ticket, ask the author to confirm it is tracked.
-4. Lint the payload with `python3 ~/.claude/hooks/pr_post_guard.py --lint <file>`.
-5. Show, once: the findings table, the threads table (`thread | path:line | decision | evidence`), then the exact event with its reason, body, inline comments and thread replies.
+4. Lint the review and every thread reply with `python3 ~/.claude/hooks/pr_post_guard.py --lint <file>`. It reads only JSON keys named `body`, so give the GraphQL text variable that name.
+5. Show, once: the findings table, the threads table (`full thread ID | path:line | decision | evidence`), then the exact event with its reason, body, inline comments and thread replies.
 6. Ask one question that covers everything left to decide, naming the event, the threads and the cleanup in each option:
    1. Post as `<EVENT>`, resolve `<threads>`, then remove the review worktree and containers (recommended, with a reason)
    2. Post as `<EVENT>`, leave the threads and the worktree
@@ -106,9 +106,9 @@ Give **every numbered finding** one row, Unverified and nits included, before ch
 
    When `LAST` equals `HEAD_SHA`, replace 1 to 3 with: reply in the threads and resolve `<threads>`, without a review. Send each reply with `gh api repos/<owner>/<repo>/pulls/<n>/comments/<first comment's databaseId>/replies`. If the verdict changed (e.g. to `APPROVE`), show it and say that the user must submit it on GitHub.
 
-On a yes, read `headRefOid` again. If it is not `HEAD_SHA`, stop and say what moved: both the evidence and the permission were for the old head. Otherwise post exactly what was shown, as one review pinned to `HEAD_SHA`: without thread replies, one `gh api .../pulls/<n>/reviews --input <file>`; with them, one pending review, then `addPullRequestReviewThreadReply` for each reply, then `submitPullRequestReview`. Never send a `COMMENT` followed by an `APPROVE`.
+On a yes, read `headRefOid`, the PR state, and any comments and replies since the snapshot again. If the head is not `HEAD_SHA`, the PR state changed, or a new reply touches a drafted point, stop and say what changed: the evidence and the permission were for what the user saw. Otherwise post exactly what was shown, as one review pinned to `HEAD_SHA`: without thread replies, one `gh api .../pulls/<n>/reviews --input <file>`; with them, one pending review, then `addPullRequestReviewThreadReply` for each reply, then `submitPullRequestReview`. Never send a `COMMENT` followed by an `APPROVE`.
 
-Then resolve only the approved thread IDs (`resolveReviewThread`). If cleanup was approved, remove only what this review created: its containers by name prefix, and its worktree and `full-review-pr-<n>` branch if the worktree is clean. Keep the context file and proofs. Append each decision to `~/.claude/review-log.jsonl` with `json.dumps`: `date, repo, target, sources, category, severity, verified, mode: "draft", decision: applied|rejected, reason, title`, never code or secrets. Report the review URL and anything left behind.
+Then resolve only the approved thread IDs (`resolveReviewThread`). If cleanup was approved, remove only what this review created: its containers by name prefix, and its worktree and `full-review-pr-<n>` branch if the worktree is clean and holds no commits of the user's own: `git -C <wt> log --format=%ce HEAD full-review-pr-<n> --not <HEAD_SHA>` must not list `git config user.email`. (After a rebase it lists the PR's old commits; those are safe to drop, and a kept branch would put the next review on old code.) Keep the context file and proofs. Append each decision to `~/.claude/review-log.jsonl` with `json.dumps`: `date, repo, target, sources, category, severity, verified, mode: "draft", decision: applied|rejected, reason, title`, never code or secrets. Report the review URL and anything left behind.
 
 ## Examples
 

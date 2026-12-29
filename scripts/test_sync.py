@@ -3196,6 +3196,61 @@ class HookTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(log.exists())
 
+    def test_check_skillevaluator(self):
+        for folder in ("scripts", "commands", "agents", "instructions", "workflows"):
+            (self.repo / folder).mkdir()
+        shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
+        (self.repo / "README.md").write_text("# Demo\n")
+        (self.repo / "instructions/AGENTS.md").write_text("See ~/.claude/skills/visible/SKILL.md\n")
+        for name in (".hidden", "visible", ".fixtures/nested"):
+            skill = self.repo / "skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# Demo\n")
+
+        bin_dir = self.repo / ".fake-bin"
+        bin_dir.mkdir()
+        for name in ("ruff", "shellcheck", "uv", "node"):
+            stub = bin_dir / name
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        stub = bin_dir / "skillevaluator"
+        stub.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SE_LOG"\n'
+            'if [ "$2" = "$FAKE_SE_FAIL" ]; then echo "invalid frontmatter"; exit 1; fi\n'
+        )
+        stub.chmod(0o755)
+        log = self.repo / ".fake-log"
+        skills = {"skills/.hidden", "skills/visible"}
+        for strict in (True, False):
+            for failing in (False, True):
+                with self.subTest(strict=strict, failing=failing):
+                    log.write_text("")
+                    env = {**self.env, "PATH": f"{bin_dir}:{self.env['PATH']}",
+                           "FAKE_SE_LOG": str(log), "FAKE_SE_FAIL": "skills/.hidden" if failing else ""}
+                    env.pop("REQUIRE_SKILLEVALUATOR", None)
+                    if strict:
+                        env["REQUIRE_SKILLEVALUATOR"] = "1"
+                    res = subprocess.run(["bash", str(self.repo / "scripts" / "check.sh")],
+                                         env=env, capture_output=True, text=True, check=False)
+                    calls = log.read_text().splitlines()
+                    self.assertCountEqual([line.split(" --", 1)[0] for line in calls],
+                                          [f"tier1 {skill}" for skill in skills])
+                    for line in calls:
+                        self.assertIn(" --no-llm -r cli -o ", line)
+                        self.assertTrue(line.endswith(
+                            " --checks schema,version,pii,license,unicode,quality,lint,dependency"))
+                    passes = [line for line in res.stdout.splitlines()
+                              if line.startswith("PASS: skillevaluator tier1 ")]
+                    expected = skills - ({"skills/.hidden"} if failing else set()) if strict else set()
+                    self.assertCountEqual(passes, [f"PASS: skillevaluator tier1 {skill}" for skill in expected])
+                    self.assertEqual(res.returncode, 1 if failing else 0, res.stderr)
+                    if failing:
+                        self.assertIn("invalid frontmatter", res.stderr)
+                        self.assertIn("ERROR: skillevaluator tier1 failed for skills/.hidden", res.stderr)
+                        self.assertNotIn("All checks passed.", res.stdout)
+                    else:
+                        self.assertIn("All checks passed.", res.stdout)
+
     def test_commit_msg(self):
         msg = self.repo / "MSG"
         msg.write_text("Synced from internal-host-3\n")

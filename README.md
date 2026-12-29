@@ -84,6 +84,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | "They left 14 comments on my PR" | [`/address-review`](skills/address-review/SKILL.md) |
 | "Which PR needs me next?" | [`/prs`](skills/prs/SKILL.md) |
 | "Who built it like this, and why?" | [`/why`](skills/why/SKILL.md) |
+| "I'm going to bed, finish this" | [`/overnight`](skills/overnight/SKILL.md) |
 | "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
 
 <details>
@@ -100,6 +101,12 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 | [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+
+**Work alone**
+
+| Skill | What it does |
+|---|---|
+| [`overnight`](skills/overnight/SKILL.md) | Agrees a checkable contract with you, works alone under `/goal`, logs every decision and reports in the morning (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 **Build, fix and verify**
 
@@ -467,7 +474,7 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
-| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Skips the `skillevaluator` checks, which CI doesn't install. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
+| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`.
@@ -536,10 +543,13 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
   - Staged content when `color.diff` or `color.ui` is `always`, or when `diff.external`, `GIT_EXTERNAL_DIFF` or a
     textconv driver changes what `git diff` prints.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
-  run when `skillevaluator` is on `PATH`:
+  are optional locally. If the CLI is missing, local checks warn and skip them.
+  To match CI without model credentials:
 
   ```bash
-  uv tool install --python 3.13 "skillevaluator[all]"
+  uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+  skillevaluator health-check --tier 1 --checks dependency
+  REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh
   ```
 
 </details>
