@@ -2413,6 +2413,68 @@ class SyncTest(unittest.TestCase):
             self.assertTrue((self.home / ".codex" / "skills" / "handoff").is_symlink())
             self.assertEqual(self.found(self.doctor("--only", "codex"), "ERROR", "codex"), [])
 
+    def test_antigravity_plugin_blames_the_unsafe_link(self):
+        def link(path, target):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
+            return path
+
+        def below_a_harmless_link():
+            link(self.home / ".gemini", self.tempdir())
+            return link(self.home / self.AGY / "skills", self.repo / "skills")
+
+        def above_a_link_inside_the_checkout():
+            (self.repo / "assets").mkdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "assets" / "config").symlink_to(self.repo / "vendor")
+            return link(self.home / ".gemini", self.repo / "assets")
+
+        def back_into_the_checkout():
+            outside = self.tempdir()
+            (self.repo / "assets").mkdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "assets" / "config").symlink_to(outside)
+            link(self.home / ".gemini", self.repo / "assets")
+            (outside / "plugins").symlink_to(self.repo / "vendor")
+            return self.home / ".gemini" / "config" / "plugins"
+
+        def checkout_below_a_harmless_link():
+            link(self.home / ".gemini", self.tempdir())
+            checkout = self.home / self.AGY
+            shutil.copytree(self.repo, checkout)
+            self.repo = checkout.resolve()
+            return checkout
+
+        linked, remove = "linked to this checkout", "fix or remove that link"
+        pristine = self.repo
+        for arrange, reason, remedy in (
+            (below_a_harmless_link, linked, remove),
+            (above_a_link_inside_the_checkout, linked, remove),
+            (back_into_the_checkout, linked, remove),
+            (checkout_below_a_harmless_link, "part of this checkout",
+             "separate the plugin directory from the checkout"),
+        ):
+            with self.subTest(arrange.__name__):
+                self.repo = self.tempdir() / "repo"
+                shutil.copytree(pristine, self.repo)
+                self.fresh_home()
+                self.assert_overlap_refused(arrange(), reason, remedy)
+
+    def test_antigravity_plugin_behind_an_unreadable_folder(self):
+        locked = self.tempdir()
+        (locked / "skills").mkdir()
+        plugin = self.home / self.AGY
+        plugin.mkdir(parents=True)
+        (plugin / "skills").symlink_to(locked / "skills")
+        before = self.tree(self.home, self.repo)
+        with self.unreadable(locked):
+            preview = self.sync("--dry-run", "--only", "antigravity", ok=False)
+            self.assertIn("[antigravity]", preview.stdout)
+            self.assert_unchanged(before, "preview")
+            install = self.sync("--only", "antigravity", ok=False)
+            self.assertNotEqual(install.returncode, 0, install.stdout)
+            self.assert_unchanged(before, "install")
+
     def test_antigravity_plugin_external_link_stays_valid(self):
         container = self.tempdir()
         shutil.copytree(self.repo, container / "repo")
