@@ -460,9 +460,9 @@ class ReporterTest(Repo):
         good = "Verification change: reason=test-correction; previous-check=rerun-passed"
         bodies = [
             (good, said("test correction", "passed")),
-            ("CANARY\r\n  Verification change: reason=requirement-change; previous-check=rerun-failed  \r\nmore\r\n",
+            ("Verification change: reason=requirement-change; previous-check=rerun-failed  \r\n\r\nCANARY\r\n",
              said("requirement change", "failed")),
-            ("a\nVerification change: reason=coverage-expansion; previous-check=not-rerun\nb",
+            ("Verification change: reason=coverage-expansion; previous-check=not-rerun\nb",
              said("coverage expansion", "not rerun")),
             ("Verification change: reason=test-correction; previous-check=unknown", said("test correction", "unknown")),
             (f"<!--\n{good}\n-->", UNKNOWN),
@@ -472,16 +472,17 @@ class ReporterTest(Repo):
             (f"```\n{good}", UNKNOWN),
             (f"    {good}", UNKNOWN),
             (f"\t{good}", UNKNOWN),
-            (f"<!-- {good} -->\n```\n{good}\n```\n{good}", said("test correction", "passed")),
+            (f"<!-- {good} -->\n```\n{good}\n```\n{good}", UNKNOWN),
             (f"- ```\n  {good}\n  ```", UNKNOWN),
             (f"1. ~~~\n   {good}\n   ~~~", UNKNOWN),
             (f"a <!--\n{good}\n-->", UNKNOWN),
             (f"- a\n\n      {good}", UNKNOWN),
-            *((f"{before}{good}", said("test correction", "passed")) for before in (
+            # Only the first line counts: anything above the line could hide it.
+            *((f"{before}{good}", UNKNOWN) for before in (
+                "a\n", "a\n\n", "\n", "  ",
                 "Ignores `<!--` text.\n\n", "a <!-- b\n\n", "- ```\n  code\n  ```\n\n",
                 "> ```\n> code\n> ```\n", "```sh\n<!--\n<a\n```\n", "<!-- a -->\n", "- a\n  ", "## Evidence\n\n",
                 "<details>\n\n", "1. ```\n   code\n   ```\n   ")),
-            # Doubt means unknown: something before the line could hide it.
             *((f"{before}{good}{after}", UNKNOWN) for before, after in (
                 ("- ```\n  code\n", ""), ("> ```\n> code\n", ""), ("- a\n\n    ", ""),
                 ("1. a\n   - b\n\n     ", ""), ("Evidence\n    ", ""),
@@ -493,7 +494,11 @@ class ReporterTest(Repo):
                 ("<!-- a --> <!-- b\n", "\n-->"), ("a <!-- b\nc --> d <!-- e\n", "\n-->"), ("a <!--\n\nb\n", "\n-->"),
                 ("- <!--\n  ", ""), ("---\n    ", ""), ("Title\n===\n    ", ""), ("* * *\n\n      ", ""),
                 ("Evidence\n\t\n    ", ""), ("a \\`<!-- b\\`\n", "\n-->"), ("<?\n\n", "\n?>"), ("<!A\n\n", "\n>"),
-                ('a <a title="\n', '\n">b</a>'), ('[a]: /b "\n', '\n"'), ("", " <!-- a -->"))),
+                ('a <a title="\n', '\n">b</a>'), ('[a]: /b "\n', '\n"'), ("", " <!-- a -->"),
+                ("</details>\n```\na\n\nb\n```\n", ""), ('[a](/b "\n', '\n")'), ("![a\n", "\n](/b)"),
+                ('- [a]: /b "\n', '\n"'), ("- <?\n\n  ", "\n  ?>"), ("a <?\n", "\n?>"),
+                ('- <!--\n[a]: /b "\n-->\n', '\n"'), ("<details>\n<summary>a</summary> <!-- b\n\n", "\n\n</details>"),
+                ('<div title="\n\n', ""))),
             (None, UNKNOWN),
             ("", UNKNOWN),
             ("CANARY", UNKNOWN),
@@ -506,6 +511,9 @@ class ReporterTest(Repo):
             (f"{good}\n{good}", UNKNOWN),
             (f"{good}\nVerification change: reason=requirement-change; previous-check=not-rerun", UNKNOWN),
             (f"{good}\nVerification change: CANARY", UNKNOWN),
+            (f"{good}\n\nSee <https://example.com>\n  Verification change: reason=requirement-change; "
+             "previous-check=rerun-failed", UNKNOWN),
+            (f"{good}\n\na\rVerification change: CANARY", UNKNOWN),
         ]
         for body, lines in bodies:
             with self.subTest(body=body):
@@ -639,6 +647,7 @@ class ReporterTest(Repo):
                      "uv run --with-requirements r.py --script a.py", "uv run --env-file e.js python -IW error a.py",
                      "node --import ./hook.mjs a.py", "node --test --test-reporter spec --env-file e.js a.py",
                      "run_py $FLAGS a.py", 'python3 "${flags[@]}" a.py', "uv run -qp 3.11 --script a.py",
+                     'uv run --python "$version" a.py', 'run_py "$@" a.py',
                      "if ! python3 a.py; then exit 1; fi", 'python3 "a.py"', "uv run --with x#y python a.py"):
             rows += [(f"still called: {call}", {check: "python3 a.py\n"}, {check: call + "\n"},
                       {"Files touched": [entry(modified)]}),
@@ -649,7 +658,8 @@ class ReporterTest(Repo):
                      {"Observations": [entry(modified, GONE + "`a.py`", "new invocation: `other.py`")]}))
         for call in ("python3 -m py_compile a.py", "python3 -Im pytest a.py", "python3 -c pass a.py", "python3 - a.py",
                      "uv run ruff check a.py", "uv run -m pytest a.py", "uv run true --script a.py", "node -e 1 a.py",
-                     "uv run -q ; python3 a.py", "uv run -qm a.py"):
+                     "uv run -q ; python3 a.py", "uv run -qm a.py",
+                     'python3 "$script" a.py', 'uv run "${tool}" a.py'):
             rows.append((f"only an argument: {call}", {check: "run_py a.py\n"}, {check: call + "\n"},
                          {"Observations": [entry(modified, GONE + "`a.py`")]}))
         broken = "evals/b/evals.json"
