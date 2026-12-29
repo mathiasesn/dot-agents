@@ -55,7 +55,7 @@ learn from the review.
 Three ideas run through all of it:
 
 - **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
-- **You hold the button.** `/ship-spec` opens draft PRs only, and nothing gets posted to a reviewer, marked ready or merged without you.
+- **You hold the button.** The workflows tell the agent to open draft PRs only, and to post to a reviewer, mark ready or merge only with your yes. Those are instructions: [Safety nets](#%EF%B8%8F-safety-nets) shows what is enforced.
 - **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
@@ -435,17 +435,75 @@ client loaded or ran anything.
 
 ## 🛡️ Safety nets
 
-| Guard | What it does |
-|---|---|
-| **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
-| **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
-| **Push identity check** (`pre-push`) | Aborts a `git push` from this checkout, from any program that runs its Git hooks, when an unpublished commit has another author email than your global `user.email` |
-| **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
-| **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
-| **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
+An instruction asks a model to do something. It stops nothing if the model ignores it. What can
+step in depends on what you sync:
+
+- **`./sync.sh --only claude`** installs the instructions and registers four hook commands in Claude
+  Code's user settings. They also apply in **your other repos**, as long as hooks are enabled and this
+  checkout's scripts are there: a missing script is skipped, not an error.
+- **`./sync.sh --only codex`** installs skills and `AGENTS.md`, and no client hook. **Pi, OpenCode and
+  Antigravity** get [their own mix of files](#-how-sync-works), also without client hooks. Syncing one of
+  them later leaves existing Claude Code hooks in place.
+- **Any real sync from a Git checkout**, whichever harness you pick, also turns on the Git hooks in
+  `.githooks`, unless you have your own. They cover commits and pushes in **dot-agents only**, from an
+  agent or a terminal. `--dry-run`, `--doctor` and an export without `.git` don't turn them on.
+
+This is what the repo supplies, not everything your client or GitHub can do.
+
+| Safeguard | Trigger | What happens | Where it applies | Source and [check](#check-a-safeguard) |
+|---|---|---|---|---|
+| **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting**, not access control: asks the client not to. The model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. Not every skill is marked | [Claude Code flag](skills/diagnose/SKILL.md), [Codex flag](skills/diagnose/agents/openai.yaml) · check 1 |
+| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, looks like a secrets file (shell rc files, `.env*`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys). Templates like `.env.example` pass. Doesn't see file contents, pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
+| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) | **Blocks** the commit when an added line or the message matches a generic secret shape or an internal name, or when no blocklist is readable. Doesn't scan history or unchanged lines | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
+| **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips `ruff`, `shellcheck` or `skillevaluator` when it isn't installed | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
+| **Git identity hook** | Session start, and each Bash command | At start, **removes** a placeholder repo-level identity and **warns** when no global email is set. Then **blocks** commands it recognizes as setting a repo-level `user.name`/`user.email`, or as a `git push` (also via `cd`/`-C`) of unpushed commits with another author's email. Without a global email it skips the author check. Doesn't check commits | Claude Code, any repo | [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 4 |
+| **Push identity check** | `git push` (`pre-push`) | **Blocks** the whole push when an unpublished commit has another author email than your global `user.email`, or when that is unset. Not authentication, and doesn't see API writes or server-side merges | Git hooks, dot-agents only, from any program that runs them | [`pre-push`](.githooks/pre-push), [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 5 |
+| **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md`; `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
+| **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
+| **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
+| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
+| **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`.
+
+<a id="check-a-safeguard"></a>
+<details>
+<summary><b>Check a safeguard without real secrets or a real push</b></summary>
+
+1. Compare the two flags of `diagnose` with [`plan-task`](skills/plan-task/SKILL.md), which has none. The
+   `manual-only skills` section of [`check.sh`](scripts/check.sh) fails when a skill has the Claude Code
+   flag but not the Codex one. It doesn't check the reverse, commands or what a client does.
+2. `SyncTest.test_secret_mention_hook`. Never try it with a real secrets file.
+3. `HookTest.test_pre_commit`, `HookTest.test_pre_commit_fail_closed_and_git_info_mirror` and
+   `HookTest.test_commit_msg`. The guard prints the lines it matched, so use made-up data only.
+4. `GitIdentityHookTest.test_session_start_drops_placeholder_identity`,
+   `GitIdentityHookTest.test_repo_identity_config_denied` and
+   `GitIdentityHookTest.test_push_blocked_for_other_author`.
+5. `GitIdentityHookTest.test_terminal_push_after_sync` syncs only Codex, then pushes to a local bare
+   repo with and without the hook.
+6. `AddressReviewPostHookTest.test_asks_with_preview_on_submit_forms` and
+   `AddressReviewPostHookTest.test_allows_readonly_stage_only_and_unrelated_commands`.
+7. Read the active rules of a branch. This changes nothing:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/rules/branches/main'
+   ```
+
+   Write a `/` in a branch name as `%2F`. Classic branch protection is separate and not listed there.
+   An error or an empty list means "unknown", not "unprotected".
+
+The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run one from the repo root, in an empty
+environment with a temporary home:
+
+```bash
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv python dir)" \
+  uv run --offline --no-config --no-project --python '>=3.11' python -I scripts/test_sync.py SyncTest.test_secret_mention_hook
+```
+
+They run the hook scripts on made-up input and launch no harness. For what sync installs, use the
+[verification map](.agents/skills/verify-dot-agents/features/README.md#which-check-for-which-change).
+
+</details>
 
 <details>
 <summary><b>How the blocklist works</b></summary>
