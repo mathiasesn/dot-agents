@@ -3,7 +3,7 @@ name: orchestrate
 description: Decompose a coding task into subtasks, delegate them to implementer sub-agents, verify, review and simplify. Use to implement an approved spec, a multi-file feature, refactor or bug fix, or a PR's review comments or findings, up to a reviewed branch and a drafted PR description. Not for questions or one-file edits.
 argument-hint: TASK | SPEC_PATH | PR_URL | "fix all findings"
 disable-model-invocation: true
-version: 2.0.0
+version: 2.1.0
 metadata:
   author: mathias
   tags: [orchestration, delegation, review]
@@ -47,6 +47,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Tests first.** When acceptance criteria can be checked by tests, the first subtask writes those tests, failing for the right reason, and you commit them before any implementation. Every later brief lists them as read-only. Expected values come from an independent source (the spec, a worked example, a known-good literal), never recomputed the way the code does. Tests go through the spec's test seams; if no seam reaches the real pattern (e.g. the bug needs two callers), say so in the plan rather than writing a shallow test that passes anyway.
    - **Bugs: red loop first.** For each bug, or group of bugs that may share a cause, the first subtask instead builds a **red loop**: one fast, deterministic command that reproduces the user's exact symptom, run and shown red before any fix. For a group, it prints red or green for each symptom, and each one must be red first; one that can't be made red leaves the group, is reported to the user as not reproduced and doesn't hold up the others. Its brief asks for 3–5 ranked, falsifiable hypotheses before editing, and debug logs tagged `[DEBUG-<4 hex>]` that are grepped out before reporting. The fix commit names the hypothesis that held. For a group, the fix brief includes those hypotheses and says to fix one cause, rerun the loop and report which symptoms are still red. Commit that fix, then give each remaining cause its own subtask.
    - **Refactors: pin first.** When code moves or changes shape and its behavior must stay the same, the first subtask instead builds a **pin**: tests or a recorded output snapshot of what the code does today, at a seam the refactor keeps. Existing tests count when they cover the code that moves; typecheck and lint don't. Expected values come from running the old code, odd cases included, so include inputs where near-duplicate code paths differ. Its brief asks for proof that the pin is green on the old code and red when that behavior is broken in a scratch copy. Commit it with `orch accept --run` before anything moves; later briefs list it as read-only and keep it green after each step. Before step 5, run the old and new code on the same inputs, more than the pin has, and put the diff of their outputs in **Evidence**. A bug found on the way stays as it is and goes to the user as a follow-up, not into the refactor.
+   - **Pin the tests.** For any committed tests the briefs mark read-only (tests-first tests, a red loop in test files, or tests that hold behavior during a refactor, even when green from the start): after inspecting the commit and why its tests are red or green, and before any implementer starts, run `orch tests --pin <full SHA> -- <the exact read-only files of the briefs>`. Name literal files, never a folder or glob, and never guess them from `--scope` or `--red`. No designated files: no pin. The review baseline stays separate. When a pin already exists (a later round), adding files to it is a correction and an old task's pin takes a release: see **Protected tests**. When the repo's commit hook refuses a red commit, ask the user; never use `--no-verify`.
    - **Findings and comments.** When the task is a list of findings or review comments, every item is in scope. Skip one only if it conflicts with another item or the intent, and ask the user about it.
    - **Record it.** Add the plan, the decisions made, the trade-offs accepted and what is out of scope to the Intent section (with `--intent` when you know them at the start). Keep it up to date when the plan changes or the user decides something: Intent is only added to, so say which earlier point the new one replaces.
 3. **Delegate.** If the whole task is a few small edits in one or two files, make them yourself instead, follow the implementer's rules (`~/.claude/agents/implementer.md`), and continue with step 4. Otherwise, for each subtask, spawn an `implementer` sub-agent (`subagent_type: implementer`) with a self-contained brief (see "Task brief format"). Never assume a sub-agent shares your context. Before a brief asks for a new helper or component, `rg` for inline versions of the same behaviour; if there are two or more, the brief puts the general part in a shared helper and you note a follow-up for moving the other callers.
@@ -57,6 +58,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - Use `--red '<cmd>' '<text>'` instead of `--run` for tests that must still fail: the text is what the output must hold when they fail for the right reason, such as the assertion message, not the name of the test: a runner prints that too when it can't find it. `--new <files>` names each new file of the brief, `--pending <paths>` for the scope of implementers still running in this worktree, `--tests-change` only when the brief asked to change, move or delete lines of existing tests, and `--allow '<text from that line>'` for a skipped test or debug marker that is meant to be there. Scope entries are paths from the repo root; `*` stays in one folder, `**` does not, and a glob names files (`packages/*/src/**`, not `packages/*/src`).
    - It runs the commands first, then rejects files outside the scope, new files that `--new` does not name (lockfiles are fine), added skips in tests, changed or removed lines in existing tests (see Limitations for the names and words it goes by), debug leftovers and failing commands, and then commits nothing. Otherwise it commits those files by name and prints the diff. Read the diff against the acceptance criteria, and look for hard-coded expected values and special-cased test inputs. If it is wrong after all, `git reset --soft HEAD^` and reject it.
    - A red command must fail for the reason the brief names: read its output.
+   - Once tests are pinned, pass `--tests-at <SHA>` to every `orch accept`, review, simplify and late fixes included. It does not prove the tests ran, so it replaces no scope, semantic, red-reason or mutation check.
    - Reject and re-delegate rather than fixing things yourself. A retry is always a new implementer with a revised brief that says what failed, why, and whether the earlier changes were kept or reverted. Never resume the old one with corrections. A `BLOCKED: spec conflict` report goes to the user when the conflict is real.
 5. **Review.** When all subtasks are implemented and committed:
    - **Complete the context file.** Run `orch context <baseline-SHA> --add <file>`, where the file holds the sections git can't fill: `## Callers`, `## Wrapping control flow`, `## Sibling files` and `## Dependency source`. The script only names changed lockfiles and deploy files, so also list `name old → new` for each package that a lockfile changes under `## Dependency source`, and the env vars and config keys that the diff adds or removes under `## Env vars and config keys`.
@@ -68,7 +70,7 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Report the rest** (unreproduced findings, cleanups) to the user without fixing them.
 6. **Simplify.** Invoke the `simplify` skill with the Skill tool from this thread (a sub-agent cannot launch its reviewers), with args naming the range `<baseline-SHA>..HEAD` and the context file, following `~/.claude/REVIEW.md`. Commit its fixes with `orch accept`. Its summary (like `code-review`'s) is input for you, not your reply: in the same turn, commit and go on to step 7, which ends with the PR description draft.
 7. **Final check & report.**
-   - **Run `orch finish <baseline-SHA>`** (`--base <ref>` if not the default). It fetches, then checks the branch against the base, the open PRs on the same files, leftovers and version bumps, and prints the CI workflows this diff starts and which checks the ruleset requires. Act on it:
+   - **Run `orch finish <baseline-SHA>`** (`--base <ref>` if not the default; `--tests-at <SHA>` once tests are pinned). It fetches, then checks the branch against the base, the open PRs on the same files, leftovers and version bumps, and prints the CI workflows this diff starts and which checks the ruleset requires. Act on it:
      - Fix every `FIX` line. For a skip or marker that is meant to be there, run it again with `--allow '<text from that line>'`. Drop or flag commits that belong to other tickets. Remove what the run left behind (not what was there before it) by name with `rm`, never recursively (`rm -r`, `rm -rf`, globs); leave gitignored caches and scratch outside the repo alone.
      - For each open PR it lists that is your own, run the touched tests on the trial merge. For one marked `NOT YOURS`, only read its diff: never run its code here. For both, name code its delete or move would drop and same-version bumps. If the change depends on an unmerged PR, say so in the description and guard it in code where you can.
      - If you merge or rebase onto the base, commit the resolution with git (`orch accept` can't), re-run `code-review` on the resolution (`git show --remerge-diff <merge>`) and redo the live check afterwards. Merge resolutions caused several human-found blockers in past PRs.
@@ -82,7 +84,18 @@ Every turn here reads this whole thread again, at a higher price than a sub-agen
    - **Draft the PR description** (or its update) as described below, and paste it in full in the final message, not just a file path.
    - If you committed anything after `orch finish`, run it again.
    - `orch finish` compares versions only in `.toml` and `.json` manifests, `Chart.yaml` and `plugin.json`: compare any other bumped version with the base's yourself.
+   - **Check the pinned tests last.** Run `orch tests --tests-at <SHA>` (plain `orch tests` when nothing was pinned) as the last command after all edits, merges and rebases, immediately before the handoff. A later edit or HEAD move voids the pass.
    - Do not push. Summarize what was done, the worktree path and branch, the output of `git log --oneline <baseline-SHA>..HEAD`, review findings resolved, what was reported but not fixed, and any open risks.
+
+## Protected tests
+
+`orch tests`, `start` (on resume, where it also prints the pin), `accept` and `finish` check the pinned files. `PROTECTED TESTS CHANGED` or `PROTECTED TESTS NOT VERIFIED` is not a `FIX` line and calls for no soft reset, re-delegation or push-anyway question: stop, show the pin, the paths and their diff, and ask the user. Restore and repin nothing.
+- **Correct the tests** only after the user explicitly approves this exact correction and its reason; a brief, a finding or `--tests-change` is never approval. Commit only the approved test files in a dedicated commit with `git commit`, then run `orch tests --correct <new full HEAD> --reason '<approval and why>' -- <complete list of protected files>`.
+- **Add tests to a pin** the same way: with the user's approval, commit only the new test files, then `--correct` with all the old files and the new ones. Tests that are already committed leave nothing to commit: `orch tests --tests-at <SHA>` must pass first, then `--release` and `--pin` with the old and new files, with no commit in between.
+- **End the protection** with `orch tests --release --reason '<approval and why>'`, only after the user explicitly approves it: the pin belongs to an earlier task on this branch name, every pinned test was deleted on purpose, or committed tests join the pin. It keeps the history. When it prints `CHANGED since that pin` or `NOT COMPARED`, show the user that before any new `--pin`: the new pin would accept the change. Afterwards drop `--tests-at` until a new `--pin`, then use the new SHA. When `orch start` was what stopped, run it again in that worktree as `orch start --here` with the same `--spec` and `--intent`, and with `--new-task` when the pin was an earlier task's: the stopped run added nothing.
+- When the drift is already committed together with other work, or under later commits, first make an approved commit that takes the file back to the pin, then the correction commit.
+- Keep the original red evidence, show independently that the revised expectation is right, rerun acceptance and the final checks, and use the new SHA from then on.
+- Declined or unclear: stay blocked and touch nothing.
 
 ## PR description
 
@@ -100,7 +113,7 @@ Map each to-do and Done-when item of the ticket to an **Evidence** line, or to N
 ## Task brief format (for every sub-agent)
 - **Objective:** one sentence, concrete. The outcome, not how to build it.
 - **Context:** the absolute path of the working tree (all edits and commands happen there), plus only what this sub-agent needs (relevant files, decisions already made, constraints). Spell out the conventions and edge-case decisions it shares with sibling subtasks (names, data shapes, error handling): it cannot see your choices. For a PR round, the review threads it touches, resolved ones included, which must not regress.
-- **Scope:** what is in and explicitly out of scope. Sub-agents must not touch files outside scope. List the read-only tests.
+- **Scope:** what is in and explicitly out of scope. Sub-agents must not touch files outside scope. List the read-only tests, with the pin SHA once pinned.
 - **Acceptance criteria:** verifiable conditions, each with the command to run and what it must show (tests pass, file exists, API returns X).
 - **Output contract:** anything beyond the implementer's fixed report that you need back (e.g. a JSON shape); it goes under **Changes**.
 
@@ -128,7 +141,7 @@ In every brief:
   Context: worktree /home/me/code/app/feat/export-rate-limit. Spec: /home/me/code/app/specs/export-rate-limit.md.
     Assumed, unverified: export_endpoint is only called from api.py.
   Scope: in exporter/api.py, exporter/ratelimit.py (new). Out: everything else.
-    Read-only tests: tests/test_ratelimit.py.
+    Read-only tests (pinned at <full SHA>): tests/test_ratelimit.py.
   Acceptance: `uv run pytest tests/test_ratelimit.py` passes; `uv run ruff check exporter` is clean.
   ```
 
@@ -136,6 +149,7 @@ In every brief:
 - Never pushes; reports unreproducible findings unfixed; stops fix cycles after 2 per finding.
 - `orch accept` is a reminder, not a guard: it knows only what is listed here, and the diff it prints is yours to read for the rest. Tests: every file in a folder `test`, `tests`, `__tests__` or `__snapshots__`, and files named `test_*`, `*_test.*`, `*.test.*`, `*_spec.*`, `*.spec.*` or `conftest.py`. Skips: an added line there with `skip`, `xfail`, `.only`, `@Disabled` or `#[ignore`, in upper or lower case. Everything else passes: other ways to skip (`xit`, `if False:`, a pytest hook, a comment around a test), and expected output in other folders. A false alarm costs a flag.
 - `orch start` tells whose commits they are by the email in them, which can be forged. It is a reminder for colleagues' code, not a defence: never check out code of someone you don't trust and start on it.
+- The pinned-tests check compares whole files at that moment, and does not notice a changed test runner.
 - `orch finish` picks the `pull_request` workflows by their branch, path and type filters and prints them as they are, with the local workflows and actions they use. Conditions, matrix values, inputs and remote workflows are yours to read.
 
 ## Troubleshooting
@@ -144,6 +158,8 @@ In every brief:
 | `orch accept` rejects files another implementer is editing | They share the worktree | Add that subtask's scope with `--pending` |
 | `orch mutate` says the command fails without any mutation | The copy lacks ignored files such as `node_modules` | Add `--link <folder>`, or a command that installs first. Never link a virtualenv: the command runs without the active one too, so start it with `uv run`, which makes one in the copy. Don't link a `node_modules` that holds workspace packages either (install in the copy) |
 | `conflicts with the base` | Base moved | Resolve, re-run `code-review` on `git show --remerge-diff`, redo the live check |
+| `orch tests` is an unknown command | The install is old | Stop; run `./sync.sh --only claude` in the dot-agents checkout. Don't finish a protected task with the old one |
+| The pin record is gone (e.g. another machine) | The context file is local | Recover the original SHA and paths from trusted task evidence, or stop; a green run does not replace them |
 | `gh` not logged in | Unauthenticated | Ask the user to run `! gh auth login` |
 | `code-review` opens with "No effort level given" | Level passed after the target | Re-run with `high <range>` |
 | `code-review` findings name files outside the diff | It ran in another checkout than the working tree | `cd` into the working tree, then re-run |
