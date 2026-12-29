@@ -33,11 +33,35 @@ for skill_md in skills/*/SKILL.md; do
   fi
 done
 
+echo "==> paths to our own files"
+# A moved skill or command leaves instructions that point at nothing.
+dangling="$(grep -rnoE '[~]/\.claude/(skills|commands|agents|workflows)/[A-Za-z0-9_./-]+' \
+    README.md skills commands agents instructions workflows --include='*.md' --include='*.js' --exclude-dir=evals |
+  while IFS= read -r hit; do
+    hit="${hit%.}" # the full stop of a sentence
+    case "$hit" in
+      *.md | *.py | *.sh | *.js) [ -e "${hit##*\~/.claude/}" ] || echo "$hit" ;;
+    esac
+  done)"
+if [ -n "$dangling" ]; then
+  printf 'ERROR: these paths are not in this repo:\n%s\n' "$dangling" >&2
+  exit 1
+fi
+
 echo "==> unit tests"
 run_py scripts/test_sync.py
+run_py skills/retro/scripts/test_mine_sessions.py
+run_py skills/recall/scripts/test_recall.py
 run_py skills/prs/scripts/test_prs.py
 run_py skills/learn-from-prs/scripts/test_dump.py
 run_py skills/review-pr/scripts/test_snapshot.py
+run_py skills/address-review/scripts/test_round.py
+run_py skills/plan-task/scripts/test_plan.py
+if command -v uv >/dev/null; then
+  uv run -q --script skills/orchestrate/scripts/test_orch.py
+else
+  echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
+fi
 
 echo "==> fanout harness"
 node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
@@ -47,6 +71,7 @@ run_py skills/diagnose/evals/tests/check_cases.py
 
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
+  export SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS=LICENSE # accepts file names too
   se_out=$(mktemp -d)
   out=$(mktemp)
   trap 'rm -rf "$se_out" "$out"' EXIT
