@@ -459,6 +459,18 @@ fixture and grader with a scripted agent: the grader accepts a good record and r
 one. It does not show that a model follows `/ship-spec`; see
 [evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
+**Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
+completion check and doesn't run the test suite. If a project needs a check when the agent stops,
+add it to that project yourself, and only for code you trust. Keep it narrow, give it a time limit
+and let it accept tests that are meant to fail, as in the first step of tests-first work. Don't
+assume that a hook runs inside the shell sandbox.
+
+Checks run in three other places. In any project, `/orchestrate` and `/ship-spec` end with an
+explicit step where the agent runs the CI commands (`orch finish` only prints the workflows, so its
+output is not a passing suite). In this repo only, the pre-commit hook picks checks by staged path,
+and CI runs whether or not an agent stopped. Sync doesn't make CI a required check: that is a
+repository rule.
+
 <details>
 <summary><b>How the blocklist works</b></summary>
 
