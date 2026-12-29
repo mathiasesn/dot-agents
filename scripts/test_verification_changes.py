@@ -311,7 +311,6 @@ class ReporterTest(Repo):
             "agents/implementer.md", "instructions/RTK.md",
             "skills/orchestrate/references/sub/x.md", "skills/full-review/references/runner.Dockerfile",
             "vendor/evals/demo.json",
-            "sub/ruff.toml",
         ]
         watched = {
             "checks": [
@@ -321,6 +320,8 @@ class ReporterTest(Repo):
                 "workflows/full-review-fanout.js",
                 "ruff.toml",
                 ".ruff.toml",
+                "sub/ruff.toml", "scripts/a/.ruff.toml", "skills/demo/pyproject.toml", ".shellcheckrc",
+                "scripts/shellcheckrc",
             ],
             "evaluations": [
                 "evals/demo/config.yml", "evals/demo/grader.py", "skills/demo/evals/EVAL.md",
@@ -595,6 +596,14 @@ class ReporterTest(Repo):
         ]
         rows.append(("commented-out call", {check: "run_py a.py\n"}, {check: "uv run true # python3 a.py\n"},
                      {"Observations": [entry(modified, GONE + "`a.py`")]}))
+        for end in (";#", "|#", "&&#", "; echo"):
+            for call in ("python3", "--script"):
+                rows.append((f"uv run ends at {end} before {call}", {check: "run_py a.py\n"},
+                             {check: f"uv run true{end} {call} a.py\n"},
+                             {"Observations": [entry(modified, GONE + "`a.py`")]}))
+        rows.append(("uv option values", {check: "uv run -q --script a.py\n"},
+                     {check: "uv run -q --python 3.12 --with pyyaml --script a.py\n"},
+                     {"Files touched": [entry(modified)]}))
         target = "evals/ship-spec/tests/check_cases.py"
         for call in ("uv run --offline --no-config --no-project --python '>=3.11' python -I", "python3 -I"):
             without, having = {check: "true\n"}, {check: f"true\n  {call} {target} --token CANARY\n"}
@@ -729,7 +738,7 @@ class ReporterTest(Repo):
                 entry(f"modified · {category} · `{p}`") for p, category in sorted(others.items())])
             self.assertRegex(text, r"\n  - details omitted\n+### Files touched\n")
             self.assertNotIn("omitted", out)
-        for datasets, scripts in ((20, 14), (1, 400)):
+        for datasets, scripts in ((20, 14), (1, 400), (1, 600)):
             with self.subTest("every file is listed when the bullets fit", datasets=datasets, scripts=scripts):
                 large = [f"evals/{i:02}/evals.json" for i in range(datasets)]
                 small = [f"scripts/test_{i:03}.py" for i in range(scripts)]
@@ -744,6 +753,11 @@ class ReporterTest(Repo):
                 self.assertEqual([bullet for bullet, _ in out["Changed expectations"]],
                                  [f"modified · evaluations · `{p}`" for p in large])
                 self.assertEqual(out["Files touched"], [entry(f"modified · checks · `{p}`") for p in small])
+        with self.subTest("the whole budget is used before a file is omitted"):
+            paths = [f"scripts/test_{i:03}{'x' * 20}.py" for i in range(491)]  # a report of 32564 bytes
+            fork, head = self.pair(dict.fromkeys(paths, "a\n"), dict.fromkeys(paths, "b\n"))
+            self.assertEqual(self.report(fork, head), {"Files touched": [
+                entry(f"modified · checks · `{p}`") for p in paths]})
         with self.subTest("too many files keep a missing invocation"):
             fork, head = self.pair({"scripts/check.sh": "run_py scripts/test_gone.py\n"},
                                    {"scripts/check.sh": "true\n", **dict.fromkeys(long, "assert True\n")})
