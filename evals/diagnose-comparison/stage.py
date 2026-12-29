@@ -25,7 +25,7 @@ CASES = (
     "diagnose-009-negative-question",
 )
 CASE_COUNT = 14
-SEARCH_PATHS = (".claude", ".codex", ".agents", ".gemini", ".pi", ".config/opencode")
+SEARCH_PATHS = (".claude", ".codex", ".agents", ".gemini", ".pi", ".pi/agent", ".config/opencode")
 HOME_VARS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")  # as in scripts/sync.py
 EVALS = "evals/evals.json"
 HERE = Path(__file__).resolve().parent
@@ -126,12 +126,14 @@ def manifest(disk):
 
 def main():
     check(len(sys.argv) == 2, "usage: python -I evals/diagnose-comparison/stage.py NEW_DIRECTORY")
+    # A relative path hides the links in the current directory.
+    check(os.path.isabs(sys.argv[1]), f"destination is not an absolute path: {sys.argv[1]!r}")
     check(not os.path.lexists(Path(sys.argv[1])), f"destination exists: {sys.argv[1]!r}")
     dest = Path(os.path.realpath(sys.argv[1]))
     listing = git("worktree", "list", "--porcelain", "-z", why="not inside a Git repository").decode()
     homes = [Path.home() / p for p in SEARCH_PATHS]
     homes += [Path(os.path.abspath(os.path.expanduser(os.environ[name]))) for name in HOME_VARS if os.environ.get(name)]
-    roots = [*homes, *(home / "skills" for home in homes)]
+    roots = [*homes, *(home / name for home in homes for name in ("skill", "skills"))]
     roots += [Path(f.removeprefix("worktree ")) for f in listing.split("\0") if f.startswith("worktree ")]
     typed = Path(os.path.abspath(sys.argv[1]))  # a link can hide the folder's name, so check both paths
     for root in roots:

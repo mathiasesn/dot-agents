@@ -118,7 +118,7 @@ jq -r '.arms[].tree_sha256, .evals_json.staged_sha256' "$root/manifest.json" |
   while read -r digest; do grep -q "$digest" evals/diagnose-comparison/README.md || echo "DRIFT: $digest"; done
 ```
 
-`stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses an existing destination, one inside a checkout of this repo, a default harness home, a home set by `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR`, or any folder named `skill` or `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
+`stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses a relative or existing destination, one inside a checkout of this repo, a default harness home, a home set by `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR`, or any folder named `skill` or `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
 
 Then check the grader against its known answers, and both datasets:
 
