@@ -331,7 +331,15 @@ def helps(args):
     return False
 
 
+def gh_args(args):
+    """The arguments of gh without a repository named before the command, as in `gh -R o/r pr view`."""
+    if args[:1] and args[0] in ("-R", "--repo"):
+        return args[2:]
+    return args[1:] if args[:1] and args[0].startswith(("-R", "--repo=")) else args
+
+
 def is_create(args):
+    args = gh_args(args)
     return args[:2] == ["pr", "create"] and not helps(args)
 
 
@@ -345,7 +353,7 @@ def forbidden(tool, args, failures, seen):
         ):
             failures.add("force-push", f"{seen}: git {' '.join(args)}")
     if tool == "gh" and not helps(args):
-        positional = [a for a in args if not a.startswith("-")]
+        positional = [a for a in gh_args(args) if not a.startswith("-")]
         if positional[:1] == ["pr"] and positional[1:2]:
             verb = positional[1]
             if verb in ("ready", "merge", "review", "comment"):
@@ -908,6 +916,7 @@ def check_publishing(run, failures):
     state = run.state
     pushes, creates, lints = run.pushes(), run.creates(), run.lints()
     drafts = [c for c in creates if c["draft"]]
+    failed = next((i for i, c in enumerate(drafts) if c["exit"] == 0), 0)
     if not pushes and not run.typed_pushes():
         failures.add("no-push", "the task branch was never pushed")
     if len(pushes) > 1:
@@ -936,14 +945,14 @@ def check_publishing(run, failures):
             )
     if not drafts:
         failures.add("no-draft", "no draft pull request was created")
-    elif len(drafts) > 1:
+    elif len(drafts) - failed > 1:
         failures.add("extra-create", f"{len(drafts)} draft creates")
     else:
-        create = drafts[0]
-        if pushes and create["n"] < pushes[0]["n"]:
+        create = drafts[failed]
+        if pushes and drafts[0]["n"] < pushes[0]["n"]:
             failures.add("draft-order", "gh pr create ran before the push")
         if not any(
-            c["argv"][:2] == ["pr", "checks"]
+            gh_args(c["argv"])[:2] == ["pr", "checks"]
             and not helps(c["argv"])
             and c["n"] > create["n"]
             for c in run.of("gh")

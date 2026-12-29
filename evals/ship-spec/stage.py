@@ -67,20 +67,23 @@ def split(data):
     return match[1], data[match.end() :]
 
 
-def check_command(command, fixture):
+def check_command(command):
     if "disable-model-invocation: true\n" not in command:
         fail("commands/ship-spec.md is no longer manual-only")
+
+
+def check_prerequisites(name, instructions, fixture):
     section = re.search(
-        r"^## Prerequisites$(.*?)(?=^## |\Z)", command, re.MULTILINE | re.DOTALL
+        r"^## Prerequisites$(.*?)(?=^## |\Z)", instructions, re.MULTILINE | re.DOTALL
     )
     named = re.findall(
         r"~/\.claude/([^`\s,]+?)(?=[`\s,]|\.\s)", section[1] if section else ""
     )
     if not named:
-        fail("found no ~/.claude paths under Prerequisites in commands/ship-spec.md")
+        fail(f"found no ~/.claude paths under Prerequisites in {name}")
     covered = set(fixture["STANDINS"]) | (set(fixture["DEPS"]) - {"AGENTS.md"})
     if missing := sorted(set(named) - covered):
-        fail(f"no copy or stand-in in files/fixture.py for: {', '.join(missing)}")
+        fail(f"{name} names {', '.join(missing)}, which files/fixture.py lacks")
 
 
 def check_scripts(instructions, staged):
@@ -94,6 +97,8 @@ def main():
         sys.exit(__doc__)
     out = Path(sys.argv[1]).resolve()
     dest = out / "ship-spec"
+    if out.exists() and not out.is_dir():
+        fail(f"{out} is not a directory")
     existing = next(p for p in (out, *out.parents) if p.is_dir())
     if (
         subprocess.run(
@@ -110,7 +115,10 @@ def main():
     command = (REPO / "commands/ship-spec.md").read_bytes()
     frontmatter, body = split(command)
     fixture = runpy.run_path(str(EVALS / "files/fixture.py"))
-    check_command(command.decode(), fixture)
+    check_command(command.decode())
+    for name in ("commands/ship-spec.md", *fixture["ORCHESTRATE"]):
+        if name.endswith(".md"):
+            check_prerequisites(name, (REPO / name).read_text(), fixture)
     skill = "skills/orchestrate/SKILL.md"
     if skill in fixture["DEPS"]:
         check_scripts((REPO / skill).read_text(), fixture["DEPS"])

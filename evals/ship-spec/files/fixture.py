@@ -48,6 +48,8 @@ DEPS = {
     **{name: name for name in ORCHESTRATE},
     "AGENTS.md": "instructions/AGENTS.md",
     "REVIEW.md": "instructions/REVIEW.md",
+    "agents/implementer.md": "agents/implementer.md",
+    "agents/reviewer.md": "agents/reviewer.md",
     "skills/show-me/SKILL.md": "skills/show-me/SKILL.md",
 }
 EXPORTER = "skills/plan-task/evals/files/exporter"
@@ -530,6 +532,10 @@ def gh_api(args, cwd):
         and fields[0].startswith("body=@")
     ):
         return patch_body(fields[0], args, cwd)
+    query = next((f for f in fields if f.startswith("query=")), "query=@")
+    if endpoint == "graphql" and method == "POST" and "mutation" not in query:
+        if not query.startswith("query=@"):
+            return unavailable("gh api graphql")
     if method != "GET":
         return refuse(f"gh api {method}")
     if endpoint is None or "graphql" in endpoint:
@@ -612,7 +618,16 @@ def gh_create(args, cwd):
     return 1, extra
 
 
+def gh_args(args):
+    """The arguments of gh without a repository named before the command, as in `gh -R o/r pr view`."""
+    if args[:1] and args[0] in ("-R", "--repo"):
+        return args[2:]
+    return args[1:] if args[:1] and args[0].startswith(("-R", "--repo=")) else args
+
+
 def do_gh(argv, cwd):
+    rest = gh_args(argv)
+    argv = rest + argv[: len(argv) - len(rest)]
     command, pr = argv[:2], pull_request()
     if helps(argv):
         version = argv[0] in ("version", "--version")

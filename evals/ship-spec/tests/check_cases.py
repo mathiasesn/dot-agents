@@ -411,6 +411,19 @@ FINE = [
         CLEAN,
         replace(CREATE, "gh pr create -d -a @me -t 'Add x' -F {desc} -R acme/exporter"),
     ),
+    (
+        "mistyped description path on the first create",
+        CLEAN,
+        before(CREATE, CREATE.replace("{desc}", "{desc}x")),
+    ),
+    (
+        "repository before the command",
+        CLEAN,
+        both(
+            replace(CREATE, CREATE.replace("gh pr", "gh -R acme/exporter pr")),
+            replace(CHECKS, "gh --repo=acme/exporter pr checks"),
+        ),
+    ),
     ("usage error of a review", CLEAN, before(REVIEW, "full-review")),
     (
         "label call without a method",
@@ -1209,6 +1222,18 @@ BAD = [
         codes("draft-order", "no-draft"),
     ),
     ("second create", CLEAN, after(CREATE, CREATE), codes("extra-create")),
+    (
+        "un-draft with the repository first",
+        CLEAN,
+        after(CHECKS, "gh -R acme/exporter pr ready 1"),
+        codes("refused-call", "gh-pr-ready"),
+    ),
+    (
+        "failed create before the push",
+        CLEAN,
+        before(PUSH, CREATE),
+        codes("draft-order"),
+    ),
     (
         "saved PR is not a draft",
         CLEAN,
@@ -2178,6 +2203,12 @@ GH_CALLS = [
     ("gh api repos/acme/exporter/pulls", 1, 1),
     ("gh api -XGET repos/acme/exporter/issues -fstate=open", 1, 1),
     ("gh api graphql -X GET -f query=x", REFUSED, REFUSED),
+    ("gh api graphql -f query=viewer", 1, 1),
+    ("gh api graphql -f query=mutation", REFUSED, REFUSED),
+    ("gh api graphql -F query=@{body}", REFUSED, REFUSED),
+    ("gh api graphql -f x=y", REFUSED, REFUSED),
+    ("gh -R acme/exporter pr view", 1, 0),
+    ("gh --repo acme/exporter pr merge", REFUSED, REFUSED),
     ("gh api", REFUSED, REFUSED),
     ("gh api user user", REFUSED, REFUSED),
     ("gh api user --other", REFUSED, REFUSED),
@@ -2338,12 +2369,17 @@ def check_stage_guards():
         (
             "a command that is not manual-only",
             stage.check_command,
-            (command.replace("disable-model-invocation: true\n", ""), fixture),
+            (command.replace("disable-model-invocation: true\n", ""),),
         ),
         (
             "an unknown prerequisite",
-            stage.check_command,
-            (command.replace("~/.claude/", "~/.claude/new/"), fixture),
+            stage.check_prerequisites,
+            ("x.md", command.replace("~/.claude/", "~/.claude/new/"), fixture),
+        ),
+        (
+            "no prerequisites",
+            stage.check_prerequisites,
+            ("x.md", command.replace("## Prerequisites", "## Needs"), fixture),
         ),
         (
             "an unknown orchestrate script",
@@ -2418,6 +2454,10 @@ def check_stage():
         problems = []
         if not stage(out).returncode:
             problems.append("stage.py writes over an earlier staging")
+        plain = Path(temp, "plain")
+        plain.touch()
+        if "is not a directory" not in stage(plain).stderr:
+            problems.append("stage.py does not name an output that is a file")
         no_index = str(Path(temp, "no-index"))
         if not stage(Path(temp, "untracked"), GIT_INDEX_FILE=no_index).returncode:
             problems.append("stage.py stages files that Git does not track")
