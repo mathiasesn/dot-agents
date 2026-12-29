@@ -129,13 +129,15 @@ def main():
     check(not os.path.lexists(Path(sys.argv[1])), f"destination exists: {sys.argv[1]!r}")
     dest = Path(os.path.realpath(sys.argv[1]))
     listing = git("worktree", "list", "--porcelain", "-z", why="not inside a Git repository").decode()
-    roots = [Path.home() / p for p in SEARCH_PATHS]
-    roots += [Path(os.environ[name]).expanduser() for name in HOME_VARS if os.environ.get(name)]
+    homes = [Path.home() / p for p in SEARCH_PATHS]
+    homes += [Path(os.path.abspath(os.path.expanduser(os.environ[name]))) for name in HOME_VARS if os.environ.get(name)]
+    roots = [*homes, *(home / "skills" for home in homes)]
     roots += [Path(f.removeprefix("worktree ")) for f in listing.split("\0") if f.startswith("worktree ")]
+    typed = Path(os.path.abspath(sys.argv[1]))  # a link can hide the folder's name, so check both paths
     for root in roots:
-        check(not dest.is_relative_to(os.path.realpath(root)), f"destination is inside the repo or a skill search path: {str(root)!r}")
-
-    check("skills" not in dest.parts, "destination is under a skills folder")
+        inside = typed.is_relative_to(root) or dest.is_relative_to(os.path.realpath(root))
+        check(not inside, f"destination is inside the repo or a skill search path: {str(root)!r}")
+    check(not {"skill", "skills"} & {*typed.parts, *dest.parts}, "destination is under a skill or skills folder")
 
     source = export()
     mode, skill = source["SKILL.md"]
