@@ -1,6 +1,9 @@
 // Stub run of ~/.claude/workflows/full-review-fanout.js: node fanout-harness.mjs [path to the workflow]
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 const src = readFileSync(process.argv[2] || `${homedir()}/.claude/workflows/full-review-fanout.js`, 'utf8').replace('export const meta', 'const meta')
 const F = (severity, path, behavioral, raisedBy = ['ocr']) => ({ severity, path, lines: '1-2', category: 'bug', title: path, problem: 'p', impact: 'i', fix: 'f', raisedBy, live: 'not tested', behavioral })
@@ -228,4 +231,419 @@ for (const [recovers, want] of [[true, 'NO FINDINGS'], [false, 'REVIEWER FAILED:
 await assert.rejects(runWf(l => (l === 'merge' ? null : unexpected(l))), /merge agent failed twice/)
 await assert.rejects(runWf(unexpected, {}), /missing args/)
 await assert.rejects(runWf(unexpected, { ...baseArgs, skillDir: undefined }), /missing args skillDir/)
+
+// ---- scripts/contributions.py, run as a subprocess on synthetic input only
+const CLI = fileURLToPath(new URL('../scripts/contributions.py', import.meta.url))
+assert.ok(existsSync(CLI), 'contributions.py is missing')
+
+let py = 'python3'
+try { py = execFileSync('uv', ['python', 'find', '>=3.11'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
+const T = realpathSync(mkdtempSync(join(tmpdir(), 'contributions-test-'))) // left behind: nothing here deletes recursively
+const HOME = join(T, 'home')
+const CANARY = 'CANARY-zq7' // stands for any raw input value: it must never come out again
+// Would change the decision and malformed counts below if the CLI went looking for a log on its own
+mkdirSync(join(HOME, '.claude'), { recursive: true })
+writeFileSync(join(HOME, '.claude', 'review-log.jsonl'), '{"sources":["ocr"],"mode":"fix","decision":"applied"}\n'.repeat(40) + 'not json\n')
+
+const env = { HOME, PATH: process.env.PATH }
+const checked = (r, what) => {
+  assert.ok(!(r.stdout + r.stderr).includes(CANARY), `${what} printed a raw input value`)
+  assert.doesNotMatch(r.stderr, /Traceback/, what)
+  return r
+}
+const cli = (args, input = '') => checked(spawnSync(py, [CLI, ...args], { input, env, cwd: T, encoding: 'utf8', timeout: 30000 }), args.join(' '))
+const dir = () => mkdtempSync(join(T, 'd-'))
+let files = 0
+const put = (content, encoding) => { const p = join(T, `f${++files}`); writeFileSync(p, content, encoding); return p }
+const jsonl = rows => put(rows.map(r => JSON.stringify(r) + '\n').join(''))
+const record = (input, d = dir()) => {
+  const r = cli(['record', '--dir', d], JSON.stringify(input))
+  assert.equal(r.status, 0, r.stderr)
+  const [, id, path] = r.stdout.match(/^Run ID: ([0-9a-f]{32})\nRun record: (.+)\n$/) || assert.fail(`record output: ${r.stdout}`)
+  assert.equal(path, join(d, `review-${id}.json`))
+  return { id, path, data: JSON.parse(readFileSync(path, 'utf8')) }
+}
+const report = (runs = [], decisions) => {
+  const r = cli(['report', ...(decisions ? ['--decisions', decisions] : []), ...(runs.length ? ['--runs', ...runs] : [])])
+  assert.equal(r.status, 0, r.stderr)
+  return r.stdout
+}
+
+// Report readers: summary lines and pipe tables, by name
+const summary = (text, want, msg) => assert.deepEqual(Object.fromEntries(Object.keys(want).map(name => {
+  const v = text.match(new RegExp(`^${name.replace(/[()]/g, '\\$&')}: (.+)$`, 'm'))?.[1]
+  return [name, v === undefined || v === 'unknown' ? v : Number(v)]
+})), want, msg)
+const tables = text => (text.match(/(?:^\|.*\n?)+/gm) || []).map(t => {
+  const [head, , ...rows] = t.trim().split('\n').map(l => l.split('|').slice(1, -1).map(c => c.trim()))
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])))
+})
+const blocks = text => text.split(/^(?=## (?:Primary|Later round|Unknown phase|Decision|Linked))/m).filter(b => b.startsWith('## '))
+const cohorts = text => blocks(text).flatMap(b => {
+  const m = b.match(/^## (Primary|Later round|Unknown phase) · (\S+) · (\S+) · panel (.*?)( \(partial\))?\n/)
+  if (!m) return []
+  // A table is found by a column only it has; a row by its first cell
+  const row = column => key => tables(b).find(t => t[0] && column in t[0])?.find(r => Object.values(r)[0] === key) || assert.fail(`no ${column} row for ${key} in ${b}`)
+  return [{ name: `${m[1]} · ${m[2]} · ${m[3]}`, panel: m[4].split('+').sort().join('+'), partial: !!m[5],
+    runs: Number(b.match(/^Runs: (\d+)$/m)?.[1]), reviewer: row('Attempted'), severity: row('Merged'), unique: row('critical') }]
+})
+const counts = (row, want) => assert.deepEqual(Object.fromEntries(Object.keys(want).map(c => [c, Number(row[c])])), want, Object.values(row).join('|'))
+const measured = cell => {
+  const [, sum, n, of] = cell.match(/^(unknown|[\d.]+) \((\d+)\/(\d+)\)$/) || assert.fail(`runtime or cost cell: ${cell}`)
+  return [sum === 'unknown' ? sum : Number(sum), Number(n), Number(of)]
+}
+// Rows of one decision table as "cell|cell|...". The bins for a missing or unrecognised severity are folded into "?"
+const decided = (text, heading) => tables(blocks(text).find(b => b.startsWith(`## ${heading}\n`)) || '').flat().filter(r => r.Count !== '0')
+  .map(r => Object.entries(r).map(([k, v]) => k === 'Severity' ? v.replace(/^(missing|other|unknown)$/, '?') : v).join('|')).sort()
+const [HISTORY, LINKED, BY_REVIEWER] = ['Decisions in history (not linked)', 'Decisions linked to findings', 'Linked decisions by reviewer']
+const total = (text, heading) => decided(text, heading).reduce((n, r) => n + Number(r.split('|').at(-1)), 0)
+const coverage = (text, field) => tables(blocks(text).find(b => b.startsWith('## Decision log coverage\n')) || '').flat().find(r => r.Field === field) || assert.fail(`no coverage row ${field}`)
+
+const SIX = ['ocr', 'code-review', 'security', 'context', 'live', 'codex']
+const states = (over = {}) => ({ ...Object.fromEntries(SIX.map(k => [k, { state: 'ok' }])), ...over }) // undefined = left out
+const finding = (id, over = {}) => ({ id, number: id, raised_by: ['context'], severity: 'high', bucket: 'main', verdict: 'PROVEN', regression: 'yes', ...over })
+const input = (over = {}) => ({ caller: 'standalone', phase: 'initial', round: 1, route: 'full', reviewers: states(), verify_failed: false, proof_check_failed: false, second_look_failed: false, semgrep: 'ok', findings: [], ...over })
+const ref = (run, number) => ({ run_id: run.id, number })
+const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity: 'high', verified: 'confirmed', mode: 'fix', decision: verdict, ...(refs ? { review_refs: refs } : {}), ...over })
+
+// History only: exact coverage, no invented runs or uniques, no raw values, input untouched
+{
+  const raw = { repo: CANARY, target: CANARY, title: CANARY, reason: CANARY, category: CANARY }
+  const row = (over) => JSON.stringify({ ...raw, ...over })
+  const address = (id, verdict, date = '2020-01-01') => row({ date, repo: CANARY + date, mode: 'address', decision: verdict, severity: 'high', decision_id: id.repeat(64) })
+  const lines = [
+    row({ sources: ['context', 'code-review'], severity: 'high', verified: 'confirmed', mode: 'fix', decision: 'applied' }),
+    row({ sources: ['context', 'context'], severity: 'medium', verified: 'live', mode: 'fix', decision: 'applied' }), // still not a verified unique
+    row({ sources: ['ocr'], severity: 'low', verified: 'unverified', mode: 'draft', decision: 'rejected' }),
+    row({ source: 'full-review:security', severity: 'medium', decision: 'fix' }),
+    row({ sources: ['full-review/context'], severity: 'nit', mode: 'fix', decision: 'pushed back' }),
+    row({ sources: [`pr:${CANARY}`], severity: 'low', verified: 'none', mode: 'fix', decision: 'deferred' }),
+    row({ sources: ['code-review'], severity: 'low', mode: 'ship', decision: 'deferred' }), // late standalone review
+    row({ sources: ['ocr'], severity: 'medium', mode: 'ship', via: 'auto', decision: 'applied' }),
+    address('a', 'applied'), address('a', 'applied', '2020-01-02'), // a retry
+    address('b', 'applied'), address('b', 'rejected'), // a conflict
+    `{"mode":"fix","decision":"applied","title":"\xff"}`, // not UTF-8
+    `{not json ${CANARY}`,
+    `["${CANARY}"]`,
+    '',
+    `{"mode":"fix","decision":"applied","title":"${CANARY}`, // truncated, no newline
+  ]
+  const path = put(lines.join('\n'), 'latin1')
+  const before = readFileSync(path)
+  const out = report([], path)
+  assert.deepEqual(readFileSync(path), before, 'report changed its input')
+  summary(out, { 'Decision rows': 16, 'Usable decisions': 9, 'Malformed records': 4, 'Replayed decisions': 1, Conflicts: 1,
+    Runs: 'unknown', 'Merged findings': 'unknown', Verified: 'unknown', 'Unique verified': 'unknown', 'Shared verified': 'unknown' })
+  assert.deepEqual(decided(out, HISTORY), [
+    'address|applied|high|1', 'draft|rejected|low|1', 'fix|applied|high|1', 'fix|applied|medium|1', 'fix|deferred|low|1',
+    'fix|pushed back|nit|1', 'missing|applied (legacy fix)|medium|1', 'ship|applied (auto)|medium|1', 'ship|deferred|low|1'])
+  assert.deepEqual([decided(out, LINKED), decided(out, BY_REVIEWER), cohorts(out)], [[], [], []])
+  assert.equal(coverage(out, 'sources')['Rows with it'], '8')
+  assert.equal(coverage(out, 'verified')['Rows with it'], '4')
+  for (const field of ['participation', 'run and finding link', 'runtime', 'cost']) counts(coverage(out, field), { 'Rows with it': 0, 'Usable rows': 0 })
+  assert.match(out, /included/i) // the note on what applied and rejected mean in draft mode
+  assert.match(out, /dropped/i)
+
+  // Missing fields and unknown strings stay in their own bins
+  const odd = report([], jsonl([{ mode: 'fix', decision: 'rejected' }, {},
+    { sources: [CANARY], verified: CANARY, severity: CANARY, mode: CANARY, decision: CANARY, via: CANARY, [CANARY]: 1 },
+    { sources: ['live'], severity: 'high', mode: 'ship', via: 'asked', decision: 'applied' }]))
+  assert.deepEqual(decided(odd, HISTORY), ['fix|rejected|?|1', 'missing|missing|?|1', 'other|other|?|1', 'ship|applied (asked)|high|1'])
+  summary(odd, { 'Decision rows': 4, 'Malformed records': 0 })
+
+  const empty = report([], put(''))
+  assert.match(empty, /Empty sample/)
+  summary(empty, { 'Decision rows': 0, 'Usable decisions': 0, 'Malformed records': 0 })
+  for (const [args, status] of [[[], 2], [['report'], 2], [['report', '--decisions', join(T, 'nope')], 1], [['report', '--decisions', T], 1], [['report', '--runs', join(T, 'nope')], 1]]) {
+    assert.equal(cli(args).status, status, args.join(' '))
+  }
+}
+
+// The spec's worked fixture, then the join: apply the shared finding, reject the unique one
+{
+  const run = record(input({
+    reviewers: states({ ocr: { state: 'skipped', reason: 'small-diff' }, codex: { state: 'skipped', reason: 'not-installed' }, security: { state: 'failed' } }),
+    findings: [
+      finding(1, { raised_by: ['context', 'code-review'] }),
+      finding(2, { raised_by: ['code-review'], severity: 'medium' }),
+      finding(3, { number: null, severity: 'low', bucket: 'dropped', verdict: 'REFUTED', regression: 'unknown' }),
+      finding(4, { number: 3, raised_by: ['code-review'], severity: 'low', bucket: 'unverified', verdict: 'UNVERIFIED', regression: 'unknown' }),
+    ],
+  }))
+  const totals = { Runs: 1, 'Incomplete runs': 1, 'Unattributed findings': 0, 'Merged findings': 4, Verified: 2, Proven: 2, 'Confirmed (non-behavioral)': 0,
+    'Shared verified': 1, 'Unique verified': 1, Refuted: 1, Unresolved: 1, 'Pre-existing': 0, 'Malformed records': 0, Conflicts: 0 }
+  const check = out => {
+    summary(out, totals)
+    const [c, ...more] = cohorts(out)
+    assert.deepEqual([more.length, c.name, c.panel, c.partial, c.runs], [0, 'Primary · standalone · full', 'code-review+context+live+security', true, 1])
+    const none = { Reported: 0, Shared: 0, 'Shared verified': 0, 'Unique verified': 0, Refuted: 0, Unresolved: 0, 'Pre-existing': 0 }
+    const did = (Attempted, Completed, Skipped, Failed) => ({ Attempted, Completed, Notes: 0, Skipped, Failed, Unknown: 0, 'Not observed': 0 })
+    for (const [key, want] of [
+      ['ocr', { ...did(0, 0, 1, 0), ...none }], ['codex', { ...did(0, 0, 1, 0), ...none }],
+      ['security', { ...did(1, 0, 0, 1), ...none }], ['live', { ...did(1, 1, 0, 0), ...none }],
+      ['context', { ...did(1, 1, 0, 0), ...none, Reported: 2, Shared: 1, 'Shared verified': 1, Refuted: 1 }],
+      ['code-review', { ...did(1, 1, 0, 0), ...none, Reported: 3, Shared: 1, 'Shared verified': 1, 'Unique verified': 1, Unresolved: 1 }],
+    ]) {
+      counts(c.reviewer(key), want)
+      for (const column of ['Reviewer runtime (s)', 'Reviewer cost (USD)']) assert.deepEqual(measured(c.reviewer(key)[column]), ['unknown', 0, want.Attempted], `${key} ${column}`)
+    }
+    for (const [severity, Merged, Verified, unique, Refuted, Unresolved] of [['high', 1, 1, 0, 0, 0], ['medium', 1, 1, 1, 0, 0], ['low', 2, 0, 0, 1, 1]]) {
+      counts(c.severity(severity), { Merged, Verified, 'Unique verified': unique, Refuted, Unresolved, 'Pre-existing': 0 })
+    }
+    counts(c.unique('code-review'), { critical: 0, high: 0, medium: 1, low: 0, nit: 0, unknown: 0 })
+  }
+  const alone = report([run.path])
+  check(alone)
+  summary(alone, { 'Decision rows': 'unknown', 'Usable decisions': 'unknown', 'Unlinked decisions': 'unknown' })
+  const out = report([run.path], jsonl([decision([ref(run, 1)], 'applied'), decision([ref(run, 2)], 'rejected', { sources: ['code-review'], severity: 'medium' })]))
+  check(out) // a rejection leaves the verified counts alone
+  summary(out, { 'Decision rows': 2, 'Usable decisions': 2, 'Unlinked decisions': 0, 'Replayed decisions': 0 })
+  assert.deepEqual(decided(out, LINKED), ['fix|applied|high|1', 'fix|rejected|medium|1'])
+  assert.deepEqual(decided(out, BY_REVIEWER), ['code-review|fix|applied|1', 'code-review|fix|rejected|1', 'context|fix|applied|1'])
+  assert.deepEqual(decided(out, HISTORY), [])
+  counts(coverage(out, 'run and finding link'), { 'Rows with it': 2, 'Usable rows': 2 })
+}
+
+// One finding at a time: who gets credit, and which bucket counts as what
+{
+  const reviewers = states({ security: { state: 'failed' }, ocr: { state: 'skipped', reason: 'other' }, codex: undefined })
+  const unattributed = { 'Unattributed findings': 1, 'Unique verified': 0, 'Shared verified': 0, Verified: 1 }
+  const unresolved = { Unresolved: 1, Verified: 0, Proven: 0, 'Confirmed (non-behavioral)': 0, 'Unique verified': 0, Refuted: 0 }
+  for (const [name, over, want] of [
+    ['same source twice', { raised_by: ['context', 'context'] }, { 'Unique verified': 1, 'Shared verified': 0, 'Unattributed findings': 0 }],
+    ['unknown reporter beside a known one', { raised_by: ['context', CANARY] }, unattributed],
+    ['failed reporter only', { raised_by: ['security'] }, unattributed],
+    ['failed reporter beside a completed one', { raised_by: ['security', 'context'] }, unattributed],
+    ['skipped reporter', { raised_by: ['ocr'] }, unattributed],
+    ['unobserved reporter', { raised_by: ['codex'] }, unattributed],
+    ['no reporter', { raised_by: [] }, unattributed],
+    ['rejected proof despite PROVEN', { bucket: 'unverified' }, unresolved],
+    ['behavioral CONFIRMED', { bucket: 'unverified', verdict: 'CONFIRMED' }, unresolved],
+    ['not reproduced', { bucket: 'unverified', verdict: 'NOT REPRODUCED' }, unresolved],
+    ['non-behavioral CONFIRMED', { verdict: 'CONFIRMED', regression: 'unknown' }, { Verified: 1, Proven: 0, 'Confirmed (non-behavioral)': 1, 'Unique verified': 1, Unresolved: 0 }],
+    ['pre-existing', { bucket: 'preexisting', regression: 'no' }, { 'Pre-existing': 1, Verified: 0, 'Unique verified': 0, Unresolved: 0 }],
+    ['refuted', { number: null, bucket: 'dropped', verdict: 'REFUTED' }, { Refuted: 1, Verified: 0, 'Unique verified': 0, Unresolved: 0 }],
+  ]) summary(report([record(input({ reviewers, findings: [finding(1, over)] })).path]), { 'Merged findings': 1, ...want }, name)
+
+  // Reviewer states. Zero findings is a real run; a skip alone does not make it incomplete, a missing result does
+  for (const [entry, Attempted, Completed, Notes, Skipped, Failed, Unknown, unobserved, incomplete] of [
+    [{ state: 'ok' }, 1, 1, 0, 0, 0, 0, 0, 0], [{ state: 'note' }, 1, 1, 1, 0, 0, 0, 0, 0], [{ state: 'failed' }, 1, 0, 0, 0, 1, 0, 0, 1],
+    [{ state: 'launched' }, 1, 0, 0, 0, 0, 1, 0, 1], [{ state: 'skipped', reason: 'untrusted-pr' }, 0, 0, 0, 1, 0, 0, 0, 0], [undefined, 0, 0, 0, 0, 0, 0, 1, 1],
+  ]) {
+    const run = record(input({ reviewers: states({ ocr: entry }) }))
+    assert.equal(run.data.reviewers.ocr.state, entry?.state ?? 'unobserved')
+    const out = report([run.path])
+    summary(out, { Runs: 1, 'Incomplete runs': incomplete, 'Merged findings': 0, Verified: 0, 'Unique verified': 0 }, entry?.state)
+    assert.equal(cohorts(out)[0].partial, !!incomplete, entry?.state)
+    counts(cohorts(out)[0].reviewer('ocr'), { Attempted, Completed, Notes, Skipped, Failed, Unknown, 'Not observed': unobserved, Reported: 0 })
+  }
+  for (const [over, incomplete] of [[{ verify_failed: true }, 1], [{ proof_check_failed: true }, 1], [{ second_look_failed: true }, 1], [{ semgrep: 'failed' }, 1], [{ semgrep: 'skipped' }, 0], [{ semgrep: 'unknown' }, 0]]) {
+    summary(report([record(input(over)).path]), { 'Incomplete runs': incomplete }, JSON.stringify(over))
+  }
+
+  // Left out optional fields get their fixed defaults
+  const bare = record({ reviewers: { context: { state: 'ok' } }, findings: [{ id: 1, raised_by: ['context'], bucket: 'unverified', verdict: 'UNVERIFIED' }] })
+  const { version, caller, phase, route, semgrep, verify_failed, proof_check_failed, second_look_failed } = bare.data
+  assert.deepEqual([version, caller, phase, route, semgrep, verify_failed, proof_check_failed, second_look_failed], [1, 'other', 'unknown', 'unknown', 'unknown', false, false, false])
+  assert.deepEqual([bare.data.findings[0].severity, bare.data.findings[0].regression, bare.data.findings[0].number ?? null], ['unknown', 'unknown', null])
+  assert.equal(cohorts(report([bare.path]))[0].name, 'Unknown phase · other · unknown')
+}
+
+// Cohorts, measured runtime and cost, recycled numbers, and a triage merge across reports
+{
+  const a = record(input({ reviewers: states({ context: { state: 'ok', duration_s: 12.5, cost_usd: 0.5 }, 'code-review': { state: 'ok', duration_s: 0 } }), findings: [finding(1), finding(2, { raised_by: ['live'] })] }))
+  const a2 = record(input())
+  const b = record(input({ caller: 'ship', phase: 'follow-up', round: 2, findings: [finding(1, { raised_by: ['code-review'], severity: 'medium' })] }))
+  const c = record(input({ route: 'small-docs' }))
+  const partial = record(input({ reviewers: states({ security: { state: 'failed' } }) }))
+  const out = report([a, a2, b, c, partial].map(r => r.path))
+  summary(out, { Runs: 5, 'Incomplete runs': 1, 'Merged findings': 3 })
+  const all = cohorts(out)
+  assert.deepEqual(all.map(x => `${x.name}${x.partial ? ' (partial)' : ''} ${x.runs}`).sort(), [
+    'Later round · ship · full 1', 'Primary · standalone · full (partial) 1', 'Primary · standalone · full 2', 'Primary · standalone · small-docs 1'])
+  const main = all.find(x => x.name === 'Primary · standalone · full' && !x.partial)
+  assert.deepEqual(measured(main.reviewer('context')['Reviewer runtime (s)']), [12.5, 1, 2])
+  assert.deepEqual(measured(main.reviewer('context')['Reviewer cost (USD)']), [0.5, 1, 2])
+  assert.deepEqual(measured(main.reviewer('code-review')['Reviewer runtime (s)']), [0, 1, 2])
+  assert.deepEqual(measured(main.reviewer('code-review')['Reviewer cost (USD)']), ['unknown', 0, 2])
+
+  const runs = [a.path, b.path]
+  const own = report(runs, jsonl([decision([ref(a, 1)], 'applied', { mode: 'ship' }), decision([ref(b, 1)], 'rejected', { mode: 'ship', severity: 'medium' })]))
+  assert.deepEqual(decided(own, LINKED), ['ship|applied|high|1', 'ship|rejected|medium|1'])
+  assert.deepEqual(decided(own, BY_REVIEWER), ['code-review|ship|rejected|1', 'context|ship|applied|1'])
+  summary(own, { Conflicts: 0, 'Unlinked decisions': 0 })
+
+  const merge = report(runs, jsonl([decision([ref(a, 1), ref(a, 2), ref(b, 1)], 'applied')]))
+  assert.equal(total(merge, LINKED), 1, 'a merged decision counts once overall')
+  assert.deepEqual(decided(merge, BY_REVIEWER), ['code-review|fix|applied|1', 'context|fix|applied|1', 'live|fix|applied|1'])
+  assert.deepEqual(decided(merge, HISTORY), [])
+
+  const twice = report(runs, jsonl([decision([ref(a, 1), ref(b, 1)], 'applied'), decision([ref(b, 1), ref(a, 1)], 'applied', { date: '2020-01-02', title: CANARY })]))
+  summary(twice, { 'Replayed decisions': 1, Conflicts: 0 })
+  assert.deepEqual([total(twice, LINKED), total(twice, HISTORY)], [1, 0])
+
+  const clash = report(runs, jsonl([decision([ref(a, 1)], 'applied'), decision([ref(a, 1)], 'rejected')]))
+  summary(clash, { Conflicts: 1, 'Verified': 3 })
+  assert.deepEqual([total(clash, LINKED), total(clash, HISTORY), total(clash, BY_REVIEWER)], [0, 0, 0])
+
+  const lost = report(runs, jsonl([decision([ref(a, 99)], 'applied'), decision([{ run_id: 'f'.repeat(32), number: 1 }], 'applied'),
+    decision([ref(a, 1), ref(a, 99)], 'applied'), decision(null, 'applied')]))
+  summary(lost, { 'Unlinked decisions': 4, 'Unresolved references': 3, Conflicts: 0 })
+  assert.deepEqual([total(lost, LINKED), total(lost, HISTORY), total(lost, BY_REVIEWER)], [0, 4, 0])
+  counts(coverage(lost, 'run and finding link'), { 'Rows with it': 3, 'Usable rows': 0 })
+
+  // Numbers are the displayed ones, not the ids: here the two are swapped
+  const s = record(input({ findings: [finding(1, { number: 2 }), finding(2, { number: 1, raised_by: ['code-review'], severity: 'medium' })] }))
+  const swapped = report([s.path], jsonl([decision([ref(s, 1)], 'applied', { severity: 'medium' }), decision([ref(s, 2)], 'rejected')]))
+  assert.deepEqual(decided(swapped, BY_REVIEWER), ['code-review|fix|applied|1', 'context|fix|rejected|1'])
+}
+
+// Replayed, conflicting and malformed run files
+{
+  const a = record(input({ findings: [finding(1, { number: null })] }))
+  const b = record(input({ findings: [finding(1), finding(2)] }))
+  const text = readFileSync(a.path, 'utf8')
+  for (const copy of [a.path, put(text)]) summary(report([a.path, copy]), { Runs: 1, 'Replayed runs': 1, Conflicts: 0, 'Merged findings': 1 })
+  const changed = put(JSON.stringify({ ...a.data, route: 'small-docs' }))
+  summary(report([a.path, changed, b.path]), { Runs: 1, Conflicts: 1, 'Merged findings': 2 })
+
+  const [f] = a.data.findings
+  summary(report([put(JSON.stringify({ ...a.data, findings: [f, f] }))]), { 'Merged findings': 1, Conflicts: 0 })
+  summary(report([put(JSON.stringify({ ...a.data, findings: [f, { ...f, severity: 'low' }, { ...f, id: 2 }] }))]), { 'Merged findings': 1, Conflicts: 1 })
+
+  const { version, ...unversioned } = a.data
+  const bad = [put(`{${CANARY}`), put('["x"]'), put('{"title":"\xff"}', 'latin1'),
+    ...[unversioned, { ...a.data, version: 2 }, { ...a.data, run_id: CANARY }, { ...a.data, caller: CANARY },
+      { ...a.data, findings: [{ ...f, bucket: 'dropped' }] }].map(d => put(JSON.stringify(d)))]
+  summary(report([b.path, ...bad]), { Runs: 1, 'Malformed records': 8, 'Merged findings': 2 })
+  summary(report([b.path, ...bad], put('nope\n')), { 'Malformed records': 9 })
+  // Unrecognised fields in a record are ignored, not printed
+  summary(report([put(JSON.stringify({ ...a.data, [CANARY]: CANARY, findings: [{ ...f, title: CANARY }] }))]), { Runs: 1, 'Malformed records': 0 })
+}
+
+// record: redaction, private permissions, exclusive create, unsafe directories, bad input
+{
+  const extra = { repo: CANARY, target: CANARY, prompt: CANARY, [CANARY]: CANARY }
+  const umask = process.umask(0)
+  let run
+  try {
+    run = record(input({ ...extra, reviewers: states({ context: { state: 'ok', detail: CANARY, error: CANARY } }),
+      findings: [{ ...finding(1, { raised_by: ['context', 'context', CANARY, CANARY + '2'] }), ...extra, path: CANARY, title: CANARY, proof: CANARY }] }))
+  } finally { process.umask(umask) }
+  assert.equal(statSync(run.path).mode & 0o777, 0o600)
+  assert.ok(!readFileSync(run.path, 'utf8').includes(CANARY), 'record stored a raw input value')
+  assert.deepEqual([...run.data.findings[0].raised_by].sort(), ['context', 'unknown'])
+  assert.equal(run.data.run_id, run.id)
+  report([run.path])
+  assert.notEqual(record(input()).id, record(input()).id, 'run IDs are random')
+
+  const id = 'ab'.repeat(16), name = `review-${id}.json`, d = dir()
+  const first = record(input({ run_id: id }), d)
+  const bytes = readFileSync(first.path)
+  assert.equal(record(input({ run_id: id }), d).path, first.path, 'a resumed run replays quietly')
+  assert.equal(cli(['record', '--dir', d], JSON.stringify(input({ run_id: id, route: 'small-docs' }))).status, 1)
+  assert.deepEqual(readFileSync(first.path), bytes)
+
+  const refused = (target, label, body = input({ run_id: id })) => {
+    const r = cli(['record', '--dir', target], typeof body === 'string' ? body : JSON.stringify(body))
+    assert.equal(r.status, 1, `${label}: ${r.stdout}${r.stderr}`)
+    assert.ok(r.stderr.trim(), `${label}: no error message`)
+  }
+  const planted = dir()
+  writeFileSync(join(planted, name), CANARY)
+  refused(planted, 'file already there')
+  assert.equal(readFileSync(join(planted, name), 'utf8'), CANARY)
+  const linked = dir()
+  symlinkSync(join(T, 'victim'), join(linked, name))
+  refused(linked, 'symlink at the record path')
+  assert.ok(!existsSync(join(T, 'victim')))
+
+  const real = dir(), link = join(T, 'link'), open = dir(), sticky = dir()
+  symlinkSync(real, link)
+  chmodSync(open, 0o777)
+  chmodSync(sticky, 0o1777)
+  for (const [target, label] of [[link, 'symlink dir'], [open, 'world-writable dir'], [sticky, 'sticky world-writable dir'], [join(T, 'nope'), 'missing dir'], [put(''), 'dir is a file']]) refused(target, label)
+  for (const target of [real, open, sticky]) assert.deepEqual(readdirSync(target), [])
+  assert.ok(!existsSync(join(T, 'nope')))
+
+  // A write that fails after the file exists (file size limit 0) leaves nothing behind
+  const full = dir()
+  const r = checked(spawnSync('sh', ['-c', 'ulimit -f 0; exec "$@"', 'sh', py, CLI, 'record', '--dir', full], { input: JSON.stringify(input()), env, cwd: T, encoding: 'utf8', timeout: 30000 }), 'record on a full disk')
+  assert.equal(r.status, 1, r.stderr)
+  assert.deepEqual(readdirSync(full), [])
+
+  const one = over => input({ findings: [finding(1, over)] })
+  const reviewer = entry => input({ reviewers: states({ context: entry }) })
+  const bad = dir()
+  for (const [label, body] of [
+    ['not JSON', `{${CANARY}`], ['not an object', `["${CANARY}"]`],
+    ['caller', input({ caller: CANARY })], ['phase', input({ phase: CANARY })], ['route', input({ route: CANARY })], ['semgrep', input({ semgrep: CANARY })],
+    ['run_id', input({ run_id: CANARY })], ['run_id path', input({ run_id: '../x' })], ['run_id case', input({ run_id: 'AB'.repeat(16) })],
+    ['round 0', input({ round: 0 })], ['round bool', input({ round: true })],
+    ['state', reviewer({ state: CANARY })], ['reason', reviewer({ state: 'skipped', reason: CANARY })],
+    ['duration < 0', reviewer({ state: 'ok', duration_s: -1 })], ['cost bool', reviewer({ state: 'ok', cost_usd: true })], ['cost string', reviewer({ state: 'ok', cost_usd: CANARY })],
+    ['duration NaN', JSON.stringify(reviewer({ state: 'ok', duration_s: 7777 })).replace('7777', 'NaN')], ['cost infinite', JSON.stringify(reviewer({ state: 'ok', cost_usd: 7777 })).replace('7777', '1e999')],
+    ['severity', one({ severity: CANARY })], ['bucket', one({ bucket: CANARY })], ['verdict', one({ verdict: CANARY })], ['regression', one({ regression: CANARY })],
+    ['number 0', one({ number: 0 })], ['number string', one({ number: CANARY })], ['raised_by not a list', one({ raised_by: CANARY })], ['raised_by item', one({ raised_by: [1] })],
+    ['duplicate id', input({ findings: [finding(1), finding(1, { number: 2 })] })], ['duplicate number', input({ findings: [finding(1), finding(2, { number: 1 })] })],
+    // Contradictions between bucket, verdict, regression and number
+    ['main but regression no', one({ regression: 'no' })], ['main but UNVERIFIED', one({ verdict: 'UNVERIFIED' })], ['main but NOT REPRODUCED', one({ verdict: 'NOT REPRODUCED' })], ['main but REFUTED', one({ verdict: 'REFUTED' })],
+    ['preexisting but regression yes', one({ bucket: 'preexisting' })], ['preexisting but regression unknown', one({ bucket: 'preexisting', regression: 'unknown' })], ['preexisting but CONFIRMED', one({ bucket: 'preexisting', verdict: 'CONFIRMED', regression: 'no' })],
+    ['dropped but PROVEN', one({ bucket: 'dropped', number: null })], ['dropped with a number', one({ bucket: 'dropped', verdict: 'REFUTED' })], ['REFUTED but unverified', one({ bucket: 'unverified', verdict: 'REFUTED' })],
+  ]) {
+    refused(bad, label, body)
+    assert.deepEqual(readdirSync(bad), [], label)
+  }
+}
+
+// End to end: a real workflow result, mapped as the skill's parent would, captured, joined and reported
+{
+  const file = (severity, path, raisedBy) => ({ ...F(severity, path, true, raisedBy), title: CANARY, problem: CANARY })
+  const { out, tries } = await runWf(l => {
+    if (l === 'merge') return { ...merged([file('medium', 'a.py', ['context']), file('critical', 'b.py', ['context', 'code-review']), file('high', 'c.py', ['code-review']), file('low', 'd.py', ['context']), file('high', 'e.py', ['live'])]),
+      reviewers: [{ key: 'context', status: 'ok' }, { key: 'code-review', status: 'note', detail: CANARY }, { key: 'security', status: 'failed', detail: CANARY }, { key: 'live', status: 'ok' }],
+      semgrepSuppressed: [`semgrep · ${CANARY}:1 · rule: ${CANARY}`] }
+    if (l === 'verify:1') return res([1, 'PROVEN', CANARY, '/p/1.sh', true, 'yes'], [2, 'PROVEN', 'p', '/p/2.sh', true, 'yes'], [3, 'REFUTED', 'nope'], [4, 'REFUTED', 'nah'], [5, 'NOT REPRODUCED', 'passed', '/p/5.sh'])
+    if (l === 'second-look:1') return res([3, 'PROVEN', 'real', '/p/3.sh', true, 'yes'], [5, 'NOT REPRODUCED', 'passed', '/p/5.sh'])
+    if (l === 'proof-check:1') return res([1, 'REJECTED', 'mocks code'], [2, 'UPHELD', 'ok'], [3, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, reviewers: ['context', 'code-review', 'security', 'live'].map(key => ({ key, prompt: key })) }, true, l => {
+    if (l === 'review:security') throw new Error('boom')
+    if (l === 'review:live') return 'NO FINDINGS'
+  })
+  assert.deepEqual([tries['review:context'], tries['review:security'], tries['proof-check:1']], [2, 2, 2])
+
+  // report-format numbering: main, not caused by this change, unverified; each by severity, then file. Dropped get none
+  const rank = f => [['main', 'preexisting', 'unverified'].indexOf(f.bucket), ['critical', 'high', 'medium', 'low', 'nit'].indexOf(f.severity)]
+  const shown = out.findings.filter(f => f.bucket !== 'dropped').sort((x, y) => rank(x)[0] - rank(y)[0] || rank(x)[1] - rank(y)[1] || x.path.localeCompare(y.path))
+  const findings = out.findings.map(f => ({ ...f, id: f.n, number: shown.indexOf(f) + 1 || null, raised_by: f.raisedBy }))
+  assert.deepEqual(findings.map(f => f.number), [3, 1, 2, null, 4])
+  const captured = input({
+    reviewers: { ...Object.fromEntries(out.reviewers.map(r => [r.key, { state: r.status, detail: r.detail }])), ocr: { state: 'skipped', reason: 'small-diff' }, codex: { state: 'skipped', reason: 'not-logged-in' } },
+    verify_failed: out.verifyFailed, proof_check_failed: out.proofCheckFailed, second_look_failed: out.secondLookFailed, semgrep: out.semgrepFailed ? 'failed' : 'ok', findings,
+  })
+  const run = record(captured)
+  assert.deepEqual(Object.keys(run.data.reviewers).sort(), [...SIX].sort())
+  const log = jsonl([decision([ref(run, 1)], 'applied', { severity: 'critical' }), decision([ref(run, 2)], 'rejected', { sources: ['code-review'] })])
+  const text = report([run.path], log)
+  summary(text, { Runs: 1, 'Incomplete runs': 1, 'Unattributed findings': 0, 'Merged findings': 5, Verified: 2, Proven: 2, 'Shared verified': 1, 'Unique verified': 1,
+    Refuted: 1, Unresolved: 2, 'Pre-existing': 0, 'Unlinked decisions': 0, Conflicts: 0 })
+  const [c] = cohorts(text)
+  assert.deepEqual([c.panel, c.partial], ['code-review+context+live+security', true])
+  for (const [key, want] of [
+    ['context', { Attempted: 1, Completed: 1, Failed: 0, Reported: 3, Shared: 1, 'Unique verified': 0, Refuted: 1, Unresolved: 1 }],
+    ['code-review', { Attempted: 1, Completed: 1, Notes: 1, Reported: 2, Shared: 1, 'Unique verified': 1 }],
+    ['security', { Attempted: 1, Completed: 0, Failed: 1, Reported: 0 }],
+    ['live', { Attempted: 1, Completed: 1, Reported: 1, Unresolved: 1 }],
+    ['ocr', { Attempted: 0, Skipped: 1 }], ['codex', { Attempted: 0, Skipped: 1 }],
+  ]) counts(c.reviewer(key), want)
+  // The second look replaced a REFUTED, and NOT REPRODUCED counts at its lowered severity
+  for (const [severity, Merged, Verified, Unresolved] of [['critical', 1, 1, 0], ['high', 1, 1, 0], ['medium', 2, 0, 2], ['low', 1, 0, 0]]) counts(c.severity(severity), { Merged, Verified, Unresolved })
+  assert.deepEqual(decided(text, LINKED), ['fix|applied|critical|1', 'fix|rejected|high|1'])
+  assert.deepEqual(decided(text, BY_REVIEWER), ['code-review|fix|applied|1', 'code-review|fix|rejected|1', 'context|fix|applied|1'])
+
+  // The manual fallback holds the same rows in verifier order: same report
+  const manual = record({ ...captured, run_id: run.id, findings: [...findings].reverse() })
+  assert.deepEqual(report([manual.path], log).split('\n').sort(), text.split('\n').sort())
+}
 console.log('OK')
