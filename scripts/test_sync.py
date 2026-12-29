@@ -899,7 +899,7 @@ class GitIdentityHookTest(unittest.TestCase):
     def raw_commit(self, email, name=b"t", headers=b""):
         body = (b"tree %s\nparent %s\nauthor %s <%s> 1700000000 +0000\n"
                 b"committer t <t@example.invalid> 1700000000 +0000\n%s\nraw\n") % (
-            self.rev("HEAD^{tree}").encode(), self.base.encode(), name, email.encode(), headers)
+            self.rev("HEAD^{tree}").encode(), self.base.encode(), name, os.fsencode(email), headers)
         r = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], input=body,
                            cwd=self.work, env=self.env, check=True, capture_output=True)
         return r.stdout.decode().strip()
@@ -1015,6 +1015,17 @@ class GitIdentityHookTest(unittest.TestCase):
                 foreign = self.commit("secretsubject", OTHER)
                 self.assert_mismatch(foreign)
                 self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
+        for config, author in ((b"m\xe9@x.invalid", b"m\xe9@x.invalid"), (b"\xc3\xa9m\xe9@x.invalid", None),
+                               (b"me@x.invalid\xc2\xa0", None)):
+            with self.subTest(config=config):
+                self.g("checkout", "-q", "--detach", self.base)
+                (self.dir / "pp-gitconfig").write_bytes(b"[user]\n\tname = Me\n\temail = " + config + b"\n")
+                if author:
+                    self.g("checkout", "-q", "--detach", self.raw_commit(os.fsdecode(author)))
+                else:
+                    self.g("commit", "-q", "--allow-empty", "-m", "mine")
+                self.pre_push(self.line(self.rev()))
+                self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
 
     def test_pre_push_ignores_python_path(self):
         self.fixture()

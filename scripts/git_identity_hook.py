@@ -9,6 +9,7 @@ SessionStart: drop a placeholder user.name/user.email (e.g. `t <a@b>`) that an a
 left in the repo's own config, and warn when no global identity is set.
 PreToolUse(Bash): block `git push` when a commit it sends has another author email, and block setting a repo-level user.name/user.email (how `t <a@b>` leaks in).
 """
+import codecs
 import json
 import os
 import re
@@ -47,16 +48,8 @@ def global_email(cwd, env=None):
         out = r.stdout.split(b"\0")
         # -z output is scope, NUL, value, NUL: the last global value wins
         values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
-    if not values:
-        return b""
     # git drops these from the email when it authors a commit
-    email = values[-1].strip(bytes(range(33)) + b",:;<>\"\\'").translate(None, b"\n<>")
-    if re.fullmatch("--encoding=utf-?8", commit_encoding(cwd, env), re.IGNORECASE):
-        try:
-            email.decode()
-        except UnicodeDecodeError:  # git reads other bytes as Latin-1 in a UTF-8 commit
-            email = email.decode("latin-1").encode()
-    return email
+    return values[-1].strip(bytes(range(33)) + b",:;<>\"\\'").translate(None, b"\n<>") if values else b""
 
 
 def commit_encoding(cwd, env=None):
@@ -64,8 +57,13 @@ def commit_encoding(cwd, env=None):
     return "--encoding=" + (git(cwd, "config", "i18n.commitEncoding", env=env) or "UTF-8")
 
 
+# like git in a UTF-8 commit: a byte that is not UTF-8 is read as Latin-1
+codecs.register_error("as-latin-1", lambda e: (e.object[e.start:e.end].decode("latin-1"), e.end))
+
+
 def mismatched_labels(rows, me):
-    return [label for label, email in rows if email != me]
+    me = me.decode("utf-8", "as-latin-1")
+    return [label for label, email in rows if email.decode("utf-8", "as-latin-1") != me]
 
 
 def fail(message):
@@ -279,19 +277,19 @@ def main():
         if git(d, "rev-parse", "--git-dir", env=env) is None:  # dir unknown or not a repo yet
             d, env = cwd, {}
         # per push: includeIf makes the global email depend on the repo
-        me = os.fsdecode(global_email(d, env))
+        me = global_email(d, env)
         if not me:
             continue
-        log = ["log", "--no-show-signature", commit_encoding(d, env), "--format=%h %an <%ae>%x00%ae",
+        log = ["log", "--no-show-signature", commit_encoding(d, env), "--format=%h %an <%ae>%x00%ae%x00",
                "--not", "--remotes", "--not"]
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
-        rows = (line.partition("\0") for line in authors.split("\n"))
-        theirs = mismatched_labels(((label, email) for label, nul, email in rows if nul), me)
+        rows = (line.split("\0") for line in authors.split("\n"))
+        theirs = mismatched_labels(((row[0], os.fsencode(row[1])) for row in rows if len(row) == 3), me)
         if theirs:
             bad += theirs
-            emails.append(me)
+            emails.append(os.fsdecode(me))
     if bad:
         deny(f"Unpushed commits are not authored as {' or '.join(dict.fromkeys(emails))}:\n"
              + "\n".join(list(dict.fromkeys(bad))[:10])
