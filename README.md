@@ -336,12 +336,13 @@ for event, entries in settings.get("hooks", {}).items():
     for entry in entries:
         for hook in entry["hooks"]:
             text = json.dumps(hook)
-            for script in re.findall(re.escape(root) + r'/src/[^\s"\\;]+', text):
-                os.path.isfile(script) or sys.exit(f"missing: {script}")
+            for script in re.findall(r"""[^\s"'\\;&|()<>]*/[^\s"'\\;&|()<>]+""", text):
+                if not (script.startswith(f"{root}/src/") and os.path.isfile(script)):
+                    sys.exit(f"outside this export, or missing: {script}")
             matcher = entry.get("matcher", "*")
             lines.append(f"{side} hook: {event} {matcher} {text.replace(root, '<root>')}")
 print(*sorted(lines), sep="\n")
-"/git_identity_hook.py" in str(lines) or sys.exit("git_identity_hook.py not registered")
+"<root>/src/scripts/git_identity_hook.py" in str(lines) or sys.exit("git_identity_hook.py not registered")
 PY
   absent "$other/" "$d/home/.claude/settings.json"
 }
@@ -379,11 +380,12 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
 
 1. Linked files, and hook scripts already registered at the same path, change on the next file read.
    Whether a running session notices depends on the client.
-2. For anything the [table above](#do-i-need-to-re-run-it) marks for a re-run, run
-   `./sync.sh --dry-run`, then `./sync.sh`, from that checkout in your normal shell. A rename counts
-   as a removal plus an addition. For Antigravity only the skills are live: its plugin manifest, MCP
-   config, rules, commands and agents are generated.
-3. Delete old MCP servers and Claude Code hook entries by hand: sync merges into those files.
+2. Before a re-run, delete by hand the MCP servers that were removed and the Claude Code hook entries
+   that were removed or changed. Sync leaves those in place, even when a hook's matcher changed.
+3. For anything the [table above](#do-i-need-to-re-run-it) marks for a re-run, or if
+   `scripts/sync.py` changed, run `./sync.sh --dry-run`, then `./sync.sh`, from that checkout in your
+   normal shell. A rename counts as a removal plus an addition. For Antigravity only the skills are
+   live: its plugin manifest, MCP config, rules, commands and agents are generated.
 
 </details>
 
