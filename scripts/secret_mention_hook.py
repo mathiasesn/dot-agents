@@ -18,22 +18,24 @@ SECRET = re.compile(r"""(?ix) (?:^|/) (?:
   | (?:id|deploy|git(?:hub|lab))[\w.-]*[_-](?:rsa|dsa|ecdsa|ed25519) | ssh_host_\w+_key | deploy[_-]key
   | [^/]*\.(?:pem|key|p12|pfx|tfvars) | secrets?\.(?:ya?ml|json) | [^/]*service[-_]account[^/]*\.json
   | \.ssh/(?!config\.d/)(?:.+/)?(?!(?:known_hosts|config|authorized_keys)$)[^/]+
-  | \.aws/config | \.docker/config\.json | \.kube/config(?![_-]?maps?(?:[._-]|$))[\w.-]* | gh/hosts\.ya?ml
+  | \.aws/config | \.docker/config\.json | \.kube/config(?![_-]?maps?(?:[\d._-]|$))\d*(?:[._-][\w.-]+)? | gh/hosts\.ya?ml
   | application_default_credentials\.json | \.config/gcloud/(?:[^/]*\.db|legacy_credentials/.+)
   | \.azure/(?:msal_token_cache|service_principal_entries|accessTokens)[^/]*
 ) $""")
 HARMLESS = re.compile(r"(?i)(?:\.pub|[._-](?:example|sample|template|dist))$")
 BACKUP = re.compile(r"(?i)(?:~|\.(?:(?:old|bak|backup|orig|save)\d*|\d+))$")
 KUBE_DIR = os.path.expanduser("~/.kube")
-PRIVATE_KEY = re.compile(rb"(?m)^(?:\xef\xbb\xbf)?(?:-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File-)")
+# A key has a base64 body, perhaps after a few header lines; an example like "..." in a doc doesn't.
+PRIVATE_KEY = re.compile(rb"(?m)^(?:\xef\xbb\xbf)?(?:PuTTY-User-Key-File-\d+: (?:ssh|ecdsa)-|"
+                         rb"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----\r?\n(?:[^\n]{0,200}\n){0,5}?[A-Za-z0-9+/]{40})")
 
 
 def is_secret(path):
-    """Judge by name, and by a private key header near the start of the file: keys can have any name."""
+    """Judge by name, and by a private key in its first MiB: keys can have any name."""
     try:
         if os.path.isfile(path):
             with open(path, "rb") as f:
-                if PRIVATE_KEY.search(f.read(4096)):
+                if PRIVATE_KEY.search(f.read(1 << 20)):
                     return True
     except OSError:
         pass

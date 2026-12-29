@@ -2,7 +2,7 @@
 # Sourced by pre-commit, commit-msg and pre-push. Sets PATTERN, an ERE of blocked content.
 # Generic secret shapes live here; internal names (hosts, repos, companies) live in an
 # untracked file so this public repo never lists them.
-PATTERN='-----BEGIN [A-Z ]*PRIVATE KEY-----|ssh-(rsa|ed25519|dss) |github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-(proj-[A-Za-z0-9_-]{20,}|ant-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}'
+PATTERN='-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|PuTTY-User-Key-File-[0-9]+: (ssh|ecdsa)-|ssh-(rsa|ed25519|dss) |github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|sk-(proj-[A-Za-z0-9_-]{20,}|ant-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,})|hf_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}'
 
 # Reads `git diff -U0` or `git log -p --cc -U0` output as text and prints every added line inside a hunk,
 # including content that starts with '+' and NUL-containing binary content. A merge's hunk header has one
