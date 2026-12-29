@@ -411,6 +411,14 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
 link, or leads into another dot-agents checkout.
 
+It also refuses when a generated Antigravity folder under `~/.gemini/config/plugins/dot-agents/`
+overlaps this checkout. The live skill links in `~/.agents/skills/` are meant to point here; these
+folders are not. To recover, stop syncing, keep the checkout and the backups, and move only the
+unsafe link aside, not its target (with no link, move the plugin directory and the checkout apart).
+Compare any missing or edited originals with `~/.dot-agents-backup/<timestamp>/` and restore them,
+since Git alone misses uncommitted work, then preview and sync. The check covers folders only: a
+link on an individual generated file is still not safe.
+
 ### Is it working?
 
 `--dry-run` previews the writes sync proposes. `--doctor` checks whether what is installed

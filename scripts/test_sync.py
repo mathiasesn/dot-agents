@@ -2258,6 +2258,195 @@ class SyncTest(unittest.TestCase):
             self.assertNotIn(" is ", self.sync(*args, timeout=30).stderr)
         self.assertEqual(self.errors(self.doctor()), [])
 
+    def changes(self, before):
+        now = self.tree(self.home, self.repo)
+        return sorted(p for p in before.keys() | now.keys() if before.get(p, 0) != now.get(p, 0))
+
+    def assert_unchanged(self, before, step):
+        changed = self.changes(before)
+        self.assertEqual([p for p in changed if Path(p).is_relative_to(self.repo)], [],
+                         f"{step} damaged the checkout")
+        self.assertEqual(changed, [], f"{step} changed the home")
+
+    def assert_overlap_refused(self, path, reason, remedy="fix or remove that link"):
+        only = ("--only", "antigravity")
+        before = self.tree(self.home, self.repo)
+        # Every run comes before any message check, so that old code shows what it damages.
+        preview = self.previewed(*only)
+        self.assert_unchanged(before, "preview")
+        self.sync("--doctor", *only, ok=False, timeout=30)
+        self.assert_unchanged(before, "doctor")
+        install = self.sync(*only, ok=False, timeout=30)
+        self.assert_unchanged(before, "install")
+
+        message = f"{path} is {reason}; {remedy}, then preview and sync"
+        self.assertEqual(install.returncode, 1, install.stdout + install.stderr)
+        self.assertEqual(install.stdout, "")
+        self.assertEqual(install.stderr.splitlines(), [f"error: {message}"])
+        self.assertEqual([x for x in preview.stderr.splitlines() if "checkout" in x],
+                         [f"  WARNING: {message}"])
+        # Destinations only: a link elsewhere may still point below the blocked path.
+        self.assertNotRegex(preview.stdout, rf"\[dry-run\] [a-z ]+ {re.escape(str(path))}[/ \n]")
+        lines = self.doctor(*only, rc=1)
+        label = f"~/{path.relative_to(self.home).as_posix()}"
+        self.assert_line(lines, "ERROR", "antigravity", f"managed links — {reason}: {label};",
+                         f"{remedy} first")
+        for feature in ("managed links", "generated plugin"):
+            self.assertEqual(self.found(lines, "PASS", "antigravity", feature), [])
+        return preview.stdout, lines
+
+    def test_antigravity_plugin_preserves_checkout(self):
+        pristine = self.repo
+        for folder in ("skills", "agents"):
+            for form in ("relative", "absolute"):
+                for installed in (False, True):
+                    with self.subTest(folder=folder, form=form, installed=installed):
+                        self.repo = self.tempdir() / "repo"
+                        shutil.copytree(pristine, self.repo)
+                        (self.repo / "agents" / "sentinel.LICENSE").write_text("license")
+                        (self.repo / "skills" / "handoff" / "SKILL.md").write_text("local edit")
+                        (self.repo / folder / "local-alias").symlink_to(self.repo / folder / "gone")
+                        self.fresh_home()
+                        plugin = self.home / self.AGY
+                        if installed:
+                            self.sync("--only", "antigravity")
+                            (plugin / folder).rename(self.tempdir() / "aside")
+                            (plugin / "rules" / "AGENTS.md").write_text("outdated")
+                        else:
+                            plugin.mkdir(parents=True)
+                        link, source = plugin / folder, self.repo / folder
+                        link.symlink_to(os.path.relpath(source, plugin) if form == "relative" else source)
+
+                        preview, lines = self.assert_overlap_refused(link, "linked to this checkout")
+                        self.assertIn(f"[dry-run] write {plugin / 'rules' / 'AGENTS.md'}", preview)
+                        if installed:
+                            self.assertEqual(len(self.errors(lines)), 1, lines)
+
+    def test_antigravity_plugin_overlap_paths(self):
+        def link(path, target):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
+            return path
+
+        def plugin():
+            return self.home / self.AGY
+
+        def indirect():
+            alias = self.tempdir() / "alias"
+            alias.symlink_to(self.repo / "skills")
+            return link(plugin() / "skills", alias)
+
+        def linked_parent():
+            (self.repo / "vendor" / "dot-agents").mkdir(parents=True)
+            return link(self.home / ".gemini" / "config" / "plugins", self.repo / "vendor")
+
+        def not_yet_created():
+            (self.repo / "assets").mkdir()
+            return link(self.home / ".gemini", self.repo / "assets")
+
+        def ancestor(folder):
+            # The sweep moves everything here, so the container holds the disposable repo only.
+            self.assertEqual(os.listdir(self.repo.parent), ["repo"])
+            return link(plugin() / folder, self.repo.parent)
+
+        def home_in_checkout():
+            self.home = self.repo / "home"
+            self.home.mkdir()
+            return plugin()
+
+        def checkout_below(folder):
+            checkout = plugin() / folder / "checkout"
+            shutil.copytree(self.repo, checkout)
+            self.repo = checkout
+            return plugin() / folder
+
+        linked, containing = "linked to this checkout", "linked to a directory containing this checkout"
+        separate = "separate the plugin directory from the checkout"
+        cases = [
+            ("root", linked, lambda: link(plugin(), self.repo)),
+            ("rules", linked, lambda: link(plugin() / "rules", self.repo / "instructions")),
+            ("agents to commands", linked, lambda: link(plugin() / "agents", self.repo / "commands")),
+            ("one command", linked,
+             lambda: link(plugin() / "skills" / "ship-spec", self.repo / "skills" / "handoff")),
+            ("indirect", linked, indirect),
+            ("linked parent", linked, linked_parent),
+            ("not yet created", linked, not_yet_created),
+            ("skills to ancestor", containing, lambda: ancestor("skills")),
+            ("agents to ancestor", containing, lambda: ancestor("agents")),
+            ("home in checkout", "part of this checkout", home_in_checkout),
+            ("checkout below skills", "a directory containing this checkout",
+             lambda: checkout_below("skills")),
+            ("checkout below agents", "a directory containing this checkout",
+             lambda: checkout_below("agents")),
+        ]
+        pristine = self.repo
+        for name, reason, arrange in cases:
+            with self.subTest(name):
+                self.repo = self.tempdir() / "repo"
+                shutil.copytree(pristine, self.repo)
+                self.fresh_home()
+                path = arrange()
+                remedy = "fix or remove that link" if path.is_symlink() else separate
+                preview, _ = self.assert_overlap_refused(path, reason, remedy)
+                self.assertIn(f"[dry-run] link {self.home / '.agents' / 'skills' / 'handoff'}", preview)
+
+        with self.subTest("every harness"):
+            self.repo = self.tempdir() / "repo"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
+            blocklist = self.home / "blocklist"
+            blocklist.write_text("synthetic\n")
+            env = {"DOT_AGENTS_BLOCKLIST": str(blocklist)}
+            (self.home / ".codex").mkdir()
+            path = link(plugin() / "skills", self.repo / "skills")
+            before = self.tree(self.home, self.repo)
+
+            install = self.sync("--only", "codex,antigravity", env=env, ok=False)
+            self.assert_unchanged(before, "install")
+            self.assertEqual(install.returncode, 1, install.stdout + install.stderr)
+            self.assertEqual(install.stdout, "")
+            self.assertIn(f"{path} is {linked};", install.stderr)
+
+            self.assertNotIn("checkout", self.sync("--dry-run", "--only", "codex", env=env).stderr)
+            self.sync("--only", "codex", env=env)
+            self.assertTrue((self.home / ".codex" / "skills" / "handoff").is_symlink())
+            self.assertEqual(self.found(self.doctor("--only", "codex"), "ERROR", "codex"), [])
+
+    def test_antigravity_plugin_external_link_stays_valid(self):
+        container = self.tempdir()
+        shutil.copytree(self.repo, container / "repo")
+        self.repo = container / "repo"
+        plugin = self.home / self.AGY
+        plugin.mkdir(parents=True)
+        # A string-prefix comparison would mistake these for the checkout, one in each direction.
+        skills, agents = container / "repo-plugin", container / "rep"
+        (skills / "old-command").mkdir(parents=True)
+        (skills / "old-command" / "SKILL.md").write_text("stale")
+        agents.mkdir()
+        (agents / "old-agent.md").write_text("stale")
+        (plugin / "skills").symlink_to(skills)
+        (plugin / "agents").symlink_to(agents)
+        source = self.tree(self.repo)
+
+        self.sync("--only", "antigravity")
+        self.assertTrue((skills / "ship-spec" / "SKILL.md").is_file())
+        self.assertTrue(list(agents.glob("*.md")))
+        for gone, name in ((skills / "old-command", "old-command/SKILL.md"),
+                           (agents / "old-agent.md", "old-agent.md")):
+            self.assertFalse(gone.exists())
+            (backup,) = self.home.glob(f".dot-agents-backup/*/_abs/**/{name}")
+            self.assertEqual(backup.read_text(), "stale")
+        self.assertEqual((plugin / "skills").readlink(), skills)
+        self.assertEqual((plugin / "agents").readlink(), agents)
+
+        installed = self.tree(self.home, container)
+        for args in (("--dry-run",), ()):
+            self.assertNotIn(" is ", self.sync("--only", "antigravity", *args).stderr)
+        self.assertEqual(self.errors(self.doctor("--only", "antigravity")), [])
+        self.assertEqual(self.tree(self.home, container), installed)
+        self.assertEqual(self.tree(self.repo), source)
+
     def test_doctor_output_is_safe_to_print(self):
         self.sync("--only", "codex")
         (self.home / ".codex" / "skills" / "bad\nPASS codex: forged\x1b[2J").symlink_to(

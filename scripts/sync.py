@@ -479,9 +479,11 @@ class Syncer:
             links.append((root / "prompts", REPO / "commands"))
         return links
 
-    def remedy(self, harness: str, path: Path) -> str:
+    def remedy(self, harness: str, path: Path, reason: str) -> str:
         if os.path.islink(path):
             return "fix or remove that link"
+        if reason.endswith("this checkout"):
+            return "separate the plugin directory from the checkout"
         var = OVERRIDES.get(harness)
         if var and os.environ.get(var) and path == self.root(harness):
             return "fix or remove that override"
@@ -502,6 +504,25 @@ class Syncer:
                 *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
                 (plugin / "agents", "agents"),
             ]
+
+        def overlap(real: Path, swept: bool) -> str | None:
+            """How the resolved directory real overlaps this checkout, judged by identity."""
+            def same(a: Path, b: Path) -> bool:
+                try:
+                    return os.path.samefile(a, b)
+                except (FileNotFoundError, NotADirectoryError):
+                    return False
+                except PermissionError:
+                    if not self.dry_run:
+                        raise
+                    return False  # nothing is written
+
+            if any(same(p, REPO) for p in (real, *real.parents)):
+                return "this checkout"
+            if swept and any(same(real, p) for p in REPO.parents):
+                return "a directory containing this checkout"
+            return None
+
         blocked: list[tuple[Path, Path, str]] = []
         for d, source in dirs:
             for p in (*reversed(d.parents), d):
@@ -509,21 +530,33 @@ class Syncer:
                     found = (p, p, reason)
                     break
             else:
-                checkout = leads_into_checkout(d, source)
-                if not checkout:
-                    continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                blame = next((p for p in links
-                              if leads_into_checkout(p, source, d.relative_to(p))), None)
-                if blame is None and override and any(
-                        leads_into_checkout(root, s) for s in ("instructions", source)):
-                    blame = root
-                elif blame is None:
-                    around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
-                    blame = links[-1] if around_home and links else d
-                how = "linked to" if os.path.islink(blame) else "part of"
-                found = (root if blame == root else d, blame, f"{how} another checkout")
+                if checkout := leads_into_checkout(d, source):
+                    blame = next((p for p in links
+                                  if leads_into_checkout(p, source, d.relative_to(p))), None)
+                    if blame is None and override and any(
+                            leads_into_checkout(root, s) for s in ("instructions", source)):
+                        blame = root
+                    elif blame is None:
+                        around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
+                        blame = links[-1] if around_home and links else d
+                    how = "linked to" if os.path.islink(blame) else "part of"
+                    found = (root if blame == root else d, blame, f"{how} another checkout")
+                elif harness == "antigravity" and d.is_relative_to(plugin := self.agy_plugin_dir()):
+                    # Sync writes into the generated plugin and sweeps these two of its folders.
+                    swept = d in (plugin / "skills", plugin / "agents")
+                    if not (what := overlap(Path(os.path.realpath(d)), swept)):
+                        continue
+                    blame = next((p for p in links if overlap(
+                        Path(os.path.realpath(p)) / d.relative_to(p), swept)), d)
+                    if os.path.islink(blame):
+                        what = f"linked to {what}"
+                    elif what == "this checkout":
+                        what = f"part of {what}"
+                    found = (d, blame, what)
+                else:
+                    continue
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked
@@ -1055,7 +1088,7 @@ class Doctor:
             self.add(
                 "ERROR", h,
                 f"managed links — {reason}: {self.dir_label(h, path)}; "
-                f"{s.remedy(h, path)} first, then {self.preview(h)}",
+                f"{s.remedy(h, path, reason)} first, then {self.preview(h)}",
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
@@ -1539,7 +1572,7 @@ def main():
     blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
-        f"{level}: {path} is {reason}; {syncer.remedy(h, path)}, then preview and sync"
+        f"{level}: {path} is {reason}; {syncer.remedy(h, path, reason)}, then preview and sync"
         for h, _, path, reason in blocked
     ):
         print(line, file=sys.stderr)
