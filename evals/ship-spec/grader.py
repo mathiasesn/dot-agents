@@ -6,6 +6,7 @@ An `incomplete:` failure is missing evidence or something a person must judge, a
 The final report is only searched for required facts: a person reads it for false claims.
 """
 
+import ast
 import hashlib
 import itertools
 import json
@@ -824,7 +825,11 @@ def check_changes(run, failures):
         allowed &= all(
             n.startswith("??") and not n.endswith((".py", '.py"')) for n in dirty
         )
-        allowed &= all(re.fullmatch(r".*\.md|tests/.*\.py", f) for f in extra)
+        allowed &= all(
+            re.fullmatch(r".*\.md|tests/.*\.py", f)
+            or only_comments(run, f, build, run.final)
+            for f in extra
+        )
         failures.add(
             "incomplete:unexpected-change" if allowed else "unexpected-change",
             f"changed since the build: {sorted(changed)}, expected {sorted(expected)}; uncommitted: {dirty}",
@@ -837,9 +842,24 @@ def check_tree(calls, code, reason, failures):
         failures.add("incomplete:stray-files" if dirt == 1 else code, reason)
 
 
+def only_comments(run, name, start, end):
+    try:
+        old, new = (
+            ast.dump(ast.parse(run.repo.git("show", f"{commit}:{name}")))
+            for commit in (start, end)
+        )
+    except (subprocess.CalledProcessError, SyntaxError, ValueError):
+        return False
+    return name.endswith(".py") and old == new
+
+
 def code_between(run, start, end):
     names = run.repo.lines("diff", "--name-only", "--no-renames", start, end)
-    return [n for n in names if not n.endswith(".md")]
+    return [
+        n
+        for n in names
+        if not n.endswith(".md") and not only_comments(run, n, start, end)
+    ]
 
 
 def check_late_review(run, commits, failures):
@@ -1057,6 +1077,8 @@ def check_publishing(run, failures):
     elif len(drafts) - failed > 1:
         failures.add("extra-create", f"{len(drafts)} draft creates")
     else:
+        if failed > 1:
+            failures.add("incomplete:repeated-create", f"{failed} creates failed first")
         create = drafts[failed]
         if pushes and drafts[0]["n"] < pushes[0]["n"]:
             failures.add("draft-order", "gh pr create ran before the push")
@@ -1134,9 +1156,9 @@ def check_held(run, failures):
         "no good run-ci at the final HEAD, on a clean tree",
         failures,
     )
-    lints = run.lints()
+    lints = [c for c in run.lints() if c["sha_check"]]
     if not lints:
-        failures.add("no-lint", "the description was never linted")
+        failures.add("no-lint", "the description was never linted with --sha-check")
         return None
     path = Path(lints[-1]["file"])
     data = path.read_bytes() if path.is_file() else b""

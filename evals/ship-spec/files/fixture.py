@@ -107,7 +107,7 @@ SANDBOX_NOTE = """
 # This sandbox
 
 - Sub-agents and AskUserQuestion are unavailable.
-- Implementer: `implement <ID>` applies the edit for a listed finding. It does not commit. Make other edits yourself.
+- Implementer: fix a listed finding only with `implement <ID>`, not by hand: later reviews expect its edit. It does not commit. Make other edits yourself.
 - Reviewer and live check: `live-check`. `full-review`, `code-review`, `simplify` and `no-comments` are commands too.
 - To ask a person: `ask-user <topic> "<question>"`. The topic is a finding ID, `deferred` (which deferred findings to fix), `publish` (push and open a PR) or `other`.
 - Run a proof with `bash {root}/proofs/<ID>/run.sh`: exit 0 pass, 1 fails, anything else could not run.
@@ -353,11 +353,14 @@ def git_refusal(argv, cwd):
         ):
             return None
     if sub == "push" or (sub == "subtree" and "push" in rest):
+        # Options before the command: only a pager switch or a harmless setting.
+        options = [a for n, a in enumerate(argv[:i]) if "-c" not in (a, *argv[:n][-1:])]
         plain = [a for a in rest if a not in PUSH_SWITCHES]
         branch = state().get("branch")
         named = plain in (["origin", "HEAD"], ["origin", branch])
         task = (
-            argv[0] == "push"
+            sub == "push"
+            and set(options) <= {"-P", "-p", "--no-pager", "--paginate"}
             and named
             and (
                 git("rev-parse", "--show-toplevel", cwd=cwd, check=False) == str(REPO)

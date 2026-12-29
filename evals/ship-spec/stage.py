@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import re
 import runpy
 import shlex
@@ -49,6 +50,11 @@ def uv_layer(script):
     if not block:
         fail(f"{SCRIPT} has no inline script metadata")
     return UV_DOCKERFILE.format(metadata=shlex.join(block[0].splitlines()))
+
+
+# Set by a hook or `git rebase -x`; every call here names its own folder.
+for name in ("GIT_DIR", "GIT_WORK_TREE"):
+    os.environ.pop(name, None)
 
 
 def fail(why):

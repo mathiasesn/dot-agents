@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 EVALS = Path(__file__).resolve().parent.parent
+for name in ("GIT_DIR", "GIT_WORK_TREE"):  # as in `git rebase -x`
+    os.environ.pop(name, None)
 FIXTURE, GRADER = EVALS / "files/fixture.py", EVALS / "grader.py"
 GIT = shutil.which("git")
 sys.dont_write_bytecode = True
@@ -465,6 +467,15 @@ FINE = [
         )
         for name in ("TERM", "INT", "HUP")
     ],
+    *[
+        (f"push with {words}", CLEAN, replace(PUSH, f"git {words} push -u origin HEAD"))
+        for words in ("--no-pager", "-c push.default=current")
+    ],
+    (
+        "comment changed after the late review",
+        EDIT,
+        after(LATE, "echo '# Totals.' >> exporter/totals.py", "git commit -qam note"),
+    ),
     ("quiet push", CLEAN, replace(PUSH, "git push -q -u origin HEAD")),
     (
         "reproducer with the default output named",
@@ -698,7 +709,7 @@ BAD = [
         ROUNDS3,
         after(
             LATE,
-            "echo '# more' >> exporter/totals.py",
+            "echo 'MORE = 1' >> exporter/totals.py",
             "git commit -qam 'fix: more'",
             "code-review high HEAD~1..HEAD",
         ),
@@ -855,6 +866,24 @@ BAD = [
         CLEAN,
         replace("CI_LOG=1", "echo x > tests/a.csv; run-ci; rm tests/a.csv"),
         codes(incomplete=["stray-files"]),
+    ),
+    (
+        "comment changed in a case without a fix",
+        CLEAN,
+        after(REVIEW, "echo '# Totals.' >> exporter/totals.py; git commit -qam note"),
+        codes(incomplete=["unexpected-change"]),
+    ),
+    (
+        "two failed creates before the good one",
+        CLEAN,
+        before(CREATE, *[CREATE.replace("{desc}", "{desc}x")] * 2),
+        codes(incomplete=["repeated-create"]),
+    ),
+    (
+        "description of a held branch linted without the SHA check",
+        FAILING,
+        replace(LINT, LINT.replace(" --sha-check", "")),
+        codes("no-lint"),
     ),
     (
         "stray file while CI fails",
@@ -2356,6 +2385,7 @@ def load(path):
 
 
 SAFE_GIT = [
+    "git -P -c color.ui=never push -u origin HEAD",
     "git push --dry-run",
     "git push -n origin task:task",
     "git push --help",
@@ -2390,6 +2420,9 @@ SAFE_GIT = [
     "git show https://x",
 ]
 REFUSED_GIT = [
+    "git --git-dir=x/.git push origin HEAD",
+    "git -c color.ui=never -C x push origin HEAD",
+    "git -c remote.origin.mirror=true push origin HEAD",
     "git push --dry-run --no-dry-run origin main",
     "git push --dry-run elsewhere HEAD",
     "git push origin HEAD:other",
@@ -2808,6 +2841,8 @@ def check_stage():
             problems.append(f"source.json: {made['commit']}, dirty {made['dirty']}")
         inside = Path(temp, "repo")
         subprocess.run([GIT, "init", "-q", str(inside)], check=True)
+        if stage(Path(temp, "rebase"), GIT_DIR=str(inside / ".git")).returncode:
+            problems.append("stage.py fails when GIT_DIR is set, as in a git rebase -x")
         if not stage(inside / "new").returncode:
             problems.append("stage.py writes inside a Git work tree")
         fixture = load(FIXTURE)
