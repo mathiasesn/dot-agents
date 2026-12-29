@@ -47,6 +47,12 @@ fi
 
 # Read it once, because it can be a pipe.
 lines=$(cat "$BLOCKLIST" 2>/dev/null) || true
+case "$lines" in
+  $'\xff\xfe'* | $'\xfe\xff'*)
+    echo "ERROR: $BLOCKLIST is saved as UTF-16, so nothing can be checked. Save it as UTF-8." >&2
+    exit 1
+    ;;
+esac
 n=0
 names=0
 while IFS= read -r line; do

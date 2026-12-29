@@ -786,6 +786,9 @@ class SyncTest(unittest.TestCase):
         begin = "-----" + "BEGIN"  # split, or the secret guard blocks this file
         for name in ("work_ed25519", "bitbucket-rsa", "test_rsa", "plain"):
             (self.home / name).write_text(f"{begin} OPENSSH PRIVATE KEY-----\n")
+        for name, text in (("bag", f"Bag Attributes\n    x: 1\n{begin} PRIVATE KEY-----\n"), ("putty", "PuTTY-User-Key-File-3: x\n"),
+                           ("bom", f"\N{ZERO WIDTH NO-BREAK SPACE}{begin} RSA PRIVATE KEY-----\n"), ("a#b", f"{begin} PRIVATE KEY-----\n")):
+            (self.home / name).write_text(text, encoding="utf-8")
         (self.home / "parser.py").write_text(f'KEY = "{begin} PRIVATE KEY-----"\n')
         blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
                    '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
@@ -799,7 +802,8 @@ class SyncTest(unittest.TestCase):
                    "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
                    "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
                    "@app/.kube/config-prod", "@work_ed25519", "@bitbucket-rsa", "@~/test_rsa", "@plain#L1",
-                   "@.kube/linked.yaml", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@.kube/linked.yaml", "@bag", "@putty", "@bom", "@a#b#L1", "@c#proj/.env#L1-20", "@.env#a#b",
+                   "@app/.kube/config2", "@app/.kube/config-mapbox", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
                    "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
                    "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
@@ -808,7 +812,7 @@ class SyncTest(unittest.TestCase):
                    "@~/.ssh/known_hosts.old", "@~/.ssh/keys/work.pub", "@src/app.py#L1-20", "@~/.kube/cache/x",
                    "@README.md#environment", "@src/primary_key.py", "@.environment",
                    "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa",
-                   "@app/.kube/configmap.yaml", "@.kube-x/config-map.yml", "@lib_rsa", "@parser.py", "@src/generate_rsa")
+                   "@app/.kube/configmap.yaml", "@app/.kube/config-map.yml", "@app/.kube/config_maps", "@lib_rsa", "@parser.py", "@src/generate_rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
@@ -3360,9 +3364,12 @@ class HookTest(unittest.TestCase):
         blocklist.write_text("^zz-host\n")
         (self.repo / "f.txt").write_text("fine\n")
         (self.repo / 'zz-host "x".txt').write_text("fine\n")
-        self.git("add", ".")
+        self.git("add", "f.txt", 'zz-host "x".txt')
         self.assertEqual(self.hook("pre-commit"), 1)
         self.git("rm", "-qf", 'zz-host "x".txt')
+        self.assertEqual(self.hook("pre-commit"), 0)
+        blocklist.write_bytes("zz-host\n".encode("utf-16"))
+        self.assertIn("UTF-16", self.hook_result("pre-commit").stderr)
         blocklist.write_text("zz-host$\n")
         (self.repo / "f.txt").write_bytes(b"on zz-host\r\n")
         self.git("add", "f.txt")

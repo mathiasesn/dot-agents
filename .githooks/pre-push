@@ -19,10 +19,10 @@ content() {
   added_lines < "$diff"
   # --cc shows no lines of a binary file that a merge changed, so read the whole merged file.
   awk '/^index /{split($2, blob, /\.\./)} /^Binary files differ$/ && blob[2] !~ /^0+$/{print blob[2]}' "$diff" |
-    git cat-file --batch | sed 's/\r$//'
+    git cat-file --batch | sed $'s/\r$//'
 }
 names() { outgoing --format= --name-only -z --cc --diff-filter=ACR --no-ext-diff | tr '\0' '\n'; }
-messages() { outgoing --format=%B | sed 's/\r$//'; }
+messages() { outgoing --format=%B | sed $'s/\r$//'; }
 
 tmp=$(mktemp)
 diff=$(mktemp)

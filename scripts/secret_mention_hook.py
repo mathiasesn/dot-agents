@@ -18,22 +18,22 @@ SECRET = re.compile(r"""(?ix) (?:^|/) (?:
   | (?:id|deploy|git(?:hub|lab))[\w.-]*[_-](?:rsa|dsa|ecdsa|ed25519) | ssh_host_\w+_key | deploy[_-]key
   | [^/]*\.(?:pem|key|p12|pfx|tfvars) | secrets?\.(?:ya?ml|json) | [^/]*service[-_]account[^/]*\.json
   | \.ssh/(?!config\.d/)(?:.+/)?(?!(?:known_hosts|config|authorized_keys)$)[^/]+
-  | \.aws/config | \.docker/config\.json | \.kube/config(?![_-]?map)(?:[._-][\w.-]+)? | gh/hosts\.ya?ml
+  | \.aws/config | \.docker/config\.json | \.kube/config(?![_-]?maps?(?:[._-]|$))[\w.-]* | gh/hosts\.ya?ml
   | application_default_credentials\.json | \.config/gcloud/(?:[^/]*\.db|legacy_credentials/.+)
   | \.azure/(?:msal_token_cache|service_principal_entries|accessTokens)[^/]*
 ) $""")
 HARMLESS = re.compile(r"(?i)(?:\.pub|[._-](?:example|sample|template|dist))$")
 BACKUP = re.compile(r"(?i)(?:~|\.(?:(?:old|bak|backup|orig|save)\d*|\d+))$")
 KUBE_DIR = os.path.expanduser("~/.kube")
-PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY")
+PRIVATE_KEY = re.compile(rb"(?m)^(?:\xef\xbb\xbf)?(?:-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File-)")
 
 
 def is_secret(path):
-    """Judge by name, and a file that starts as a private key by its first line: keys can have any name."""
+    """Judge by name, and by a private key header near the start of the file: keys can have any name."""
     try:
         if os.path.isfile(path):
             with open(path, "rb") as f:
-                if PRIVATE_KEY.match(f.read(100)):
+                if PRIVATE_KEY.search(f.read(4096)):
                     return True
     except OSError:
         pass
@@ -48,7 +48,7 @@ for m in MENTION.finditer(prompt):
     raw = (m.group(1) or m.group(2).rstrip(".,;:!?)]}>\"'")).strip()
     path = os.path.expanduser(raw)
     # `@file#L1-20` attaches lines of the file; a `#` can also be part of its name
-    full = [os.path.abspath(os.path.join(cwd, p)) for p in (path, path.partition("#")[0]) if p]
+    full = [os.path.abspath(os.path.join(cwd, p)) for p in (path, path.partition("#")[0], path.rpartition("#")[0]) if p]
     if any(is_secret(p) or is_secret(os.path.realpath(p)) for p in full):
         print(f"Blocked: @{raw} would paste the whole file, secrets included, into the "
               "conversation. Name the file without @ and say which part to look at; "
