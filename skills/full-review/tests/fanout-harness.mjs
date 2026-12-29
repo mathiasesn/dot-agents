@@ -1,11 +1,11 @@
-// Stub run of ~/.claude/workflows/full-review-fanout.js: node fanout-harness.mjs [path to the workflow]
+// Stub run of workflows/full-review-fanout.js in the same checkout: node fanout-harness.mjs [path to the workflow]
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
-const src = readFileSync(process.argv[2] || `${homedir()}/.claude/workflows/full-review-fanout.js`, 'utf8').replace('export const meta', 'const meta')
+const src = readFileSync(process.argv[2] || new URL('../../../workflows/full-review-fanout.js', import.meta.url), 'utf8').replace('export const meta', 'const meta')
 const F = (severity, path, behavioral, raisedBy = ['ocr']) => ({ severity, path, lines: '1-2', category: 'bug', title: path, problem: 'p', impact: 'i', fix: 'f', raisedBy, live: 'not tested', behavioral })
 const res = (...r) => ({ results: r.map(([n, verdict, detail, proof, behavioral, regression]) => ({ n, verdict, detail, ...(proof ? { proof } : {}), ...(behavioral === undefined ? {} : { behavioral }), ...(regression ? { regression } : {}) })) })
 const merged = findings => ({ findings, reviewers: [], liveHeader: [], leftovers: [], semgrepSuppressed: [], semgrepFailed: '' })
@@ -67,7 +67,7 @@ const unexpected = l => { throw new Error('unexpected ' + l) }
 }
 
 // A follow-up's diff starts at the last review, so the base to test regressions against is passed on its own
-for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], [baseArgs, false]]) {
+for (const [args, want, branch] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], [baseArgs, false, '<default branch>'], [{ ...baseArgs, pr: { number: 1, baseBranch: 'parent' } }, false, 'parent']]) {
   const { prompts } = await runWf(l => {
     if (l === 'merge') return merged([F('medium', 'a.py', true)])
     if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
@@ -75,6 +75,21 @@ for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], 
     unexpected(l)
   }, args)
   assert.equal(prompts['verify:1'].includes('Regression base: cafe123'), want)
+  // Not passed: the verifier works it out, so a bug from the branch's earlier commits isn't filed as pre-existing
+  // The "unless" keeps a merged-in base from moving the comparison to the Diff's start
+  assert.equal(prompts['verify:1'].includes(`\`git merge-base origin/${branch} <the Diff's end>\`, unless the Diff's start is an ancestor of that commit and not equal to it; then the Diff's start`), !want)
+}
+
+// A whole-file review has no base: no commit to test at, and the bug stays in the main list
+{
+  const { prompts, by } = await runWf(l => {
+    if (l === 'merge') return merged([F('critical', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'unknown'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, regressionBase: 'none' })
+  assert.match(prompts['verify:1'], /^- Regression base: none \(whole-file review: answer `regression: unknown`\)$/m)
+  assert.equal(by[1].bucket, 'main')
 }
 
 // Two reviews in one session share the scratchpad: the second must not overwrite the first one's proofs
@@ -95,6 +110,17 @@ for (const [args, want] of [[{ ...baseArgs, regressionBase: 'cafe123' }, true], 
   assert.equal(await dirOf('a.py'), a, 'a resumed run keeps its directory')
   assert.notEqual(await dirOf('b.py'), a)
   assert.notEqual(await dirOf('a.py', { ...baseArgs, diffCmd: 'git diff b..c' }), a)
+}
+
+// The verifier and the proof checker are told when the code is someone else's; leaving it out counts as untrusted, whatever the target
+for (const [extra, want] of [[{ untrusted: true }, true], [{ pr: { number: 1, baseBranch: 'main' } }, true], [{ pr: { number: 1, baseBranch: 'main' }, untrusted: false }, false], [{}, true], [{ untrusted: false }, false]]) {
+  const { prompts } = await runWf(l => {
+    if (l === 'merge') return merged([F('medium', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, ...extra })
+  for (const l of ['verify:1', 'proof-check:1']) assert.equal(prompts[l].includes('- Untrusted: '), want, `${l} ${JSON.stringify(extra)}`)
 }
 
 // B: batching keeps a file together, REFUTED drops, CONFIRMED behavior is unverified,

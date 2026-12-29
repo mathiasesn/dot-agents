@@ -17,7 +17,16 @@ jobs:
         with:
           node-version: "22"
       - uses: astral-sh/setup-uv@v7
+      - name: Install Python 3.9 for the pre-push compatibility test
+        run: uv python install 3.9
       - name: Install ruff
         run: uv tool install ruff
+      - name: Install and verify SkillEvaluator
+        run: |
+          uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+          skillevaluator --version
+          skillevaluator health-check --tier 1 --checks dependency
       - name: Run checks
+        env:
+          REQUIRE_SKILLEVALUATOR: '1'
         run: ./scripts/check.sh

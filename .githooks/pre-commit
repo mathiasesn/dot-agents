@@ -22,9 +22,12 @@ fi
 
 # Run a test when its sources are staged. The tests need Python 3.11+, so use uv
 # when it is there rather than whatever python3 the host has.
-run_py() {
+# In a linked worktree git sets GIT_DIR, which would point a test's own git calls at this repo.
+# A subshell, because the hook's git calls still need GIT_INDEX_FILE.
+run_py() (
+  while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
   if command -v uv >/dev/null; then uv run -q --no-project --python '>=3.11' python "$@"; else python3 "$@"; fi
-}
+)
 staged_all=$(git diff --cached --name-only)
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 check() {  # check <path regex> <test file>
@@ -72,7 +75,7 @@ if [ "${#staged_py[@]}" -gt 0 ]; then
 fi
 
 # Lint staged shell scripts and git hooks (excluding synthetic eval fixtures).
-mapfile -t staged_sh < <(grep -E '(^sync\.sh$|\.sh$|^\.githooks/(pre-commit|commit-msg|patterns\.sh)$)' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
+mapfile -t staged_sh < <(grep -E '(^sync\.sh$|\.sh$|^\.githooks/(pre-commit|pre-push|commit-msg|patterns\.sh)$)' <<<"$staged" | grep -vE '^skills/[^/]+/evals/files/' || true)
 if [ "${#staged_sh[@]}" -gt 0 ]; then
   if command -v shellcheck >/dev/null; then
     if ! shellcheck -x -P .githooks "${staged_sh[@]}"; then

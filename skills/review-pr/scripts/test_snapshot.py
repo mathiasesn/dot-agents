@@ -304,9 +304,11 @@ with tempfile.TemporaryDirectory() as tmp:
     pr.update(state='OPEN', baseRefName='main')
     # Nothing new since my last review, on a closed PR.
     g('-C', '../o/r', 'update-ref', 'refs/pull/9/head', same)
+    unsent.append(review(4, 'PENDING', sha=same))
     pr.update(headRefOid=same, state='CLOSED')
     code, text = snap()
-    assert code == 4 and 'NO NEW CHANGES' in text, text
+    assert code == 4 and 'NO NEW CHANGES' in text and 'PENDING REVIEW' in text, text
+    unsent.clear()
     # The base conflicts with the PR.
     pr.update(headRefOid=same, state='OPEN', baseRefName='clash')
     assert 'CONFLICTS:\none.txt' in snap()[1]

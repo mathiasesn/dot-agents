@@ -5,6 +5,9 @@ Wires Antigravity, Claude Code, Codex, Pi, and OpenCode to this git repo.
 Backs up any replaced non-symlink files/dirs to ~/.dot-agents-backup/<timestamp>/.
 """
 
+# Python 3.9 cannot evaluate "str | None" in a signature.
+from __future__ import annotations
+
 import argparse
 import datetime
 import errno
@@ -13,15 +16,23 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 HOME = Path.home()
 REPO = Path(__file__).resolve().parent.parent
 ALL_HARNESSES = ["antigravity", "claude", "codex", "pi", "opencode"]
+AGY_PLUGIN = {
+    "name": "dot-agents",
+    "displayName": "Dot Agents",
+    "version": "1.0.0",
+    "description": "Synced commands, subagents, instructions, and MCP servers from dot-agents.",
+}
 AGY_ALLOWED_MCP_KEYS = {
     "command", "args", "env", "cwd", "url", "headers", "disabled", "variables"
 }
@@ -40,10 +51,235 @@ CLAUDE_TOOL_MAP = {
     "WebFetch": ["search_web"],
 }
 
+CLAUDE_HOOKS = (
+    ("git_identity_hook.py", "SessionStart", None, "Git identity hook"),
+    ("git_identity_hook.py", "PreToolUse", "Bash", "Git identity hook"),
+    ("address_review_post_hook.py", "PreToolUse", "Bash", "Address-review submit hook"),
+    ("secret_mention_hook.py", "UserPromptSubmit", None, "Secret mention hook"),
+)
+SESSION_SOURCES = ("startup", "resume", "clear", "compact", "fork")
+PRINTABLE_HOOK_EVENTS = {
+    "ConfigChange", "CwdChanged", "Elicitation", "ElicitationResult", "FileChanged",
+    "InstructionsLoaded", "Notification", "PermissionDenied", "PermissionRequest", "PostCompact",
+    "PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart",
+    "Setup", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "TaskCompleted",
+    "TaskCreated", "TeammateIdle", "UserPromptExpansion", "UserPromptSubmit", "WorktreeCreate",
+    "WorktreeRemove",
+}
+SOURCE_DIRS = ("agents", "assets", "commands", "instructions", "scripts", "skills", "workflows")
+OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
+_GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
+PRIVATE_FILES = (
+    ("TASK-CONTEXT.md", "plan-task, orchestrate, full-review, ship-spec, handoff"),
+    ("hooks/pr_post_guard.py", _GUARD),
+    ("hooks/block-destructive-git.py", _GUARD),
+    ("hooks/pr_code_container.py", "full-review, review-pr, blast-radius isolation guard"),
+    ("evals/stage.sh", "learn-from-prs Tier 3 staging"),
+    ("skills/claude-sync/SKILL.md", "learn-from-prs remote push"),
+)
+HOME_REF = re.compile(r"\$HOME(?![A-Za-z0-9_])|\$\{HOME\}")
+SHELL_TOKEN = re.compile(
+    r"(?P<space>[ \t]+)|(?P<or>\|\|)|'(?P<single>[^']*)'|\"(?P<double>[^\"\\`]*)\""
+    rf"|(?P<home>{HOME_REF.pattern})"
+    r"|(?P<plain>[^ \t\n'\"\\`$;&|<>()*?\[\]{}]+)"
+)
+
+
+def hook_commands(script: str) -> tuple[str, str]:
+    path = shlex.quote(str(REPO / "scripts" / script))
+    # A missing script must not exit 2: Claude Code reads that as "block every prompt".
+    return f"test ! -f {path} || python3 {path}", f"python3 {path}"
+
+
+def shell_words(command: str) -> list[str | None] | None:
+    words: list[str | None] = []
+    word = None
+    command, pos = command.strip(), 0
+    if "\0" in command:
+        return None
+    while True:
+        m = SHELL_TOKEN.match(command, pos)
+        if pos < len(command) and not m:
+            return None
+        kind = m.lastgroup if m else None
+        if kind in (None, "space", "or"):
+            if word is not None:
+                if "\0" in word:
+                    if not word.startswith("\0/") or word.count("\0") > 1:
+                        return None
+                    word = str(HOME) + word[1:]
+                words.append(word)
+                word = None
+            if kind == "or":
+                words.append(None)
+            if not m:
+                return words
+        else:
+            text = m[kind]
+            if kind == "home":
+                text = "\0"
+            elif kind == "double":
+                text = HOME_REF.sub("\0", text)
+                if "$" in text:
+                    return None
+            elif kind == "plain" and word is None and text[0] in "~#":
+                if not text.startswith("~/"):
+                    return None
+                text = "\0" + text[1:]
+            word = (word or "") + text
+        pos = m.end()
+
+
+def matcher_matches(matcher: object, names: tuple[str, ...]) -> set[str] | None:
+    """Which of names a hook matcher fires on; None when Python cannot tell.
+
+    https://code.claude.com/docs/en/hooks: empty or "*" matches all, a plain matcher lists
+    exact names, and anything else is an unanchored regular expression.
+    """
+    if matcher in (None, "", "*"):
+        return set(names)
+    if not isinstance(matcher, str):
+        return set()
+    if re.fullmatch(r"[\w\- ,|]+", matcher, re.ASCII):
+        listed = {item.strip() for item in re.split(r"[|,]", matcher)}
+        return listed & set(names)
+
+    def give_up(*_):
+        raise TimeoutError
+
+    # Short names do not bound backtracking: "((((.*)*)*)*)*x" runs for minutes on "startup".
+    previous = signal.signal(signal.SIGALRM, give_up)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            # Python's re stands in for JavaScript's; the dialects differ at the edges.
+            return {name for name in names if re.search(matcher, name)}
+    except (re.error, OverflowError, RecursionError, TimeoutError):
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def may_launch(path: str, args: list[str], access: int) -> bool:
+    if not args:
+        return False
+    opaque = access == os.X_OK and not has_shebang(path)
+    return opaque or any("/" in arg or not arg.startswith("-") for arg in args)
+
+
+def has_shebang(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def hook_target(command: str) -> tuple[str, int, list[str]] | None:
+    words = shell_words(command)
+    if not words:
+        return None
+    if None in words:
+        if (
+            len(words) == 7
+            and words[:3] == ["test", "!", "-f"]
+            and words[4:6] == [None, "python3"]
+            and words[3] == words[6]
+            and words[6]
+            and words[6].startswith("/")
+        ):
+            return words[6], os.R_OK, []
+        return None
+    env = words[0] == "/usr/bin/env"
+    if env:
+        words = words[1:]
+    if not words:
+        return None
+    program = words[0]
+    if re.fullmatch(r"python(3(\.\d+)?)?|bash|sh|zsh", os.path.basename(program)) and (
+        program.startswith("/") or "/" not in program
+    ):
+        if "/" in program and not (os.path.isfile(program) and os.access(program, os.X_OK)):
+            return program, os.X_OK, []
+        if len(words) > 1 and words[1].startswith("/"):
+            return words[1], os.R_OK, words[2:]
+        return None
+    if not env and program.startswith("/"):
+        return program, os.X_OK, words[1:]
+    return None
+
+
+def under(path: Path, dirs: list[Path]) -> bool:
+    return any(path.is_relative_to(d) for d in dirs)
+
+
+def broken_link(path: Path) -> str | None:
+    if not os.path.islink(path):
+        return None
+    try:
+        os.stat(path)
+    except OSError as e:
+        return {
+            errno.ENOENT: "dangling", errno.ENOTDIR: "dangling", errno.ELOOP: "looping",
+        }.get(e.errno)
+    return None
+
+
+def dir_problem(path: Path) -> str | None:
+    if os.path.exists(path) and not os.path.isdir(path):
+        return "not a directory"
+    return broken_link(path)
+
+
+def other_checkout(path: Path, source: str) -> Path | None:
+    real = Path(os.path.realpath(path))
+    for root in (real, *real.parents):
+        if os.path.isdir(root / source) and is_checkout(root):
+            return None if os.path.samefile(root, REPO) else root
+    return None
+
+
+def leads_into_checkout(path: Path, source: str, below: Path = Path()) -> Path | None:
+    """other_checkout, except for HOME's own folders when HOME itself lies in that checkout.
+
+    below is the rest of a longer path, judged as if it held no links of its own.
+    """
+    checkout = other_checkout(path, source)
+    home, base = Path(os.path.realpath(HOME)), Path(os.path.realpath(path))
+    real = base / below
+    if not checkout or not home.is_relative_to(checkout) or not real.is_relative_to(home):
+        return checkout
+    if below.parts and home.is_relative_to(base):
+        return None  # path only leads to HOME; the rest of it leads into the sources
+    in_home, in_checkout = real.relative_to(home).parts, real.relative_to(checkout).parts
+    if in_home and in_home[0].startswith("."):
+        return None
+    if not in_checkout or in_checkout[0] in SOURCE_DIRS:
+        return checkout
+    # By identity: on a case-insensitive disk, Skills is skills.
+    top = checkout / in_checkout[0]
+    sources = (checkout / name for name in SOURCE_DIRS)
+    same = (os.path.exists(p) and os.path.samefile(p, top) for p in sources)
+    return checkout if os.path.exists(top) and any(same) else None
+
+
+def is_checkout(root: Path) -> bool:
+    script = root / "scripts" / "sync.py"
+    try:
+        if not stat.S_ISREG(os.stat(script).st_mode):
+            return False
+        with open(script, "rb") as f:
+            return b"multi-harness sync for dot-agents" in f.read(500)
+    except OSError:
+        return False
+
 
 class Syncer:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
+        self.foreign: list[Path] = []
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -90,8 +326,13 @@ class Syncer:
                 raise
         return True
 
+    @staticmethod
+    def is_stale(link: Path) -> bool:
+        target = link.resolve()
+        return target.is_relative_to(REPO) and not target.exists()
+
     def _prune_links(self, d: Path):
-        if not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
+        if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
             return
         try:
             entries = list(d.iterdir())
@@ -103,34 +344,37 @@ class Syncer:
         for p in entries:
             if not self._can_inspect(p) or not p.is_symlink():
                 continue
-            target = p.resolve()
-            if target.is_relative_to(REPO) and not target.exists():
+            if self.is_stale(p):
                 if self.dry_run:
                     self.log(f"  [dry-run] unlink stale {p}")
                 else:
                     p.unlink()
                     self.log(f"  unlink stale {p}")
 
+    @staticmethod
+    def same_entry(dst: Path, src: Path) -> bool:
+        if dst.name != src.name:
+            return False
+        try:
+            if dst.parent.samefile(src.parent):
+                return True
+            src_stat, dst_stat = src.lstat(), dst.lstat()
+            return os.path.samestat(src_stat, dst_stat) and (
+                stat.S_ISDIR(src_stat.st_mode) or src_stat.st_nlink == 1
+            )
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            if e.errno != errno.ELOOP:
+                raise
+            return False
+
     def ensure_symlink(self, dst: Path, src: Path):
-        if not self._can_inspect(dst):
+        if under(dst, self.foreign) or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
-        if old == src:
+        if old == src or self.same_entry(dst, src):
             return
-        if dst.name == src.name:
-            try:
-                if dst.parent.samefile(src.parent):
-                    return
-                src_stat, dst_stat = src.lstat(), dst.lstat()
-                if os.path.samestat(src_stat, dst_stat) and (
-                    stat.S_ISDIR(src_stat.st_mode) or src_stat.st_nlink == 1
-                ):
-                    return
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                if e.errno != errno.ELOOP:
-                    raise
         if old is not None:
             if self.dry_run:
                 self.log(f"  [dry-run] relink {dst} (was -> {old}) -> {src}")
@@ -147,6 +391,8 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
+        if under(dst, self.foreign):
+            return
         target = dst.resolve() if dst.is_symlink() else dst
         if target.exists() and target.is_file() and target.read_text() == content:
             return
@@ -194,12 +440,156 @@ class Syncer:
     def json_configs(self, harness: str) -> list[Path]:
         """JSON files a harness reads; validated before any harness writes."""
         return {
-            "antigravity": [HOME / ".gemini" / "config" / "skills.json"],
-            "claude": [self.claude_json_path(), self.claude_dir() / "settings.json"],
-            "codex": [],
-            "pi": [self.pi_dir() / "mcp.json"],
-            "opencode": [HOME / ".config" / "opencode" / "opencode.json"],
-        }[harness]
+            "antigravity": lambda: [HOME / ".gemini" / "config" / "skills.json"],
+            "claude": lambda: [self.claude_json_path(), self.claude_dir() / "settings.json"],
+            "codex": list,
+            "pi": lambda: [self.pi_dir() / "mcp.json"],
+            "opencode": lambda: [HOME / ".config" / "opencode" / "opencode.json"],
+        }[harness]()
+
+    def root(self, harness: str) -> Path:
+        return {
+            "antigravity": lambda: HOME / ".agents",
+            "claude": self.claude_dir,
+            "codex": lambda: self._config_dir("CODEX_HOME", HOME / ".codex"),
+            "pi": self.pi_dir,
+            "opencode": lambda: HOME / ".config" / "opencode",
+        }[harness]()
+
+    def dir_links(self, harness: str) -> dict[Path, list[tuple[Path, Path]]]:
+        sources = {"skills": self.list_skills()}
+        if harness in ("claude", "opencode"):
+            sources["commands"] = self.list_md("commands")
+        if harness == "claude":
+            sources["agents"] = self.list_md("agents")
+            sources["workflows"] = sorted((REPO / "workflows").glob("*.js"))
+        root = self.root(harness)
+        return {root / sub: [(root / sub / s.name, s) for s in found] for sub, found in sources.items()}
+
+    def file_links(self, harness: str) -> list[tuple[Path, Path]]:
+        if harness == "antigravity":
+            return []
+        root = self.root(harness)
+        instructions = REPO / "instructions"
+        if harness == "claude":
+            names = ("CLAUDE.md", "AGENTS.md", "REVIEW.md", "RTK.md")
+            return [(root / n, instructions / n) for n in names if (instructions / n).is_file()]
+        links = [(root / "AGENTS.md", instructions / "AGENTS.md")]
+        if harness == "pi":
+            links.append((root / "prompts", REPO / "commands"))
+        return links
+
+    def remedy(self, harness: str, path: Path) -> str:
+        if os.path.islink(path):
+            return "fix or remove that link"
+        var = OVERRIDES.get(harness)
+        if var and os.environ.get(var) and path == self.root(harness):
+            return "fix or remove that override"
+        return "move that file" if dir_problem(path) else "move that directory"
+
+    def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
+        root = self.root(harness)
+        var = OVERRIDES.get(harness)
+        override = var and os.environ.get(var)
+        dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
+        if harness == "antigravity":
+            plugin = self.agy_plugin_dir()
+            skills = plugin / "skills"
+            dirs += [
+                (plugin, "instructions"),
+                (plugin / "rules", "instructions"),
+                (skills, "commands"),
+                *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
+                (plugin / "agents", "agents"),
+            ]
+        blocked: list[tuple[Path, Path, str]] = []
+        for d, source in dirs:
+            for p in (*reversed(d.parents), d):
+                if reason := dir_problem(p):
+                    found = (p, p, reason)
+                    break
+            else:
+                checkout = leads_into_checkout(d, source)
+                if not checkout:
+                    continue
+                links = [p for p in (*reversed(d.parents), d)
+                         if os.path.islink(p) and not HOME.is_relative_to(p)]
+                blame = next((p for p in links
+                              if leads_into_checkout(p, source, d.relative_to(p))), None)
+                if blame is None and override and any(
+                        leads_into_checkout(root, s) for s in ("instructions", source)):
+                    blame = root
+                elif blame is None:
+                    around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
+                    blame = links[-1] if around_home and links else d
+                how = "linked to" if os.path.islink(blame) else "part of"
+                found = (root if blame == root else d, blame, f"{how} another checkout")
+            if not under(found[0], [b for b, _, _ in blocked]):
+                blocked.append(found)
+        return blocked
+
+    def _link(self, links: list[tuple[Path, Path]]):
+        for dst, src in links:
+            self.ensure_symlink(dst, src)
+
+    def _is_broken_link(self, link: Path) -> bool:
+        # Before 3.14 these Path methods raise on an unreadable directory: a real sync stops
+        # on that, preview and doctor carry on and report it.
+        if self.dry_run:
+            return os.path.islink(link) and not os.path.exists(link)
+        return link.is_symlink() and not link.exists()
+
+    def pi_old_roots(self) -> set[Path]:
+        roots = set()
+        for sk in self.list_skills():
+            link = self.pi_dir() / "skills" / sk.name
+            if self._is_broken_link(link):
+                target = Path(os.readlink(link))
+                if (
+                    target.is_absolute()
+                    and target.name == sk.name
+                    and target.parent.name == "skills"
+                ):
+                    roots.add(target.parent.parent)
+        return roots
+
+    def pi_relocated(self, dst: Path, src: Path, old_roots: set[Path]) -> bool:
+        return (
+            self._is_broken_link(dst)
+            and any(Path(os.readlink(dst)) == root / src.relative_to(REPO) for root in old_roots)
+        )
+
+    @staticmethod
+    def harness_mcp(harness: str, servers: dict) -> dict:
+        if harness == "antigravity":
+            clean = {
+                name: {k: v for k, v in spec.items() if k in AGY_ALLOWED_MCP_KEYS}
+                for name, spec in servers.items()
+            }
+            return {name: spec for name, spec in clean.items() if spec}
+        if harness == "pi":
+            keys = ("command", "args", "env", "url", "headers")
+            return {
+                name: {k: v for k, v in spec.items() if k in keys} for name, spec in servers.items()
+            }
+        if harness == "opencode":
+            shaped = {}
+            for name, spec in servers.items():
+                if "url" in spec:
+                    entry = {"type": "remote", "url": spec["url"]}
+                else:
+                    cmd_list = [spec["command"]] + list(spec.get("args", []))
+                    entry = {"type": "local", "command": cmd_list}
+                    if "env" in spec:
+                        entry["environment"] = spec["env"]
+                shaped[name] = entry
+            return shaped
+        return servers
+
+    def agy_agent(self, path: Path) -> tuple[str, bool, dict[str, str], str]:
+        fm, body = self.split_frontmatter(path.read_text())
+        name = fm.get("name") or path.stem
+        return name, bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)), fm, body
 
     def claude_dir(self) -> Path:
         return self._config_dir("CLAUDE_CONFIG_DIR", HOME / ".claude")
@@ -212,6 +602,10 @@ class Syncer:
 
     def pi_dir(self) -> Path:
         return self._config_dir("PI_CODING_AGENT_DIR", HOME / ".pi" / "agent")
+
+    @staticmethod
+    def agy_plugin_dir() -> Path:
+        return HOME / ".gemini" / "config" / "plugins" / "dot-agents"
 
     @staticmethod
     def _config_dir(env: str, default: Path) -> Path:
@@ -270,10 +664,9 @@ class Syncer:
         # discovers symlinks there, whereas plugin skills/ ignores symlinks and
         # ~/.gemini/config/skills.json entries are not loaded). Also clean up any
         # legacy skills.json entry pointing to this repo.
-        agents_skills_dir = HOME / ".agents" / "skills"
-        for sk in self.list_skills():
-            self.ensure_symlink(agents_skills_dir / sk.name, sk)
-        self._prune_links(agents_skills_dir)
+        for d, links in self.dir_links("antigravity").items():
+            self._link(links)
+            self._prune_links(d)
 
         skills_json_path = cfg_dir / "skills.json"
         if skills_json_path.is_file():
@@ -296,23 +689,11 @@ class Syncer:
                     self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
-        plugin_dir = cfg_dir / "plugins" / "dot-agents"
-        self.write_json(
-            plugin_dir / "plugin.json",
-            {
-                "name": "dot-agents",
-                "displayName": "Dot Agents",
-                "version": "1.0.0",
-                "description": "Synced commands, subagents, instructions, and MCP servers from dot-agents.",
-            },
-        )
+        plugin_dir = self.agy_plugin_dir()
+        self.write_json(plugin_dir / "plugin.json", AGY_PLUGIN)
 
         # 1c. mcp_config.json
-        agy_servers = {}
-        for name, spec in self.load_canonical_mcp().items():
-            clean = {k: v for k, v in spec.items() if k in AGY_ALLOWED_MCP_KEYS}
-            if clean:
-                agy_servers[name] = clean
+        agy_servers = self.harness_mcp("antigravity", self.load_canonical_mcp())
         self.write_json(plugin_dir / "mcp_config.json", {"mcpServers": agy_servers})
 
         # 1d. rules/AGENTS.md (always_on AGENTS.md + on-demand pointer to REVIEW.md)
@@ -362,7 +743,7 @@ class Syncer:
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
         # Clean up removed commands (or legacy symlinks) from plugin skills/
-        if cmd_skills_dir.is_dir():
+        if not under(cmd_skills_dir, self.foreign) and cmd_skills_dir.is_dir():
             for existing in cmd_skills_dir.iterdir():
                 if existing.name not in expected_cmds:
                     if existing.is_symlink():
@@ -381,9 +762,8 @@ class Syncer:
         agents_dir = plugin_dir / "agents"
         expected_agents = set()
         for ag_path in self.list_md("agents"):
-            fm, body = self.split_frontmatter(ag_path.read_text())
-            ag_name = fm.get("name") or ag_path.stem
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", ag_name):
+            ag_name, usable, fm, body = self.agy_agent(ag_path)
+            if not usable:
                 print(
                     f"  WARNING: skipping agent {ag_path.name}: invalid name {ag_name!r}",
                     file=sys.stderr,
@@ -414,7 +794,7 @@ class Syncer:
             )
             self.write_text(agents_dir / f"{ag_name}.md", ag_md)
 
-        if agents_dir.is_dir():
+        if not under(agents_dir, self.foreign) and agents_dir.is_dir():
             for existing in agents_dir.iterdir():
                 if existing.name not in expected_agents:
                     if self.dry_run:
@@ -429,20 +809,12 @@ class Syncer:
     def sync_claude(self):
         self.log("[claude]")
         cdir = self.claude_dir()
-        for sk in self.list_skills():
-            self.ensure_symlink(cdir / "skills" / sk.name, sk)
-        for cmd in self.list_md("commands"):
-            self.ensure_symlink(cdir / "commands" / cmd.name, cmd)
-        for ag in self.list_md("agents"):
-            self.ensure_symlink(cdir / "agents" / ag.name, ag)
-        for wf in sorted((REPO / "workflows").glob("*.js")):
-            self.ensure_symlink(cdir / "workflows" / wf.name, wf)
-        for d in (cdir / "skills", cdir / "commands", cdir / "agents", cdir / "workflows"):
+        dirs = self.dir_links("claude")
+        for links in dirs.values():
+            self._link(links)
+        for d in dirs:
             self._prune_links(d)
-        for inst in ["CLAUDE.md", "AGENTS.md", "REVIEW.md", "RTK.md"]:
-            src = REPO / "instructions" / inst
-            if src.is_file():
-                self.ensure_symlink(cdir / inst, src)
+        self._link(self.file_links("claude"))
 
         # Merge MCP servers into .claude.json without touching other keys
         cjson_path = self.claude_json_path()
@@ -451,7 +823,7 @@ class Syncer:
         if not isinstance(servers, dict):
             servers = {}
         changed = False
-        for name, spec in self.load_canonical_mcp().items():
+        for name, spec in self.harness_mcp("claude", self.load_canonical_mcp()).items():
             if servers.get(name) != spec:
                 servers[name] = spec
                 changed = True
@@ -464,18 +836,11 @@ class Syncer:
         settings = self.load_json(settings_path)
         hooks = settings.setdefault("hooks", {})
         added = False
-        for script, event, matcher in (
-            ("git_identity_hook.py", "SessionStart", None),
-            ("git_identity_hook.py", "PreToolUse", "Bash"),
-            ("address_review_post_hook.py", "PreToolUse", "Bash"),
-            ("secret_mention_hook.py", "UserPromptSubmit", None),
-        ):
-            path = shlex.quote(str(REPO / "scripts" / script))
-            # A missing script must not exit 2: Claude Code reads that as "block every prompt".
-            cmd = f"test ! -f {path} || python3 {path}"
+        for script, event, matcher, _ in CLAUDE_HOOKS:
+            cmd, legacy = hook_commands(script)
             entries = hooks.setdefault(event, [])
             kept = [e for e in entries
-                    if not any(h.get("command") == f"python3 {path}" for h in e.get("hooks", []))]
+                    if not any(h.get("command") == legacy for h in e.get("hooks", []))]
             if len(kept) != len(entries):
                 entries[:], added = kept, True
             if any(h.get("command") == cmd for e in entries for h in e.get("hooks", [])):
@@ -493,11 +858,10 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_codex(self):
         self.log("[codex]")
-        xdir = self._config_dir("CODEX_HOME", HOME / ".codex")
-        for sk in self.list_skills():
-            self.ensure_symlink(xdir / "skills" / sk.name, sk)
-        self._prune_links(xdir / "skills")
-        self.ensure_symlink(xdir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
+        for d, links in self.dir_links("codex").items():
+            self._link(links)
+            self._prune_links(d)
+        self._link(self.file_links("codex"))
 
     # ------------------------------------------------------------------
     # 4. Pi
@@ -505,33 +869,13 @@ class Syncer:
     def sync_pi(self):
         self.log("[pi]")
         pdir = self.pi_dir()
-        skills = self.list_skills()
-        old_roots = set()
-        for sk in skills:
-            link = pdir / "skills" / sk.name
-            if link.is_symlink() and not link.exists():
-                target = Path(os.readlink(link))
-                if (
-                    target.is_absolute()
-                    and target.name == sk.name
-                    and target.parent.name == "skills"
-                ):
-                    old_roots.add(target.parent.parent)
-        for sk in skills:
-            self.ensure_symlink(pdir / "skills" / sk.name, sk)
-        self._prune_links(pdir / "skills")
+        old_roots = self.pi_old_roots()
+        for d, links in self.dir_links("pi").items():
+            self._link(links)
+            self._prune_links(d)
         # Keep AGENTS.md and prompts links for fresh machines too.
-        for name, relative in (
-            ("AGENTS.md", Path("instructions/AGENTS.md")),
-            ("prompts", Path("commands")),
-        ):
-            dst = pdir / name
-            src = REPO / relative
-            if (
-                dst.is_symlink()
-                and not dst.exists()
-                and any(Path(os.readlink(dst)) == root / relative for root in old_roots)
-            ):
+        for dst, src in self.file_links("pi"):
+            if self.pi_relocated(dst, src, old_roots):
                 self.ensure_symlink(dst, src)
             elif dst.exists() or dst.is_symlink():
                 if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
@@ -552,8 +896,7 @@ class Syncer:
                 if isinstance(spec, dict) and ("command" in spec or "url" in spec):
                     servers[name] = pmcp.pop(name)
                     changed = True
-        for name, spec in self.load_canonical_mcp().items():
-            pi_spec = {k: v for k, v in spec.items() if k in ("command", "args", "env", "url", "headers")}
+        for name, pi_spec in self.harness_mcp("pi", self.load_canonical_mcp()).items():
             if servers.get(name) != pi_spec:
                 servers[name] = pi_spec
                 changed = True
@@ -566,13 +909,12 @@ class Syncer:
     # ------------------------------------------------------------------
     def sync_opencode(self):
         self.log("[opencode]")
-        odir = HOME / ".config" / "opencode"
-        for sk in self.list_skills():
-            self.ensure_symlink(odir / "skills" / sk.name, sk)
-        for cmd in self.list_md("commands"):
-            self.ensure_symlink(odir / "commands" / cmd.name, cmd)
-        self.ensure_symlink(odir / "AGENTS.md", REPO / "instructions" / "AGENTS.md")
-        for d in (odir / "skills", odir / "commands"):
+        odir = self.root("opencode")
+        dirs = self.dir_links("opencode")
+        for links in dirs.values():
+            self._link(links)
+        self._link(self.file_links("opencode"))
+        for d in dirs:
             self._prune_links(d)
 
         oc_path = odir / "opencode.json"
@@ -598,14 +940,7 @@ class Syncer:
                 servers[name] = entry
                 del mcp[name]
                 changed = True
-        for name, spec in self.load_canonical_mcp().items():
-            if "url" in spec:
-                entry = {"type": "remote", "url": spec["url"]}
-            else:
-                cmd_list = [spec["command"]] + list(spec.get("args", []))
-                entry = {"type": "local", "command": cmd_list}
-                if "env" in spec:
-                    entry["environment"] = spec["env"]
+        for name, entry in self.harness_mcp("opencode", self.load_canonical_mcp()).items():
             if servers.get(name) != entry:
                 servers[name] = entry
                 changed = True
@@ -615,9 +950,567 @@ class Syncer:
             self.write_json(oc_path, oc)
 
 
+def printable(name: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in name)
+
+
+def os_reason(e: OSError) -> str:
+    if e.errno == errno.ELOOP:
+        return "looping"
+    if isinstance(e, (PermissionError, NotADirectoryError)):
+        return "inaccessible"
+    raise e
+
+
+def file_problem(path: Path, *, directory: bool = False) -> str | None:
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return os_reason(e)
+    if not (stat.S_ISDIR if directory else stat.S_ISREG)(mode):
+        return "not a regular file"
+    return None if os.access(path, os.R_OK) else "unreadable"
+
+
+def link_problem(dst: Path, src: Path) -> str | None:
+    try:
+        mode = dst.lstat().st_mode
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return os_reason(e)
+    try:
+        dst.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return "dangling"
+    except OSError as e:
+        return os_reason(e)
+    if not (Syncer.same_entry(dst, src) or (stat.S_ISLNK(mode) and dst.resolve() == src.resolve())):
+        return "wrong target"
+    leaf = dst / "SKILL.md" if src.parent == REPO / "skills" else dst
+    problem = file_problem(leaf, directory=leaf == dst and src.is_dir())
+    return {"unreadable": "inaccessible", "not a regular file": "wrong target"}.get(problem, problem)
+
+
+def read_json_object(path: Path) -> tuple[dict | None, str | None]:
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None, "not a regular file"
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "missing"
+    except OSError as e:
+        return None, "looping" if e.errno == errno.ELOOP else "unreadable"
+    except (ValueError, RecursionError):
+        return None, "invalid JSON"
+    return (data, None) if isinstance(data, dict) else (None, "wrong type")
+
+
+class Doctor:
+    def __init__(self):
+        self.syncer = Syncer(dry_run=True)
+        self.findings: list[str] = []
+        self.blocked: list[Path] = []
+
+    def add(self, level: str, harness: str, text: str):
+        self.findings.append(f"{level} {harness}: {text}")
+
+    def run(self, targets: list[str]) -> int:
+        for h in targets:
+            try:
+                self.check(h)
+            except (OSError, ValueError, RuntimeError):
+                var = OVERRIDES.get(h)
+                hint = f"; check that {var} is a usable path" if var and os.environ.get(var) else ""
+                self.add("ERROR", h, f"check — could not inspect this harness{hint}")
+        sys.stdout.reconfigure(errors="replace")
+        for line in self.findings:
+            print(line)
+        return int(any(line.startswith("ERROR ") for line in self.findings))
+
+    def check(self, h: str):
+        self.blocked = []
+        try:
+            installed = self.check_install(h)
+            if h == "claude":
+                self.check_claude(installed)
+            elif h != "codex":
+                self.check_configs(h, installed)
+        finally:
+            if h == "claude":
+                self.check_private()
+
+    @staticmethod
+    def preview(h: str) -> str:
+        return f"preview ./sync.sh --dry-run --only {h}, then ./sync.sh --only {h}"
+
+    def check_install(self, h: str) -> bool:
+        s = self.syncer
+        root = s.root(h)
+        blocked = s.blocked_dirs(h)
+        self.blocked = [d for d, _, _ in blocked]
+        for path, reason in dict.fromkeys((path, reason) for _, path, reason in blocked):
+            self.add(
+                "ERROR", h,
+                f"managed links — {reason}: {self.dir_label(h, path)}; "
+                f"{s.remedy(h, path)} first, then {self.preview(h)}",
+            )
+        dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
+        files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
+        unusable = False
+        if h == "pi":
+            old_roots = s.pi_old_roots()
+            managed = []
+            for dst, src in files:
+                if (
+                    os.path.lexists(dst)
+                    and os.path.realpath(dst) != os.path.realpath(src)
+                    and not s.pi_relocated(dst, src, old_roots)
+                    and not s.same_entry(dst, src)
+                ):
+                    reason = broken_link(dst)
+                    fix = "fix or remove that link"
+                    if not reason and not os.access(dst, os.R_OK):
+                        reason, fix = "inaccessible", "fix the permissions on the way there"
+                    unusable = unusable or bool(reason)
+                    step = f"{fix} first, then {self.preview(h)}"
+                    if reason == "dangling" and s.is_stale(dst):
+                        self.add("ERROR", h, f"managed links — {reason}: {dst.name}; {step}")
+                    elif reason:
+                        self.add("WARN", h, f"{dst.name} — user-owned, but {reason}; {step}")
+                    else:
+                        self.add("WARN", h, f"{dst.name} — user-owned, not checked")
+                else:
+                    managed.append((dst, src))
+            files = managed
+        links = [*(pair for pairs in dirs.values() for pair in pairs), *files]
+        problems: dict[str, list[str]] = {}
+        for dst, src in links:
+            if reason := link_problem(dst, src):
+                problems.setdefault(reason, []).append(dst.relative_to(root).as_posix())
+
+        generated, broken, unchecked = [], {}, False
+        if h == "antigravity":
+            plugin = s.agy_plugin_dir()
+            agents = []
+            for path in s.list_md("agents"):
+                try:
+                    name, usable, *_ = s.agy_agent(path)
+                except (OSError, ValueError):
+                    unchecked = True
+                    self.add(
+                        "ERROR", h,
+                        "generated plugin — unreadable in this checkout: "
+                        f"agents/{printable(path.name)}; fix that file",
+                    )
+                    continue
+                if usable:
+                    agents.append(f"agents/{name}.md")
+            generated = [
+                "plugin.json",
+                "mcp_config.json",
+                "rules/AGENTS.md",
+                *(f"skills/{cmd.stem}/SKILL.md" for cmd in s.list_md("commands")),
+                *agents,
+            ]
+            total = len(generated)
+            generated = [item for item in generated if not self.hidden(plugin / item)]
+            unchecked = unchecked or len(generated) < total
+            for item in generated:
+                if reason := file_problem(plugin / item):
+                    reason = "unreadable" if reason == "inaccessible" else reason
+                    broken.setdefault(reason, []).append(item)
+
+        missing = len(problems.get("missing", [])) + len(broken.get("missing", []))
+        installed = missing < len(links) + len(generated)
+        if not installed and not blocked:
+            self.add("ERROR", h, f"not installed — run ./sync.sh --only {h}")
+            return False
+
+        for d, pairs in dirs.items():
+            expected = {dst.name for dst, _ in pairs}
+            try:
+                entries = sorted(d.iterdir())
+            except PermissionError:
+                problems.setdefault("inaccessible", []).append(d.name)
+                continue
+            except FileNotFoundError:
+                continue
+            for entry in entries:
+                if entry.name in expected:
+                    continue
+                try:
+                    if entry.is_symlink() and s.is_stale(entry):
+                        problems.setdefault("stale", []).append(f"{d.name}/{printable(entry.name)}")
+                except PermissionError:
+                    problems.setdefault("inaccessible", []).append(f"{d.name}/{printable(entry.name)}")
+                except (OSError, RuntimeError):
+                    continue
+
+        for reason, items in problems.items():
+            step = self.preview(h)
+            if reason in ("inaccessible", "looping"):
+                step = f"fix the permissions or links on the way there, then {step}"
+            self.add("ERROR", h, f"managed links — {reason}: {', '.join(items)}; {step}")
+        if not problems and not blocked and not unusable:
+            self.add("PASS", h, "managed links")
+        for reason, items in broken.items():
+            step = self.preview(h)
+            if reason != "missing":
+                step = f"fix access or move these aside, then {step}"
+            self.add("ERROR", h, f"generated plugin — {reason}: {', '.join(items)}; {step}")
+        if h == "antigravity" and not broken and not unchecked:
+            self.add("PASS", h, "generated plugin")
+        return installed
+
+    def hidden(self, path: Path) -> bool:
+        return under(path, self.blocked)
+
+    def dir_label(self, h: str, d: Path) -> str:
+        root = self.syncer.root(h)
+        if d != root and d.is_relative_to(root):
+            return d.relative_to(root).as_posix()
+        var = OVERRIDES.get(h)
+        if var and os.environ.get(var) and root.is_relative_to(d):
+            return f"${var}" if d == root else f"a parent of ${var}"
+        return "~" if HOME.is_relative_to(d) else f"~/{d.relative_to(HOME).as_posix()}"
+
+    def config_error(self, h: str, label: str, problem: str, step: str | None = None):
+        if step is None:
+            resync = f"./sync.sh --only {h}"
+            if problem == "missing":
+                step = self.preview(h)
+            elif problem == "not a regular file":
+                step = f"move it aside, then {resync}"
+            elif problem == "unreadable":
+                step = f"restore read access to {label}, then {resync}"
+            elif problem == "looping":
+                step = f"fix or remove that link, then {resync}"
+            else:
+                step = f"fix {label} first, then {resync}"
+        self.add("ERROR", h, f"config — {label} {problem}; {step}")
+
+    @staticmethod
+    def config_label(h: str, path: Path) -> str:
+        var = OVERRIDES.get(h)
+        if var and os.environ.get(var):
+            return f"${var}/{path.name}"
+        return f"~/{path.relative_to(HOME).as_posix()}"
+
+    def read_config(self, h: str, path: Path, label: str, *, required: bool) -> dict | None:
+        if self.hidden(path):
+            return None
+        data, problem = read_json_object(path)
+        if problem and (required or problem != "missing"):
+            self.config_error(h, label, problem)
+        return data
+
+    def canonical_mcp(self, h: str) -> dict | None:
+        data, problem = read_json_object(REPO / "mcp.json")
+        if data is not None:
+            servers = data.get("mcpServers", {})
+            if isinstance(servers, dict) and all(
+                isinstance(spec, dict)
+                and isinstance(spec.get("url" if "url" in spec else "command"), str)
+                and isinstance(spec.get("args", []), list)
+                and isinstance(spec.get("env", {}), dict)
+                for spec in servers.values()
+            ):
+                return self.syncer.harness_mcp(h, servers)
+            problem = "wrong type"
+        step = "restore" if problem == "missing" else "fix"
+        self.config_error(h, "mcp.json", problem, f"{step} mcp.json in this checkout")
+        return None
+
+    def check_mcp(self, h: str, data: dict, label: str, expected: dict | None, step: str | None = None):
+        for key in ("mcp", "servers") if h == "opencode" else ("mcpServers",):
+            data = data.get(key, {})
+            if not isinstance(data, dict):
+                self.config_error(h, label, "wrong type", step)
+                return
+        if expected is None:
+            return
+        if h == "antigravity":
+            stale = any(not isinstance(data.get(name), dict) for name in expected)
+        else:
+            stale = any(data.get(name) != spec for name, spec in expected.items())
+        if stale:
+            self.config_error(h, label, "managed MCP entries missing or out of date", self.preview(h))
+
+    def config_passed(self, h: str, before: int, installed: bool, *paths: Path):
+        if installed and len(self.findings) == before and not any(map(self.hidden, paths)):
+            self.add("PASS", h, "config")
+
+    def check_configs(self, h: str, installed: bool):
+        before = len(self.findings)
+        expected = self.canonical_mcp(h)
+        (path,) = self.syncer.json_configs(h)
+        label = self.config_label(h, path)
+        if h == "antigravity":
+            self.read_config(h, path, label, required=False)
+            plugin = self.syncer.agy_plugin_dir()
+            for name in ("plugin.json", "mcp_config.json"):
+                if self.hidden(plugin / name) or file_problem(plugin / name):
+                    continue
+                label = self.config_label(h, plugin / name)
+                step = f"move it aside, then ./sync.sh --only {h}"
+                data, problem = read_json_object(plugin / name)
+                if data is None:
+                    self.config_error(h, label, problem, step)
+                elif name == "mcp_config.json":
+                    self.check_mcp(h, data, label, expected, step)
+                elif data.get("name") != AGY_PLUGIN["name"] or not all(
+                    isinstance(data.get(key), str) for key in AGY_PLUGIN
+                ):
+                    self.config_error(h, label, "wrong type", step)
+            paths = [path, plugin / "plugin.json", plugin / "mcp_config.json"]
+        else:
+            data = self.read_config(h, path, label, required=installed)
+            if data is not None:
+                self.check_mcp(h, data, label, expected if installed else None)
+            paths = [path]
+        self.config_passed(h, before, installed, *paths)
+
+    def check_claude(self, installed: bool):
+        before = len(self.findings)
+        json_path, settings_path = self.syncer.json_configs("claude")
+        json_label = self.config_label("claude", json_path)
+        label = self.config_label("claude", settings_path)
+        expected = self.canonical_mcp("claude")
+        data = self.read_config("claude", json_path, json_label, required=installed and bool(expected))
+        if data is not None:
+            self.check_mcp("claude", data, json_label, expected if installed else None)
+
+        settings = self.read_config("claude", settings_path, label, required=installed)
+        hooks = {} if settings is None else settings.get("hooks", {})
+        managed_events = {event for _, event, _, _ in CLAUDE_HOOKS}
+        shaped: dict[str, list] = {}
+        bad_events = set() if settings is not None else set(managed_events)
+        if not isinstance(hooks, dict):
+            self.config_error("claude", label, "wrong type")
+            hooks, bad_events = {}, managed_events
+        for n, (event, groups) in enumerate(hooks.items(), 1):
+            name = event if event in PRINTABLE_HOOK_EVENTS else f"event {n}"
+            if isinstance(groups, list) and all(
+                isinstance(group, dict)
+                and isinstance(group.get("hooks", []), list)
+                and all(isinstance(hook, dict) for hook in group.get("hooks", []))
+                for group in groups
+            ):
+                shaped[name] = groups
+            elif event in managed_events:
+                bad_events.add(event)
+                self.config_error("claude", label, f"wrong type ({event})")
+            else:
+                self.add("WARN", "claude", f"config — {label} {name} hooks have the wrong type, not checked")
+        self.config_passed("claude", before, installed, json_path, settings_path)
+
+        disabled = settings is not None and settings.get("disableAllHooks") is True
+        self.check_managed_hooks(installed, shaped, bad_events, label, disabled)
+        self.check_user_hooks(shaped, label)
+
+    def check_managed_hooks(
+        self, installed: bool, shaped: dict, bad_events: set, label: str, disabled: bool
+    ):
+        roles: dict[str, list[tuple[str, str, str | None]]] = {}
+        for script, event, matcher, role in CLAUDE_HOOKS:
+            roles.setdefault(role, []).append((script, event, matcher))
+        for role, registrations in roles.items():
+            errors, unverified, unchecked, registered = [], [], False, False
+            for script, event, matcher in registrations:
+                if event in bad_events:
+                    unchecked = True
+                    continue
+                command = hook_commands(script)[0]
+                found = [
+                    (group.get("matcher"), hook.get("type"), "if" in hook)
+                    for group in shaped.get(event, [])
+                    for hook in group.get("hooks", [])
+                    if hook.get("command") == command
+                ]
+                registered = registered or bool(found)
+                if not installed:
+                    continue
+                edit = f"remove that hook from {label}, then ./sync.sh --only claude"
+                names = (matcher,) if matcher else SESSION_SOURCES if event == "SessionStart" else ("",)
+                no_matcher = event == "UserPromptSubmit"  # it ignores any string
+                usable = [
+                    (matcher_matches("" if no_matcher and isinstance(m, str) else m, names), conditional)
+                    for m, kind, conditional in found
+                    if kind == "command"
+                ]
+                always = set().union(*(hit for hit, conditional in usable if hit and not conditional))
+                ever = set().union(*(hit for hit, _ in usable if hit))
+                if not found:
+                    errors.append(f"not registered ({event}); {self.preview('claude')}")
+                elif not usable:
+                    errors.append(f"wrong hook type ({event}); {edit}")
+                elif always >= set(names):
+                    continue
+                elif ever >= set(names):
+                    # Claude Code evaluates "if" on tool events only and skips the hook elsewhere.
+                    effect = (
+                        "an if condition limits when it runs; check it by hand" if matcher
+                        else f"it never runs with an if condition here; remove the if in {label}"
+                    )
+                    unverified.append(f"not verified ({event}): {effect}")
+                elif any(hit is None for hit, _ in usable):
+                    unverified.append(f"not verified ({event}): check its matcher by hand")
+                else:
+                    errors.append(f"wrong matcher ({event}); {edit}")
+            script = registrations[0][0]
+            if (installed or registered) and file_problem(REPO / "scripts" / script):
+                errors.append(f"restore scripts/{script} (a readable file)")
+            if disabled and (installed or registered):
+                unverified.append(f"hooks are disabled in {label}; remove disableAllHooks")
+            for error in errors:
+                self.add("ERROR", "claude", f"{role} — {error}")
+            for warning in unverified:
+                self.add("WARN", "claude", f"{role} — {warning}")
+            if installed and not errors and not unverified and not unchecked:
+                self.add("PASS", "claude", role)
+
+    def check_user_hooks(self, shaped: dict, label: str):
+        ours = {hook_commands(script)[0] for script, *_ in CLAUDE_HOOKS}
+        for name, groups in shaped.items():
+            for g, group in enumerate(groups, 1):
+                for n, hook in enumerate(group.get("hooks", []), 1):
+                    command = hook.get("command")
+                    if hook.get("type") != "command" or (isinstance(command, str) and command in ours):
+                        continue
+                    where = f"user hook ({label}, {name}, group {g}, hook {n})"
+                    target = None
+                    if isinstance(command, str) and not {"args", "shell"} & hook.keys():
+                        target = hook_target(command)
+                    if target is None:
+                        self.add("WARN", "claude", f"{where} — not verified; check it by hand")
+                        continue
+                    path, access, args = target
+                    try:
+                        ok = stat.S_ISREG(os.stat(path).st_mode) and os.access(path, access)
+                    except (OSError, ValueError):
+                        ok = False
+                    if not ok:
+                        need = " (executable)" if access == os.X_OK else ""
+                        self.add(
+                            "ERROR", "claude",
+                            f"{where} — target missing or unreadable; restore it{need} or edit that entry",
+                        )
+                    elif may_launch(path, args, access):
+                        self.add("WARN", "claude", f"{where} — not verified; check what it launches by hand")
+
+    def check_private(self):
+        base = HOME / ".claude"
+        complete = True
+        for name, features in PRIVATE_FILES:
+            if self.hidden(base / name):
+                complete = False
+            elif file_problem(base / name):
+                complete = False
+                note = ""
+                if name == "hooks/pr_code_container.py":
+                    note = "; do not run another author's PR code on the host instead"
+                self.add("WARN", "claude", f"{features} unavailable — supply ~/.claude/{name}{note}")
+        ship = REPO / "commands" / "ship-spec.md"
+        if (
+            os.environ.get("CLAUDE_CONFIG_DIR")
+            and os.path.realpath(self.syncer.claude_dir()) != os.path.realpath(base)
+            and ship.is_file()
+        ):
+            refs = re.findall(r"~/\.claude/((?:commands|skills)/[\w/-]+\.md)", ship.read_text())
+            missing = [f"~/.claude/{ref}" for ref in dict.fromkeys(refs) if file_problem(base / ref)]
+            if missing:
+                complete = False
+                self.add(
+                    "WARN", "claude",
+                    f"ship-spec unavailable — supply {', '.join(missing)} "
+                    "(it reads these literal paths, not $CLAUDE_CONFIG_DIR)",
+                )
+        if complete:
+            self.add("PASS", "claude", "private prerequisites")
+
+
+def git(env: dict[str, str], *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(REPO), *args], env=env, stdout=subprocess.PIPE, text=True, check=check
+    )
+
+
+def git_path(env: dict[str, str], *args: str) -> Path:
+    return REPO / git(env, "rev-parse", *args).stdout.removesuffix("\n")
+
+
+def activate_hooks_unless_customized(env: dict[str, str]):
+    # Fails on an invalid .git, where git would fall through to an enclosing repository.
+    git(env, "rev-parse", "--resolve-git-dir", ".git")
+    if git(env, "rev-parse", "--is-bare-repository").stdout.strip() != "true":
+        top = git_path(env, "--show-toplevel")
+        if not top.samefile(REPO):
+            raise OSError(f"{REPO} is not the top of a Git checkout, git uses {top}")
+    # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
+    hooks = git_path(env, "--git-path", "hooks")
+    if hooks.resolve() == (REPO / ".githooks").resolve():
+        return
+    configured = git(env, "config", "--get", "core.hooksPath", check=False)
+    if configured.returncode not in (0, 1):
+        configured.check_returncode()
+    if configured.returncode == 0 or hooks.is_symlink() or (
+        hooks.exists() and any(not p.name.endswith(".sample") for p in hooks.iterdir())
+    ):
+        print(
+            "WARNING: preserving existing Git hooks; dot-agents hooks not activated",
+            file=sys.stderr,
+        )
+    else:
+        git(env, "config", "--local", "core.hooksPath", ".githooks")
+
+
+def setup_git():
+    try:
+        # Inherited GIT_DIR, GIT_CONFIG_* and the like would redirect git to another repo or config.
+        local_vars = subprocess.run(
+            ["git", "rev-parse", "--local-env-vars"], stdout=subprocess.PIPE, text=True, check=True
+        ).stdout.split()
+        env = {k: v for k, v in os.environ.items() if k not in local_vars}
+        activate_hooks_unless_customized(env)
+    except (subprocess.CalledProcessError, OSError) as e:
+        print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+    # Mirror ~/.config/dot-agents/blocked-patterns into .git/info/blocked-patterns
+    # so sandboxed commits inside the repo still enforce internal-name checks.
+    blocklist_src = Path(
+        os.environ.get(
+            "DOT_AGENTS_BLOCKLIST",
+            str(HOME / ".config" / "dot-agents" / "blocked-patterns"),
+        )
+    ).expanduser()
+    if blocklist_src.is_file():
+        try:
+            common = git_path(env, "--git-common-dir")
+            mirror = common / "info" / "blocked-patterns"
+            content = blocklist_src.read_text()
+            if not mirror.is_file() or mirror.read_text() != content:
+                mirror.parent.mkdir(parents=True, exist_ok=True)
+                mirror.write_text(content)
+                os.chmod(mirror, 0o600)
+        except (subprocess.CalledProcessError, OSError) as e:
+            print(
+                f"  WARNING: could not mirror blocked-patterns into .git/info: {e}",
+                file=sys.stderr,
+            )
+
+
 def main():
     ap = argparse.ArgumentParser(description="Sync dot-agents to local harnesses.")
-    ap.add_argument("-n", "--dry-run", action="store_true", help="Show changes without writing")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("-n", "--dry-run", action="store_true", help="Show changes without writing")
+    mode.add_argument(
+        "--doctor", action="store_true",
+        help="Report installation health and missing private files; changes nothing",
+    )
     ap.add_argument(
         "--only",
         help=f"Comma-separated subset of harnesses ({','.join(ALL_HARNESSES)})",
@@ -634,60 +1527,32 @@ def main():
     if unknown:
         ap.error(f"Unknown harness(es): {', '.join(unknown)}")
 
+    if args.doctor:
+        sys.exit(Doctor().run(list(dict.fromkeys(targets))))
+
     syncer = Syncer(dry_run=args.dry_run)
     # Validate every JSON config up front so a bad file aborts before any write.
     syncer.load_json(REPO / "mcp.json")
     for h in targets:
         for path in syncer.json_configs(h):
             syncer.load_json(path)
+    blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
+    level = "  WARNING" if args.dry_run else "error"
+    for line in dict.fromkeys(
+        f"{level}: {path} is {reason}; {syncer.remedy(h, path)}, then preview and sync"
+        for h, _, path, reason in blocked
+    ):
+        print(line, file=sys.stderr)
+    if blocked and not args.dry_run:
+        raise SystemExit(1)
 
     if not args.dry_run and (REPO / ".git").exists():
-        try:
-            current = subprocess.run(
-                ["git", "-C", str(REPO), "config", "--get", "core.hooksPath"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if current.returncode != 0 or current.stdout.strip() != ".githooks":
-                subprocess.run(
-                    ["git", "-C", str(REPO), "config", "core.hooksPath", ".githooks"],
-                    check=True,
-                )
-        except (subprocess.CalledProcessError, OSError) as e:
-            print(f"error: failed to configure Git hooks: {e}", file=sys.stderr)
-            raise SystemExit(1) from None
-
-        # Mirror ~/.config/dot-agents/blocked-patterns into .git/info/blocked-patterns
-        # so sandboxed commits inside the repo still enforce internal-name checks.
-        blocklist_src = Path(
-            os.environ.get(
-                "DOT_AGENTS_BLOCKLIST",
-                str(HOME / ".config" / "dot-agents" / "blocked-patterns"),
-            )
-        ).expanduser()
-        if blocklist_src.is_file():
-            try:
-                common = subprocess.run(
-                    ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout.strip()
-                mirror = Path(common) / "info" / "blocked-patterns"
-                content = blocklist_src.read_text()
-                if not mirror.is_file() or mirror.read_text() != content:
-                    mirror.parent.mkdir(parents=True, exist_ok=True)
-                    mirror.write_text(content)
-                    os.chmod(mirror, 0o600)
-            except (subprocess.CalledProcessError, OSError) as e:
-                print(
-                    f"  WARNING: could not mirror blocked-patterns into .git/info: {e}",
-                    file=sys.stderr,
-                )
+        setup_git()
 
     try:
         for h in targets:
+            syncer.foreign = [d for owner, d, _, reason in blocked
+                              if owner == h and reason.endswith("checkout")]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:

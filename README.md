@@ -28,6 +28,7 @@ git clone https://github.com/mathiasesn/dot-agents.git ~/code/dot-agents
 cd ~/code/dot-agents
 ./sync.sh --dry-run   # preview, write nothing
 ./sync.sh             # wire every harness
+./sync.sh --doctor    # check what's installed, repair nothing
 ```
 
 <img src="assets/sync.svg" alt="Terminal: the first sync.sh run links skills and commands into Claude Code and Codex, the second finds nothing to change" width="100%">
@@ -83,6 +84,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | "They left 14 comments on my PR" | [`/address-review`](skills/address-review/SKILL.md) |
 | "Which PR needs me next?" | [`/prs`](skills/prs/SKILL.md) |
 | "Who built it like this, and why?" | [`/why`](skills/why/SKILL.md) |
+| "I'm going to bed, finish this" | [`/overnight`](skills/overnight/SKILL.md) |
 | "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
 
 <details>
@@ -99,6 +101,12 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 | [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+
+**Work alone**
+
+| Skill | What it does |
+|---|---|
+| [`overnight`](skills/overnight/SKILL.md) | Agrees a checkable contract with you, works alone under `/goal`, logs every decision and reports in the morning (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 **Build, fix and verify**
 
@@ -178,11 +186,12 @@ dot-agents/
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
+├── evals/          Experiments that compare skill versions, never installed
 ├── mcp.json        Canonical MCP servers (huggingface, playwright)
 ├── assets/         README artwork
 ├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
 ├── scripts/        sync, tests, checks, Claude Code hooks
-└── .githooks/      secret guard, lint and skill checks
+└── .githooks/      secret guard, lint, skill and push identity checks
 ```
 
 </details>
@@ -399,6 +408,35 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
 
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
+Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
+link, or leads into another dot-agents checkout.
+
+### Is it working?
+
+`--dry-run` previews the writes sync proposes. `--doctor` checks whether what is installed
+works: the linked and generated files, the config sync manages, Claude Code's hooks and their
+scripts, and the [private files](#-before-you-use-it) some workflows need. It checks all five
+harnesses, or those in `--only`, honoring `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+`PI_CODING_AGENT_DIR`. A harness that isn't installed is an error, so name the ones you use.
+
+```text
+ERROR codex: not installed — run ./sync.sh --only codex
+ERROR claude: Git identity hook — restore scripts/git_identity_hook.py (a readable file)
+WARN claude: learn-from-prs Tier 3 staging unavailable — supply ~/.claude/evals/stage.sh
+```
+
+- `PASS`: what was checked is in order. `WARN`: a workflow lacks something, hooks are switched
+  off, or an item is not verified, such as a dynamic or custom shell command. `ERROR`: the
+  installation is broken.
+- Exit code `0` means passes and warnings only, `1` at least one error, and `2` a usage error,
+  such as an unknown harness or `--doctor` with `--dry-run`.
+- Everything is compared with the checkout you run it from, so an install from a second checkout
+  is reported as a mismatch. Generated Antigravity files are the exception: they are checked for
+  presence and structure, not freshness.
+
+It repairs nothing, runs no hooks or Git, uses no network and prints no config values. A link
+reached through a linked parent directory counts as correct. A `PASS` does not certify that a
+client loaded or ran anything.
 
 ---
 
@@ -408,10 +446,11 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 |---|---|
 | **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
+| **Push identity check** (`pre-push`) | Aborts a `git push` from this checkout, from any program that runs its Git hooks, when an unpublished commit has another author email than your global `user.email` |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
+| **CI** | Requires SkillEvaluator Tier 1 for every top-level skill on PRs and pushes to `main` |
 
 Run the full suite locally with `./scripts/check.sh`.
 
@@ -420,22 +459,68 @@ Run the full suite locally with `./scripts/check.sh`.
 
 - Internal names come from the untracked `~/.config/dot-agents/blocked-patterns`
   (or `$DOT_AGENTS_BLOCKLIST`, falling back to `.git/info/blocked-patterns`).
-- `sync.sh` sets `core.hooksPath` (when not already `.githooks`) and mirrors the blocklist
-  into `.git/info/blocked-patterns` (except with `--dry-run`), so the guards stay active even
-  inside sandboxed commits. Linked worktrees share both, so
+- `sync.sh` sets `core.hooksPath` only when it is unset and no other Git hooks exist. An existing
+  setup is kept, with a warning (see below).
+- `sync.sh` mirrors the blocklist into `.git/info/blocked-patterns` (except with `--dry-run`),
+  so the guards stay active even inside sandboxed commits. Linked worktrees share both, so
   [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
-  run when `skillevaluator` is on `PATH`:
+  are optional locally. If the CLI is missing, local checks warn and skip them.
+  To match CI without model credentials:
 
   ```bash
-  uv tool install --python 3.13 "skillevaluator[all]"
+  uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+  skillevaluator health-check --tier 1 --checks dependency
+  REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh
   ```
 
 </details>
 
 For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
+
+<details>
+<summary><b>How the push identity check works</b></summary>
+
+- It checks pushes from this checkout only. It compares the author email of each commit you send
+  with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
+  commits is blocked.
+- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
+  `author.email`. To see the value used, take the last `global` line of
+  `git config --show-scope --get-all user.email` (Git 2.26+).
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
+  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
+- Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
+  can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
+- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
+  tag that already exists there.
+- Check that it is active. The first command shows where `core.hooksPath` is set, the second
+  which `pre-push` Git runs; that file must be executable.
+
+  ```bash
+  git config --show-origin --get core.hooksPath
+  git rev-parse --git-path hooks/pre-push
+  ```
+
+- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
+  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
+  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
+  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
+- It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
+  locally, a matching email is not proof of identity, and it does not see prompt attachments, API
+  writes or server-side merges.
+- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
+  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
+  or from a subdirectory of a checkout with `core.bare=true`.
+- Test it:
+
+  ```bash
+  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
+  ```
+
+</details>
 
 ---
 
@@ -452,11 +537,17 @@ It does **not** create the user-specific files some skills read:
 - the `claude-sync` skill
 
 Create them before using `plan-task`, `orchestrate`, `full-review`, `ship-spec`,
-`address-review` or `learn-from-prs`. Those skills stop and name a missing file.
+`address-review` or `learn-from-prs`. Most stop and name a missing file; some only skip the step
+that needs it.
+
+[`./sync.sh --doctor --only claude`](#is-it-working) reports which of these files are missing and
+which workflow each affects. That is a warning, or an error when a registered hook points at the
+missing file. It looks under the literal `~/.claude`, even with `CLAUDE_CONFIG_DIR` set.
 
 > [!WARNING]
-> These hooks are Claude Code only. Codex, Pi, OpenCode and Antigravity get none of these guards,
-> so the review skills' isolation rules are prose there.
+> The hooks that `sync.sh` registers are Claude Code only. Codex, Pi, OpenCode and Antigravity get
+> none of those guards, so the review skills' isolation rules are prose there. The Git hooks in
+> `.githooks` work with any client, but only in this repo.
 
 Scripts run from their skill directory. A few older examples spell out `~/.claude/skills/...`,
 which only exists in a Claude Code install.
