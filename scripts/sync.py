@@ -672,7 +672,7 @@ def setup_git():
     ).expanduser()
     if blocklist_src.is_file():
         try:
-            common = git_path(env, "--path-format=absolute", "--git-common-dir")
+            common = git_path(env, "--git-common-dir")
             mirror = common / "info" / "blocked-patterns"
             content = blocklist_src.read_text()
             if not mirror.is_file() or mirror.read_text() != content:

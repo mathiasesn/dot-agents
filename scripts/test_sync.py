@@ -474,8 +474,7 @@ class SyncTest(unittest.TestCase):
         (self.assertIn if warned else self.assertNotIn)(HOOK_WARNING, r.stderr)
         self.assertIn("Done.", r.stdout)
         self.assertTrue((c.home / ".codex" / "AGENTS.md").is_symlink())
-        common = c.git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        mirror = Path(common) / "info" / "blocked-patterns"
+        mirror = c.main / c.git("rev-parse", "--git-common-dir") / "info" / "blocked-patterns"
         self.assertTrue(mirror.is_file(), "blocklist not mirrored into this checkout")
         self.assertEqual(mirror.read_text(), "secret-host-[0-9]+\n")
 
@@ -987,8 +986,23 @@ class GitIdentityHookTest(unittest.TestCase):
         self.g("config", "log.mailmap", "true")
         self.assertEqual(self.g("log", "-1", "--format=%aE", foreign).stdout.strip(), ME)
         self.assert_mismatch(foreign)
+        self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
         self.g("config", "user.email", OTHER)
         self.assert_mismatch(foreign)
+
+    def test_push_non_ascii_email_with_log_encoding(self):
+        self.fixture()
+        self.g("config", "i18n.logOutputEncoding", "ISO-8859-1")
+        email = "mé@exämple.invalid"
+        (self.dir / "pp-gitconfig").write_text(f"[user]\n\temail = {email}\n", encoding="utf-8")
+        self.pre_push(self.line(self.commit("good", email)))
+        self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
+
+    def test_pre_push_ignores_python_path(self):
+        self.fixture()
+        (self.dir / "json.py").write_text("raise SystemExit(3)\n")
+        self.env["PYTHONPATH"] = str(self.dir)
+        self.pre_push(self.line(self.commit("good")))
 
     def test_pre_push_input_history(self):
         self.fixture()
@@ -1207,6 +1221,8 @@ class GitIdentityHookTest(unittest.TestCase):
                                       ".config/git/config": user}),
             ("includeIf", self.work_identity()),
             ("brackets", {".gitconfig": f"[user]\n\temail = <{ME}>\n"}),
+            ("single quotes", {".gitconfig": f"[user]\n\temail = '{ME}'\n"}),
+            ("trailing comma", {".gitconfig": f"[user]\n\temail = {ME},\n"}),
         ):
             with self.subTest(case):
                 self.home_config(files)
@@ -1253,6 +1269,8 @@ class GitIdentityHookTest(unittest.TestCase):
         self.home_config({})
         self.assertEqual(self.run_hook("PreToolUse", cmd, cwd=session), "")
         self.assertIn("No global git identity", self.run_hook("SessionStart", cwd=self.dir))
+        self.home_config({**self.work_identity(), ".gitconfig": f'[includeIf "gitdir:{self.work}/"]\n\tpath = work\n'})
+        self.assertEqual(self.run_hook("SessionStart", cwd=self.work), "")
 
     def test_pre_push_differing_remote_tag(self):
         self.fixture()

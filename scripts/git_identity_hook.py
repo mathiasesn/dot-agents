@@ -47,12 +47,12 @@ def global_email(cwd, env=None):
         out = r.stdout.split(b"\0")
         # -z output is scope, NUL, value, NUL: the last global value wins
         values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
-    # git drops brackets around the email when it authors a commit
-    return values[-1].strip(b" \t\r\n<>") if values else b""
+    # git drops these around the email when it authors a commit
+    return values[-1].strip(bytes(range(33)) + b",:;<>\"\\'") if values else b""
 
 
 def mismatched_labels(rows, me):
-    return list(dict.fromkeys(label for label, email in rows if email != me))
+    return [label for label, email in rows if email != me]
 
 
 def fail(message):
@@ -90,8 +90,7 @@ def pre_push():
     out = push_git("resolving the pushed objects", "cat-file", "--batch-check",
                    stdin=b"".join(o + b"^{}\n" for o in wanted))
     # "<oid> <type> <size>", or "<input> missing"
-    found = {o: row.split()[:2] for o, row in zip(wanted, out.split(b"\n"))  # noqa: B905
-             if len(row.split()) == 3}
+    found = {o for o, row in zip(wanted, out.split(b"\n")) if len(row.split()) == 3}  # noqa: B905
     tips, olds = [], []
     for local, old, ref in updates:
         if local != zero:
@@ -100,14 +99,11 @@ def pre_push():
             # a fetch may not get other refs (a tag that differs, notes): their unknown old tip is not subtracted
             if old != zero and old not in found and ref.startswith(b"refs/heads/"):
                 fail("a remote branch tip is not in this repo; run `git fetch <remote> <branch>`, then push again")
-            if found[local][1] == b"commit":
-                tips.append(found[local][0])
-        if old in found and found[old][1] == b"commit":
-            olds.append(b"^" + found[old][0])
-    if not tips:
-        return
-    out = push_git("listing the outgoing commits", "rev-list", "--stdin", "--format=%H%x00%ae",
-                   "--not", "--remotes", stdin=b"".join(rev + b"\n" for rev in tips + olds))
+            tips.append(local)
+        if old in found:
+            olds.append(b"^" + old)
+    out = push_git("listing the outgoing commits", "rev-list", "--stdin", "--encoding=UTF-8",
+                   "--format=%H%x00%ae", "--not", "--remotes", stdin=b"".join(rev + b"\n" for rev in tips + olds))
     # rev-list puts a `commit <oid>` line, without NUL, before each formatted one
     rows = [(commit[:12].decode(), email) for commit, nul, email in
             (line.partition(b"\0") for line in out.split(b"\n")) if nul]
@@ -273,7 +269,7 @@ def main():
         me = os.fsdecode(global_email(d, env))
         if not me:
             continue
-        log = ["log", "--no-show-signature", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
+        log = ["log", "--no-show-signature", "--encoding=UTF-8", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
