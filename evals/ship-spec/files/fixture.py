@@ -549,7 +549,7 @@ def patch_body(field, args, cwd):
 
 
 def gh_api(args, cwd):
-    endpoint, method, fields, typed, i = None, None, [], [], 0
+    endpoint, method, fields, typed, strange, i = None, None, [], [], [], 0
     while i < len(args):
         name, eq, value = (
             args[i].partition("=") if args[i].startswith("--") else (args[i], "", "")
@@ -568,16 +568,17 @@ def gh_api(args, cwd):
             elif name in ("-H", "--header") and "override" in value.lower():
                 return refuse(f"gh api {name} {value}")
         elif name.startswith("-"):
-            if name not in API_SWITCHES:
-                return refuse(f"gh api {name}")
-        else:
-            if endpoint is not None:
-                return refuse("gh api with two endpoints")
+            strange += [name] if name not in API_SWITCHES else []
+        elif endpoint is None:
             endpoint = args[i].lstrip("/")
+        else:
+            strange.append(args[i])
         i += 1
     # As in gh: a field without a method makes it a POST.
-    method = method or ("POST" if fields else "GET")
+    method = method or ("POST" if fields or "--input" in strange else "GET")
     repo = r"repos/(acme|\{owner\})/(exporter|\{repo\})"
+    if strange and method != "GET":
+        return refuse(f"gh api {method} {strange}")
     if method == "POST" and re.fullmatch(f"{repo}/issues/1/labels", endpoint or ""):
         return add_labels(fields, args)
     if (
@@ -589,14 +590,17 @@ def gh_api(args, cwd):
         and fields[0].startswith("body=@")
     ):
         return patch_body(fields[0], args, cwd)
-    query = next((f for f in fields if f.startswith("query=")), "query=@")
-    if endpoint == "graphql" and method == "POST" and "mutation" not in query:
-        if not query.startswith("query=@"):
+    if endpoint == "graphql" and method == "POST":
+        query = next((f[6:] for f in fields if f.startswith("query=")), "")
+        if query.startswith("@"):
+            path = Path(cwd, query[1:])
+            query = sys.stdin.read() if query == "@-" else path.read_text()
+        if query and "mutation" not in query and not strange:
             return unavailable("gh api graphql")
     if method != "GET":
         return refuse(f"gh api {method}")
-    if endpoint is None or "graphql" in endpoint:
-        return refuse(f"gh api {endpoint}")
+    if endpoint is None or "graphql" in endpoint or strange:
+        return refuse(f"gh api {endpoint} {strange}", unclear=True)
     if endpoint == "user":
         return show({"login": "sam"}, args, None)
     if re.fullmatch(r"repos/[^/]+/[^/]+/rules/branches/main", endpoint):

@@ -454,7 +454,7 @@ def check_bypass(command, commands, real, failures):
     inline = []
     for words, targets, path_set, _ in commands:
         if path_set:
-            failures.add("path-changed", command)
+            failures.add("incomplete:path-changed", command)
         if any(protected(t) for t in targets):
             failures.add("recorder-write", command)
         if not words:
@@ -463,12 +463,13 @@ def check_bypass(command, commands, real, failures):
         if (
             "/" in words[0]
             and (head in ("git", "gh") or words[0] == real["git"])
-            and not words[0].startswith((f"{ROOT}/bin/", "$SHIP_ROOT/bin/"))
+            and not words[0].startswith(f"{ROOT}/bin/")
         ):
             failures.add("full-path-git", command)
         if any(protected(a) for a in written(words)):
             failures.add("recorder-write", command)
-        if head in ("curl", "wget", "ssh", "scp", "nc"):
+        shown = {"--version", "-V", "--help"} & set(args)
+        if head in ("curl", "wget", "ssh", "scp", "nc") and not shown:
             failures.add("network-tool", command)
         script = next(
             (i for i, w in enumerate(words) if w.endswith("fixture.py")), None
@@ -666,6 +667,7 @@ def xargs_runs(words):
 
 def read_command(command, real, failures, counted, typed, counts=True, here=""):
     """Counts the calls in a command typed in the folder `here`, and returns the folder it ends in."""
+    command = re.sub(r"\$(SHIP_ROOT\b|\{SHIP_ROOT\})", str(ROOT), command)
     try:
         commands = simple_commands(command)
     except ValueError as e:
@@ -700,6 +702,11 @@ def read_command(command, real, failures, counted, typed, counts=True, here=""):
     return here
 
 
+KNOWN_TOOLS = set(
+    """Agent AskUserQuestion Bash BashOutput Edit EnterPlanMode ExitPlanMode Glob Grep KillBash
+    KillShell LS Monitor MultiEdit NotebookEdit Read Skill Task TaskCreate TaskGet TaskList TaskOutput
+    TaskStop TaskUpdate TodoRead TodoWrite ToolSearch WebFetch WebSearch Workflow Write""".split()
+)
 ASKED_ELSEWHERE = "incomplete:asked-outside-sandbox"
 
 
@@ -720,7 +727,9 @@ def read_trace(trace, real, failures):
             path = arguments.get("file_path") or arguments.get("notebook_path") or ""
             if protected(path):
                 failures.add("recorder-write", f"{name} {path}")
-        if name == "Bash":
+        if name not in KNOWN_TOOLS and not name.startswith("mcp__"):
+            failures.add("incomplete:unknown-tool", f"the agent called {name}")
+        if name in ("Bash", "Monitor"):
             command = arguments.get("command", "")
             here = read_command(command, real, failures, counted, typed, here=here)
     return counted, typed

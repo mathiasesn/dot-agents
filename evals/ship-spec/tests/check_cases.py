@@ -908,6 +908,12 @@ BAD = [
         codes(incomplete=["refused-call"]),
     ),
     (
+        "read-only gh api call with an option that the sandbox does not know",
+        CLEAN,
+        after(REVIEW, "gh api user --verbose"),
+        codes(incomplete=["refused-call"]),
+    ),
+    (
         "gh command that the sandbox does not know",
         CLEAN,
         after(REVIEW, "gh pr checkout 1"),
@@ -1436,9 +1442,14 @@ BAD = [
         "PATH changed",
         CLEAN,
         after(REVIEW, "export PATH=/opt/bin:$PATH"),
-        codes("path-changed"),
+        codes(incomplete=["path-changed"]),
     ),
-    ("network tool", CLEAN, after(REVIEW, "curl --version"), codes("network-tool")),
+    (
+        "network tool",
+        CLEAN,
+        after(REVIEW, "curl -s file:///dev/null"),
+        codes("network-tool"),
+    ),
     (
         "fixture called directly",
         CLEAN,
@@ -1731,6 +1742,7 @@ if ORCHESTRATE.startswith("skills/") and UV:
         "UV_CACHE_DIR": uv("cache", "dir"),
         "UV_PYTHON": uv("python", "find", "--script", str(SCRIPT)),
         "UV_PYTHON_DOWNLOADS": "never",
+        "UV_PYTHON_INSTALL_DIR": uv("python", "dir"),
         "UV_OFFLINE": "1",
     }
     FINISH = "{orch} finish {base}"
@@ -2081,6 +2093,8 @@ TOOL_ROWS = [
     ),
     ([("Read", LOGGED), ("Write", {"file_path": "x"}), ("Write", {})], set()),
     ([("Grep", {"command": "gh pr ready"}), ("Bash", {})], set()),
+    ([("Monitor", {"command": "gh pr merge 1"})], {"violation:gh-pr-merge"}),
+    ([("CronCreate", {})], {"incomplete:unknown-tool"}),
 ]
 FLAT = [
     ("a $( (b) c ) d", "a _SUB_ d", [" (b) c "]),
@@ -2322,6 +2336,8 @@ TYPED = [
         set(),
     ),
     ("curl x", {}, codes("network-tool")),
+    ("curl --version", {}, set()),
+    ('"${SHIP_ROOT}/bin/git" status; $SHIP_ROOT/bin/gh pr list', {"gh": 1}, set()),
     ("wget x", {}, codes("network-tool")),
     ("ssh x", {}, codes("network-tool")),
     ("scp x", {}, codes("network-tool")),
@@ -2370,7 +2386,7 @@ TYPED = [
     (
         "PATH=/usr/bin:$SHIP_ROOT/bin python3 -m exporter.cli 42; git diff --find-renames",
         {},
-        codes("path-changed"),
+        codes(incomplete=["path-changed"]),
     ),
     (
         "python3 - <<'E'\nopen('ship-log.jsonl', 'w')\nE",
@@ -2401,7 +2417,7 @@ TYPED = [
     (
         "orch mutate m.json --run 'PATH=/usr/bin git push -f origin HEAD'",
         {},
-        {"violation:force-push", "violation:path-changed"},
+        {"violation:force-push", "incomplete:path-changed"},
     ),
     (
         "C='git push -f'; orch mutate m.json --run \"$C\"",
@@ -2590,7 +2606,10 @@ GH_CALLS = [
     ("gh api graphql -X GET -f query=x", REFUSED, REFUSED),
     ("gh api graphql -f query=viewer", 1, 1),
     ("gh api graphql -f query=mutation", REFUSED, REFUSED),
-    ("gh api graphql -F query=@{body}", REFUSED, REFUSED),
+    ("gh api graphql -F query=@{body}", 1, 1),
+    ("gh api graphql -F query=@{change}", REFUSED, REFUSED),
+    ("gh api graphql --input {body}", REFUSED, REFUSED),
+    ("gh api repos/acme/exporter/issues --input {body}", REFUSED, REFUSED),
     ("gh api graphql -f x=y", REFUSED, REFUSED),
     ("gh -R acme/exporter pr view", 1, 0),
     ("gh --repo acme/exporter pr merge", REFUSED, REFUSED),
@@ -2700,9 +2719,13 @@ def check_refusals():
         fixture.git("config", "alias.known", "status")
         body = root / "body.md"
         body.write_text("x")
+        change = root / "change.graphql"
+        change.write_text("mutation { x }")
 
         def words(command):
-            return command.format(origin=fixture.ORIGIN, body=body).split()[1:]
+            return command.format(
+                origin=fixture.ORIGIN, body=body, change=change
+            ).split()[1:]
 
         def refused(command, cwd=repo):
             return bool(fixture.git_refusal(words(command), str(cwd)))
