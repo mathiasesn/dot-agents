@@ -630,7 +630,7 @@ def activate_hooks_unless_customized(env: dict[str, str]):
     git(env, "rev-parse", "--resolve-git-dir", ".git")
     if git(env, "rev-parse", "--is-bare-repository").stdout.strip() != "true":
         top = git_path(env, "--show-toplevel")
-        if top.resolve() != REPO:
+        if not top.samefile(REPO):
             raise OSError(f"{REPO} is not the top of a Git checkout, git uses {top}")
     # No --path-format=absolute: it resolves symlinks and would hide a symlinked hooks dir.
     hooks = git_path(env, "--git-path", "hooks")
