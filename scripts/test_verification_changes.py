@@ -716,7 +716,7 @@ class ReporterTest(Repo):
             }
 
             def tree(value):
-                cases = ({"id": str(i), "expected_output": value, "assertions": [value]} for i in range(45))
+                cases = ({"id": str(i), "expected_output": value, "assertions": [value]} for i in range(60))
                 return {path: evals(*cases), **dict.fromkeys(others, value + "\n")}
 
             fork, head = self.pair(tree("a"), tree("b"))
