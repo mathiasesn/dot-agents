@@ -76,6 +76,18 @@ for (const [args, want, branch] of [[{ ...baseArgs, regressionBase: 'cafe123' },
   assert.equal(prompts['verify:1'].includes(`\`git merge-base origin/${branch} <the Diff's end>\`, unless the Diff's start is an ancestor of that commit and not equal to it; then the Diff's start`), !want)
 }
 
+// A whole-file review has no base: no commit to test at, and the bug stays in the main list
+{
+  const { prompts, by } = await runWf(l => {
+    if (l === 'merge') return merged([F('critical', 'a.py', true)])
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'unknown'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, regressionBase: 'none' })
+  assert.match(prompts['verify:1'], /^- Regression base: none \(whole-file review: answer `regression: unknown`\)$/m)
+  assert.equal(by[1].bucket, 'main')
+}
+
 // Two reviews in one session share the scratchpad: the second must not overwrite the first one's proofs
 {
   const dirOf = async (path, args = baseArgs) => {

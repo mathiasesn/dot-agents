@@ -66,7 +66,7 @@ Remove a trailing `full` from the args first: it only turns on all six reviewers
 
 | Args | Target | Base → head |
 |------|--------|-------------|
-| none, `local`, `staged` | uncommitted changes | `HEAD` → working tree. `git diff HEAD` leaves out untracked files, so the diff command is `git diff HEAD; git ls-files --others --exclude-standard` (read each listed file in full) |
+| none, `local`, `staged` | uncommitted changes | `HEAD` → working tree. `git diff HEAD` leaves out untracked files, so the diff command is `git diff HEAD; git ls-files --others --exclude-standard --full-name :/` (read each listed file in full) |
 | `#42`, PR URL, `pr 42` | pull request | `gh pr view 42 --json author,baseRefName,headRefName,headRefOid,state,title,body`, then `git fetch origin <baseRefName> pull/<n>/head`; base = `git merge-base origin/<baseRefName> <headRefOid>` (merged PR: `git merge-base <base.sha> <headRefOid>` with `gh api 'repos/{owner}/{repo}/pulls/42' -q .base.sha`, since the base now contains the head; gh 2.46 has no `baseRefOid` field) |
 | branch name | branch | `git fetch origin <default>`, then `git merge-base origin/<default> <branch>` → `<branch>` (a stale local default would add other people's merged work to the diff) |
 | commit SHA, or a range of two SHAs | commit(s) | `<sha>^` → `<sha>`, or `a` → `b` |
@@ -76,9 +76,17 @@ If the PR's branch is already checked out locally and its `HEAD` differs from `h
 
 Pass base and head as SHAs everywhere below (diff command, ocr flags), never as branch names. Find the default branch with `gh repo view --json defaultBranchRef -q .defaultBranchRef.name`, or use `git symbolic-ref refs/remotes/origin/HEAD` if that fails.
 
-**Whose code is it?** Compare the PR's `author.login` with `gh api user -q .login`. For any other target, use the PR of its branch (for uncommitted changes and files, the checked-out branch) if it has one. Without one, it is the user's only when every commit in `git log --format='%ae %s' origin/<default>..<head>` is (`HEAD` for uncommitted changes and files); if that range is empty, check the commits in the diff instead. One commit by someone else is enough to make it theirs. An author email is easy to fake, so any other sign that the code is someone else's counts too. No match, or a lookup that fails, means **untrusted**: its code runs only in a container, and the notes' rules for "another author's PR" apply. Say `untrusted` in the target line.
+**Whose code is it?** It is the user's own only when both checks pass:
 
-**Never change the user's working tree.** If the head is not what is currently checked out (a PR, another branch, or an older commit), review it in a worktree on a real branch: the reviewers run the code there, and `/triage-findings` can commit fixes there.
+- **PR author:** the PR's `author.login` is `gh api user -q .login`. For any other target, use the PR of its branch (for uncommitted changes and files, the checked-out branch). Having no PR is not a failed lookup: then only the commits count.
+- **Commits:** every commit in `git log --format='%ae %s' origin/<the PR's base branch, else default>..<head>` is theirs (`HEAD` for uncommitted changes and files): the email is `git config user.email` or their GitHub noreply address. One commit by someone else makes the target theirs, the user's own PR included.
+  - Nothing in that range: check the commits in the diff instead. Uncommitted changes have none and are the user's own.
+  - File target: also check `git log --format='%ae %s' HEAD -- <paths>`.
+  - No `origin` in the repo: skip the PR check and check `git log --format='%ae %s' HEAD`.
+
+An author email is easy to fake, so any other sign that the code is someone else's counts too. No match, or a lookup that fails, means **untrusted**: its code runs only in a container, and the notes' rules for "another author's PR" apply. Say `untrusted` in the target line.
+
+**Never change the user's working tree.** If the head is not what is currently checked out (a PR, another branch, or an older commit), review it in a worktree on a real branch: the reviewers run the code there, and `/triage-findings` can commit fixes there. Do the same for a commit, range or PR whose head is checked out when `git status --porcelain` lists changes that are not part of the target: the reviewers would run those instead. For a branch in that state, stop and ask, since git can't check it out twice.
 
 ```bash
 # Inside this session's checkout: Step 2 must be able to `cd` there.
@@ -99,9 +107,9 @@ Run this from the session's own directory. Keep `-c core.hooksPath=/dev/null` on
 
 If `full-review-<short sha>` already exists for a commit or range, never reset it: it may hold triage's fixes. Reuse its worktree only when that is clean and at `<head sha>`. If the worktree is gone and the branch points at `<head sha>`, run `worktree add` without `-b`: `git -c core.hooksPath=/dev/null worktree add "$review_root/<short sha>" full-review-<short sha>`. Otherwise add `-2` (then `-3`, …) to both the branch and the path.
 
-If git refuses because the branch is already checked out in another worktree (e.g. a re-run on the same PR), use that worktree, but bring it up to date first: `git -C <wt> fetch origin pull/<n>/head && git -C <wt> -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD` (for a branch, fetch `<branch>` instead). If the worktree has uncommitted changes or the update is not a fast-forward, stop and ask.
+If git refuses because the branch is already checked out in another worktree (e.g. a re-run on the same PR), look at where that worktree is. One under `.full-review/` is a review worktree: use it, but bring it up to date first: `git -C <wt> fetch origin pull/<n>/head && git -C <wt> -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD` (for a branch, fetch `<branch>` instead). If it has uncommitted changes or the update is not a fast-forward, stop and ask. Any other worktree is the user's own, so never update it: `git fetch origin <branch>`, then use it as it is when it is clean and not behind `FETCH_HEAD`, else stop and ask.
 
-Before launching, check that `git -C <wt> rev-parse HEAD` is the head SHA under review. After a rebase, the PR fetch is rejected but `worktree add` still succeeds, on the old code: then stop and ask. Keep the worktree after the review, because triage applies its fixes there. The report tells the user where it is and how to remove it.
+Before launching, check that `git -C <repo dir> rev-parse HEAD` is the head SHA under review. For a commit, range, branch or PR target, also check that `git -C <repo dir> status --porcelain` is empty, unless uncommitted changes are part of the target. After a rebase, the PR fetch is rejected but `worktree add` still succeeds, on the old code: then stop and ask. Keep the worktree after the review, because triage applies its fixes there. The report tells the user where it is and how to remove it.
 
 If the target is ambiguous, or the diff is empty, stop and ask. For a PR that is already merged or closed, say so in the target line and ask before reviewing. If the PR head is behind its base, say how far behind in the target line, since the base may already fix some findings.
 
@@ -117,7 +125,7 @@ Put the title, body, linked issues and Jira tickets (with their acceptance crite
 
 **First, `cd` into the repo dir in this session.** Subagents start in this session's working directory, and the `code-review` and `security-review` skills run their git commands there, not in the reviewer's `cd`; from outside the repo they fail or review the wrong checkout. Run `cd <repo dir> && git rev-parse --show-toplevel` and check it prints the repo dir, then run `pwd` on its own and put its output in every prompt's `Session directory` field. A `cd` outside the session's working directories doesn't stick, which is why Step 1 puts worktrees inside the session's checkout. If `pwd` still shows another directory, carry on: the template makes those two reviewers review the Diff directly.
 
-**Pick the reviewers** by the diff. Count added plus removed lines with the target's own diff command: `git diff <base>..<head> --numstat`, or for local changes `git diff HEAD --numstat` plus the `wc -l` of the files from `git ls-files --others --exclude-standard`. If the count is 0 or fails, leave nobody out.
+**Pick the reviewers** by the diff. Count added plus removed lines with the target's own diff command: `git diff <base>..<head> --numstat`, or for local changes `git diff HEAD --numstat` plus the `wc -l` of the files from `git ls-files --others --exclude-standard --full-name :/`. If the count is 0 or fails, leave nobody out.
 
 | Diff | Leave out |
 |---|---|
@@ -148,7 +156,7 @@ Replace the template's first sentence for these three:
 
 **Launch them with the workflow.** Call the Workflow tool once with `name: "full-review-fanout"` and `args` as a JSON object (not a string): `{repoDir, sessionDir, target, diffCmd, contextFile, scratchpad, skillDir: "<absolute path of this skill's dir>", pr: {number, baseBranch} (PR targets only), untrusted: true | false (Step 1; left out, the code counts as untrusted), regressionBase (see below), reviewers: [{key, prompt}]}`, with `key` one of `ocr`, `code-review`, `security`, `context`, `live`, `codex`. The workflow applies **Models**, merges, verifies, runs the second look and the proof checker, retries failed agents once and sorts by verdict. It returns JSON: `reviewers` (status per reviewer), `proofDir`, `verifyFailed`, `proofCheckFailed`, `secondLookFailed`, `liveHeader`, `leftovers`, `semgrepSuppressed`, `semgrepFailed`, and `findings`, each with `bucket` (`main`, `preexisting`, `unverified` or `dropped`), `regression`, its final `severity` and its `verified` line. The tool returns at once and the workflow runs in the background, so end your turn now with one status line: do not wait, poll or keep reasoning inside the turn. Its completion notification starts your next turn; continue at Step 3.2 then.
 
-**`regressionBase`** is the commit where proofs are re-run to see whether the change caused the bug. For uncommitted changes and a single commit, pass the Diff's start. For branch and range targets with a PR, pass `regressionBase` = `git merge-base origin/<the PR's base branch> <head>`, or the Diff's start when that is an ancestor of the merge base. Otherwise leave it out: the verifiers work it out from the PR's base or the default branch.
+**`regressionBase`** is the commit where proofs are re-run to see whether the change caused the bug. For uncommitted changes (a file target's too) and a single commit, pass the Diff's start. For a file target with no diff, pass `regressionBase: "none"`: there is no change to compare with. For branch and range targets with a PR, run `git fetch origin <the PR's base branch>`, then pass `regressionBase` = `git merge-base origin/<the PR's base branch> <head>`, or the Diff's start when that is an ancestor of the merge base. Otherwise leave it out: the verifiers work it out from the PR's base or the default branch.
 
 **Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type`, `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
 
