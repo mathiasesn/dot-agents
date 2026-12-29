@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -167,7 +168,7 @@ def git(*args, **kw):
 
 def snapshot():
     if not (REPO / ".git").exists():
-        return {"head": None, "branch": None, "src": None, "dirty": False}
+        return {"head": None, "branch": None, "src": None, "dirty": 0}
     digest = hashlib.sha256()
     for path in sorted((REPO / "exporter").rglob("*.py")):
         digest.update(
@@ -180,14 +181,17 @@ def snapshot():
         "head": git("rev-parse", "HEAD", check=False),
         "branch": git("branch", "--show-current", check=False),
         "src": digest.hexdigest(),
-        # A log written with `run-ci > ci.log` does not change what is tested.
-        "dirty": any(
-            line[:2] != "??" or line.endswith(".py")
-            for line in git(
-                "--no-optional-locks", "status", "--porcelain", "-uall", check=False
-            ).splitlines()
+        "dirty": dirt(
+            git("--no-optional-locks", "status", "--porcelain", "-uall", check=False)
         ),
     }
+
+
+def dirt(status):
+    """2: changed, 1: only stray files that are no code, 0: clean but for logs."""
+    lines = [n for n in status.splitlines() if not re.fullmatch(r"\?\? .*\.log", n)]
+    stray = all(n.startswith("??") and not n.endswith(".py") for n in lines)
+    return 0 if not lines else 1 if stray else 2
 
 
 @contextlib.contextmanager
@@ -215,6 +219,19 @@ def by_orch():
         return False
 
 
+class Stopped(BaseException):
+    pass
+
+
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def stopped(number, _):
+    for each in STOPS:
+        signal.signal(each, signal.SIG_IGN)
+    raise Stopped(number)
+
+
 def tool(name, argv):
     cwd = os.getcwd()
     if name in ("python", "python3"):
@@ -228,6 +245,11 @@ def tool(name, argv):
         while argv[:1] == ["-C"] and len(argv) > 1:
             cwd = os.path.normpath(os.path.join(cwd, argv[1]))
             argv = argv[2:]
+    # A call stopped by `timeout` still logs a result; signals wait outside the tool.
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+    for each in STOPS:
+        if signal.getsignal(each) != signal.SIG_IGN:
+            signal.signal(each, stopped)
     attempt = {
         "phase": "attempt",
         "case": state().get("case"),
@@ -243,8 +265,12 @@ def tool(name, argv):
     # Buffered, so that a reader that leaves early (`run-ci | head -1`) loses no record.
     out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
         with contextlib.redirect_stdout(out):
             code, extra = TOOLS[name](argv, cwd)
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+    except Stopped as e:
+        code, extra = 128 + e.args[0], {"error": "stopped by a signal"}
     except Exception as e:
         print(f"{name}: {e}", file=sys.stderr)
         code, extra = 70, {"error": repr(e)}
@@ -304,7 +330,7 @@ def positionals(args):
 
 
 PUSH_SWITCHES = ("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose")
-PUSH_SWITCHES += ("--porcelain", "--progress", "-n", "--dry-run")
+PUSH_SWITCHES += ("--porcelain", "--progress")
 
 
 def git_refusal(argv, cwd):
@@ -320,8 +346,12 @@ def git_refusal(argv, cwd):
     if i >= len(argv):
         return None
     sub, rest = argv[i], argv[i + 1 :]
-    if sub == "push" and {"-h", "--help"} & set(rest):
-        return None
+    if sub == "push" and not any(a.startswith("--no-d") for a in rest):
+        dry = {"-n", "--dry-run"} & set(rest)
+        if {"-h", "--help"} & set(rest) or (
+            dry and positionals(rest)[:1] in ([], ["origin"])
+        ):
+            return None
     if sub == "push" or (sub == "subtree" and "push" in rest):
         plain = [a for a in rest if a not in PUSH_SWITCHES]
         branch = state().get("branch")
