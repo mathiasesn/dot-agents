@@ -1886,9 +1886,9 @@ class SyncTest(unittest.TestCase):
                 self.assertEqual(self.tree(self.home, self.repo), before, "preview wrote")
                 with self.limited(locked, 0):
                     r = self.sync(env=env, ok=False)
-                    self.assertNotEqual(r.returncode, 0, r.stdout)
-                    self.assertNotIn("Done.", r.stdout)
-                    self.assertNotIn(self.SECRET, r.stdout + r.stderr)
+                    self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                    self.assertRegex(r.stderr, r"\Aerror: .+: cannot read: .+\n\Z")
+                    self.assertNotIn(self.SECRET, r.stderr)
                 self.assertEqual(self.tree(self.home, self.repo), before, "real sync wrote")
 
         self.config_home()
@@ -2494,18 +2494,34 @@ class SyncTest(unittest.TestCase):
             preview = self.previewed("--only", "pi,opencode")
             self.assertNotIn(f"relink {pi / 'AGENTS.md'}", preview.stdout)
             self.assertIn(f"{self.DENIED}{pi / 'skills' / 'handoff'}: ", preview.stderr)
+            self.assert_skipped(preview, [pi / "skills" / "handoff"])
             self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
             # Doctor keeps reading it as a moved checkout.
             self.assert_line(self.doctor("--only", "pi", rc=1), "ERROR", "pi", "managed links", "AGENTS.md")
         (old / "instructions").mkdir()
         for denied in ("skills", "instructions"):
             with self.subTest(real=denied), self.unreadable(old / denied):
+                before = self.tree(pi)
                 r = self.sync("--only", "pi", ok=False)
+                self.assertEqual(self.tree(pi), before, "stopped after changing Pi files")
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertIn("PermissionError", r.stderr)
                 self.assertNotIn("Done.", r.stdout)
                 self.assertEqual(os.readlink(pi / "AGENTS.md"), str(old / "instructions/AGENTS.md"))
             shutil.rmtree(old / "skills", ignore_errors=True)  # now the skill link really is broken
+        self.sync("--only", "pi")
+        self.assertEqual(os.readlink(pi / "AGENTS.md"), str(self.repo / "instructions/AGENTS.md"))
+
+        # Links of your own into a locked folder: Path.exists() raises before Python 3.14.
+        for name, target in (("skills/handoff", "custom/handoff"), ("AGENTS.md", "mine.md")):
+            (pi / name).unlink()
+            (pi / name).symlink_to(locked / target)
+        with self.unreadable(locked):
+            r = self.sync("--only", "pi", ok=False)
+            finishes = sys.version_info >= (3, 14)
+            self.assertEqual(r.returncode == 0, finishes, r.stderr)
+            self.assertIn("not managed by dot-agents" if finishes else "PermissionError", r.stdout + r.stderr)
+            self.assertEqual(os.readlink(pi / "AGENTS.md"), str(locked / "mine.md"))
 
     def test_doctor_unreadable_repo_inputs(self):
         self.sync("--only", "antigravity")
