@@ -59,8 +59,19 @@ WATCHED = {
 }
 DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
-WORD = re.compile(r"""(?:'[^']*'|"[^"]*"|\\.|[^\s;&|'"\\])+|[;&|]+""")
-RUNNER = re.compile(r"(?:run_py|node|python[\d.]*|uv run) ")
+WORD = re.compile(r"""\d*[<>]+&?|[()]+|[;&|]+|(?:'[^']*'|"[^"]*"|\\.|[^\s;&|'"\\<>()])+""")
+UV_VALUES = """--allow-insecure-host --cache-dir --config-setting --color --config-file --config-settings-package
+    --default-index --directory --env-file --exclude-newer --exclude-newer-package --extra --extra-index-url
+    --find-links --fork-strategy --group --index-url --index --index-strategy --keyring-provider --link-mode
+    --no-binary-package --no-build-isolation-package --no-build-package --no-extra --no-group --no-sources-package
+    --only-group --package --python --prerelease --project --upgrade-package --python-platform --refresh-package
+    --reinstall-package --resolution --with-editable --with-requirements --with"""
+# Per runner: the options that start something else than a script, and those whose value is the next word.
+OPTIONS = {
+    "python": (r"-[bBdEhiIOPqRsSuvVx]*[cm].*|-", r"-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs"),
+    "node": (r"-[ep].*|--(eval|print|run)(=.*)?|-", r"-[rC]|--require|--import|--loader|--experimental-loader|--conditions"),
+    "uv": (r"-m|--module|-", r"-[CfipPw]|" + "|".join(UV_VALUES.split())),
+}
 SCRIPT = re.compile(r"[\w./][\w./-]*\.(?:py|[cm]?js)", re.ASCII)
 TOOLS = ("ruff", "shellcheck", "skillevaluator tier1")
 
@@ -70,8 +81,9 @@ TEXT_CHANGED = "text changed; behavioral effect unknown"
 RERUNS = {"rerun-passed": "passed", "rerun-failed": "failed", "not-rerun": "not rerun", "unknown": "unknown"}
 DECLARATION = re.compile(r"Verification change: reason=(test-correction|requirement-change|coverage-expansion); "
                          f"previous-check=({'|'.join(RERUNS)})")
-NOT_PROSE = re.compile(r"<!--.*?(?:-->|\Z)|^ {0,3}(```+(?=[^`\n]*$)|~~~+).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)",
-                       re.DOTALL | re.MULTILINE)
+LIST_MARKER = re.compile(r" *(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| )")
+FENCE = re.compile(r"`{3,}(?=[^`]*$)|~{3,}")
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 
 OPERATIONS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "type changed"}
 MAX_BLOB = 1 << 20
@@ -131,17 +143,40 @@ def read(mode, sha):
     return data.decode()
 
 
+def script_of(words):
+    if words[:2] == ["uv", "run"]:
+        runner, args = "uv", iter(words[2:])
+    elif re.fullmatch(r"run_py|python[\d.]*|node", words[0]):
+        runner, args = "node" if words[0] == "node" else "python", iter(words[1:])
+    else:
+        return None
+    no_script, takes_value = OPTIONS[runner]
+    for word in args:
+        if re.fullmatch(no_script, word):
+            return None
+        if re.fullmatch(takes_value, word):
+            next(args, None)
+        elif SCRIPT.fullmatch(word):
+            return word
+        elif not word.startswith("-"):
+            return script_of([word, *args]) if runner == "uv" and word != "uv" else None
+    return None
+
+
 def invocation(line):
     words = []
-    for word in WORD.findall(line):
+    tokens = iter(WORD.findall(line))
+    for word in tokens:
         if word[0] in "#;&|":
             break
-        if words or word not in ("if", "!"):
+        if word[-1] in "<>" or word[-2:] in ("<&", ">&"):
+            next(tokens, None)
+        elif word[0] not in "()" and (words or word not in ("if", "!")):
             words.append(word.strip("'\""))
+    if not words:
+        return None
     command = " ".join(words) + " "
-    if RUNNER.match(command):
-        return next(filter(SCRIPT.fullmatch, words), None)
-    return next((tool for tool in TOOLS if command.startswith(tool + " ")), None)
+    return script_of(words) or next((tool for tool in TOOLS if command.startswith(tool + " ")), None)
 
 
 def invocations(text):
@@ -279,14 +314,62 @@ def collect(fork, head):
     return sections
 
 
+def closes_later(lines):
+    for line in lines:
+        if not line.strip() or "-->" in line:
+            return bool(line.strip())
+    return False
+
+
+def prose_lines(body):
+    """The lines GitHub shows as text: not in a code block or an HTML comment."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    items = []  # the columns where the text of the open list items starts
+    fence, quoted, in_comment, in_paragraph, searched = "", False, False, False, False
+    for number, line in enumerate(lines):
+        text = line.lstrip(" ")
+        indent = len(line) - len(text)
+        if fence:
+            left_container = (text and items and indent < items[-1]) or (quoted and not text.startswith(">"))
+            if not left_container:
+                if re.fullmatch(rf"[> ]*{fence}{fence[0]}*[ \t]*", line):
+                    fence = ""
+                continue
+            fence = ""
+        if in_comment:
+            in_comment = "-->" not in line
+            continue
+        if not text:
+            in_paragraph = searched = False
+            continue
+        items = [column for column in items if column <= indent]
+        if not in_paragraph and indent >= (items[-1] if items else 0) + 4:
+            continue
+        start = 0
+        while marker := LIST_MARKER.match(line, start):
+            start = marker.end()
+            items.append(start)
+        content = line[start:].lstrip("> ")
+        if opening := FENCE.match(content):
+            fence, quoted, in_paragraph = opening[0], text.startswith(">"), False
+            continue
+        if content.startswith("<!--"):
+            in_comment, in_paragraph = "-->" not in content, False
+            continue
+        in_paragraph = not content.startswith("#")
+        _, opened, rest = CODE_SPAN.sub("", line).rpartition("<!--")
+        if opened and "-->" not in rest and not searched:
+            searched = True
+            in_comment = closes_later(lines[number + 1:])
+        yield text.rstrip(" ")
+
+
 def declared():
     reason = rerun = "unknown"
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
             body = json.load(event)["pull_request"]["body"]
-        body = NOT_PROSE.sub("", body.replace("\r\n", "\n"))
-        lines = [line.strip(" ") for line in body.split("\n") if not line.startswith("    ")]
-        (line,) = [line for line in lines if line.startswith("Verification change:")]
+        (line,) = [line for line in prose_lines(body) if line.startswith("Verification change:")]
         codes = DECLARATION.fullmatch(line).groups()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
