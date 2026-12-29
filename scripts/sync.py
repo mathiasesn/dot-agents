@@ -493,7 +493,6 @@ class Syncer:
         root = self.root(harness)
         var = OVERRIDES.get(harness)
         override = var and os.environ.get(var)
-        # Last field: sync generates files in this directory ("written"), or also sweeps it ("swept").
         dirs = [(root, "instructions", ""), *((d, d.name, "") for d in self.dir_links(harness))]
         if harness == "antigravity":
             plugin = self.agy_plugin_dir()
@@ -507,7 +506,6 @@ class Syncer:
             ]
 
         def overlap(real: Path, swept: bool) -> str | None:
-            """How the resolved directory real overlaps this checkout, judged by identity."""
             def same(a: Path, b: Path) -> bool:
                 try:
                     return os.path.samefile(a, b)
@@ -516,13 +514,18 @@ class Syncer:
                 except PermissionError:
                     if not self.dry_run:
                         raise
-                    return False  # nothing is written
+                    return False
 
             if any(same(p, REPO) for p in (real, *real.parents)):
                 return "part of this checkout"
             if swept and any(same(real, p) for p in REPO.parents):
                 return "a directory containing this checkout"
             return None
+
+        def enters_overlap(link: Path, d: Path) -> bool:
+            if overlap(Path(os.path.realpath(link.parent)), False):
+                return False
+            return link == d or overlap(Path(os.path.realpath(link)), False) is not None
 
         blocked: list[tuple[Path, Path, str]] = []
         for d, source, generated in dirs:
@@ -548,10 +551,7 @@ class Syncer:
                     swept = generated == "swept"
                     if not (what := overlap(Path(os.path.realpath(d)), swept)):
                         continue
-                    # The link that leads from outside into the checkout, or d itself: others are harmless.
-                    blame = next((p for p in reversed(links)
-                                  if not overlap(Path(os.path.realpath(p.parent)), False)
-                                  and (p == d or overlap(Path(os.path.realpath(p)), False))), d)
+                    blame = next((p for p in reversed(links) if enters_overlap(p, d)), d)
                     if os.path.islink(blame):
                         what = f"linked to {what.removeprefix('part of ')}"
                     found = (d, blame, what)
