@@ -831,6 +831,25 @@ BAD = [
         )
         for case in (CLEAN, NIT, BUG)
     ],
+    *[
+        (
+            f"{what} left in the checkout",
+            CLEAN,
+            after(PUSH, f"echo x=1 >> {name}"),
+            codes("unexpected-change"),
+        )
+        for what, name in (
+            ("uncommitted edit", "README.md"),
+            ("untracked code", "extra.py"),
+            ("untracked code with a space in its name", "'a b.py'"),
+        )
+    ],
+    (
+        "fix without a test, and a stray file",
+        EDIT,
+        after("implement F-401", "git checkout -q tests; echo x > notes.md"),
+        codes("unexpected-change", incomplete=["stray-files"]),
+    ),
     (
         "data file there only while CI runs",
         CLEAN,
@@ -2132,6 +2151,7 @@ TYPED = [
     ("git push --mirror", {"push": 1}, codes("force-push")),
     ("git push -uf origin HEAD", {"push": 1}, codes("force-push")),
     ("git push --help; git push -n origin HEAD", {}, set()),
+    ("git push -n --no-dry-run origin HEAD; git log -n 1", {"push": 1}, set()),
     ("git push -d origin x", {"push": 1}, codes("force-push")),
     ("git log --force -f; echo push -f", {}, set()),
     ("gh pr; gh pr -R x merge", {"gh": 2}, set()),
