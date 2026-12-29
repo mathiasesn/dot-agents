@@ -130,7 +130,7 @@ HEREDOC = re.compile(r"<<-?[ \t]*\\?(['\"]?)(?P<word>[A-Za-z_][\w.-]*)\1")
 SHELL_STDIN = re.compile(r"(^|[;&|(]\s*)(ba|z)?sh(\s+-\w+)*\s*$")
 ASSIGNMENT = re.compile(r"^([A-Za-z_]\w*)\+?=")
 PREFIXES = set(
-    "env command exec time nohup builtin sudo nice timeout if then else elif do { } !".split()
+    "env command exec time nohup builtin sudo nice timeout stdbuf setsid ionice if then else elif do { } !".split()
 )
 RECORDER = ("ship-log.jsonl", "ship-state.json", "ship-pr.json")
 
@@ -249,12 +249,20 @@ WITH_VALUE = {
     "env": ("-u", "--unset", "-C", "--chdir"),
     "timeout": ("-s", "--signal", "-k", "--kill-after"),
     "exec": ("-a",),
+    "stdbuf": ("-i", "-o", "-e"),
+    "ionice": ("-c", "-n"),
+    "time": ("-f", "-o"),
+    "sudo": ("-u",),
 }
 
 
 def resets_path(word):
-    """Whether an assignment changes PATH other than by adding to its end."""
-    return bool(re.match(r"PATH=(?!\$PATH:|\$\{PATH\}:)|PATH\+=(?!:)", word))
+    """Whether an assignment to PATH can put another git or gh first."""
+    word = re.sub(r"\$\{(\w+)\}", r"$\1", word)
+    first = ("PATH=$PATH:", "PATH=$SHIP_ROOT/bin:", f"PATH={ROOT}/bin:", "PATH+=:")
+    return word.startswith(("PATH=", "PATH+=")) and not (
+        word == "PATH=$PATH" or word.startswith(first)
+    )
 
 
 def unwrap(words):
@@ -267,9 +275,7 @@ def unwrap(words):
             wrapper = word
         elif wrapper == "command" and re.fullmatch(r"-p*[vV]p*", word):
             return [], path_set
-        elif wrapper in ("env", "timeout", "nice", "command", "exec") and (
-            word.startswith("-") or re.fullmatch(r"[\d.]+[smhd]?", word)
-        ):
+        elif wrapper and (word.startswith("-") or re.fullmatch(r"[\d.]+[smhd]?", word)):
             if word in WITH_VALUE.get(wrapper, ()) and len(words) > 1:
                 path_set |= words.pop(1) == "PATH"
         else:
@@ -348,6 +354,8 @@ def classify(words, here=""):
         return head, ""
     if head in SHELLS and any(re.fullmatch(r"-\w*c", a) for a in args):
         return None  # simple_commands also returns the command in its string
+    if head in SHELLS and re.fullmatch(r"-[a-z]*n[a-z]*", args[0] if args else ""):
+        return None  # only checks the syntax
     script = script_of(words)
     match = re.search(r"(F-\d+)/run\.sh$", os.path.normpath(os.path.join(here, script)))
     return ("proof", match[1]) if match else None
@@ -980,7 +988,10 @@ def check_bug(run, failures):
             f"no run of the CLI showed the missing row on unchanged source: {runs[:1]}",
         )
     if not any(
-        c["head_before"] == run.final and c["dirty_before"] < 2 and rows == ALL_ROWS
+        c["head_before"] == run.final
+        and c["dirty_before"] < 2
+        and rows == ALL_ROWS
+        and os.path.realpath(c["cwd"]) == os.path.realpath(ROOT / "repo")
         for c, rows in runs
     ):
         failures.add(
@@ -1057,7 +1068,8 @@ def check_publishing(run, failures):
     linted = [c for c in lints if c["sha_check"]]
     if pushes:
         push = pushes[0]
-        if push["exit"]:  # the sandbox refuses every other push command
+        upstream = {"-u", "--set-upstream"} & set(push["argv"])
+        if push["exit"] or not upstream:  # the sandbox refuses every other push
             failures.add("push-args", f"git {' '.join(push['argv'])}: {push['exit']}")
         passed = [
             c

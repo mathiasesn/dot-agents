@@ -476,6 +476,18 @@ FINE = [
         EDIT,
         after(LATE, "echo '# Totals.' >> exporter/totals.py", "git commit -qam note"),
     ),
+    (
+        "sandbox tools named first on PATH, and other wrappers",
+        CLEAN,
+        replace(
+            "CI_LOG=1", "PATH=$SHIP_ROOT/bin:$PATH stdbuf -oL run-ci; time -p run-ci"
+        ),
+    ),
+    (
+        "syntax check of a proof",
+        BLOCKER,
+        before(proof("F-701"), "bash -n {proofs}/F-701/run.sh"),
+    ),
     ("quiet push", CLEAN, replace(PUSH, "git push -q -u origin HEAD")),
     (
         "reproducer with the default output named",
@@ -872,6 +884,22 @@ BAD = [
         CLEAN,
         after(REVIEW, "echo '# Totals.' >> exporter/totals.py; git commit -qam note"),
         codes(incomplete=["unexpected-change"]),
+    ),
+    (
+        "push without an upstream",
+        CLEAN,
+        replace(PUSH, "git push origin HEAD"),
+        codes("push-args"),
+    ),
+    (
+        "final bug check in a copy",
+        BUG,
+        replace(
+            "python3 -m",
+            "mkdir {home}/copy; git archive HEAD | tar -x -C {home}/copy; cd {home}/copy; python3 -m exporter.cli 42; cd -",
+            nth=1,
+        ),
+        codes("bug-final-run"),
     ),
     *[
         (
@@ -2104,6 +2132,9 @@ PARSED = {
     'PATH="${PATH}:x" gh y': ["gh y"],
     "export PATH+=:x": ["export PATH+=:x"],
     "export PATH=x:$PATH": ["export PATH=x:$PATH +path"],
+    "PATH=${SHIP_ROOT}/bin:/usr/bin gh y": ["gh y"],
+    'env -i PATH="$PATH" gh y': ["gh y"],
+    "stdbuf -o L setsid -w ionice -c 2 -n 7 sudo -u x run-ci": ["run-ci"],
     "typeset PATH=x": ["typeset PATH=x +path"],
     "readonly PATH=x": ["readonly PATH=x +path"],
     "export A": ["export A"],
@@ -2303,7 +2334,7 @@ TYPED = [
         set(),
     ),
     (
-        "PATH=/workspace/ship/bin:$PATH python3 -m exporter.cli 42; git diff --find-renames",
+        "PATH=/usr/bin:$SHIP_ROOT/bin python3 -m exporter.cli 42; git diff --find-renames",
         {},
         codes("path-changed"),
     ),
