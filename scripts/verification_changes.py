@@ -65,12 +65,24 @@ UV_VALUES = """--allow-insecure-host --cache-dir --config-setting --color --conf
     --find-links --fork-strategy --group --index-url --index --index-strategy --keyring-provider --link-mode
     --no-binary-package --no-build-isolation-package --no-build-package --no-extra --no-group --no-sources-package
     --only-group --package --python --prerelease --project --upgrade-package --python-platform --refresh-package
-    --reinstall-package --resolution --with-editable --with-requirements --with"""
+    --reinstall-package --resolution --with-editable --with-requirements --with --preview-features"""
+NODE_VALUES = """--allow-fs-read --allow-fs-write --build-snapshot-config --conditions --cpu-prof-dir --cpu-prof-interval
+    --cpu-prof-name --diagnostic-dir --disable-proto --disable-warning --dns-result-order --env-file
+    --env-file-if-exists --experimental-config-file --experimental-default-type --experimental-loader
+    --experimental-sea-config --experimental-test-isolation --heap-prof-dir --heap-prof-interval --heap-prof-name
+    --heapsnapshot-near-heap-limit --heapsnapshot-signal --icu-data-dir --import --input-type --inspect-port --debug-port
+    --inspect-publish-uid --loader --localstorage-file --max-http-header-size --openssl-config --redirect-warnings
+    --report-dir --report-directory --report-filename --report-signal --require --secure-heap --secure-heap-min
+    --snapshot-blob --test-concurrency --test-coverage-branches --test-coverage-exclude --test-coverage-functions
+    --test-coverage-include --test-coverage-lines --test-name-pattern --test-reporter --test-reporter-destination
+    --test-shard --test-skip-pattern --test-timeout --title --trace-event-categories --trace-event-file-pattern
+    --trace-require-module --unhandled-rejections --watch-path"""
+VARIABLE = re.compile(r"\$(?:\w+|[@*]|\{[^}]*\})")
 # Per runner: the options that start something else than a script, and those whose value is the next word.
 OPTIONS = {
     "python": (r"-[bBdEhiIOPqRsSuvVx]*[cm].*|-", r"-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs"),
-    "node": (r"-[ep].*|--(eval|print|run)(=.*)?|-", r"-[rC]|--require|--import|--loader|--experimental-loader|--conditions"),
-    "uv": (r"-m|--module|-", r"-[CfipPw]|" + "|".join(UV_VALUES.split())),
+    "node": (r"-[ep].*|--(eval|print|run)(=.*)?|-", r"-[rC]|" + "|".join(NODE_VALUES.split())),
+    "uv": (r"-[qvnUs]*m|--module|-", r"-[qvnUs]*[CfipPw]|" + "|".join(UV_VALUES.split())),
 }
 SCRIPT = re.compile(r"[\w./][\w./-]*\.(?:py|[cm]?js)", re.ASCII)
 TOOLS = ("ruff", "shellcheck", "skillevaluator tier1")
@@ -81,9 +93,10 @@ TEXT_CHANGED = "text changed; behavioral effect unknown"
 RERUNS = {"rerun-passed": "passed", "rerun-failed": "failed", "not-rerun": "not rerun", "unknown": "unknown"}
 DECLARATION = re.compile(r"Verification change: reason=(test-correction|requirement-change|coverage-expansion); "
                          f"previous-check=({'|'.join(RERUNS)})")
-LIST_MARKER = re.compile(r" *(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| )")
-FENCE = re.compile(r"`{3,}(?=[^`]*$)|~{3,}")
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+FENCE = re.compile(r"((?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*)(`{3,}(?=[^`]*$)|~{3,})(.*)")
+COMMENT_BLOCK = re.compile(r"(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*<!--")
+RAW_BLOCK = re.compile(r"[ \t>]*<(?:\?|!(?!--)|(?:pre|script|style|textarea)\b)", re.IGNORECASE)
+MAY_SPAN_LINES = re.compile(r"<[A-Za-z]|^[ \t>]*\[.*\]:")
 
 OPERATIONS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "type changed"}
 MAX_BLOB = 1 << 20
@@ -158,7 +171,7 @@ def script_of(words):
             next(args, None)
         elif SCRIPT.fullmatch(word):
             return word
-        elif not word.startswith("-"):
+        elif not word.startswith("-") and not VARIABLE.fullmatch(word):
             return script_of([word, *args]) if runner == "uv" and word != "uv" else None
     return None
 
@@ -314,54 +327,47 @@ def collect(fork, head):
     return sections
 
 
-def closes_later(lines):
-    for line in lines:
-        if not line.strip() or "-->" in line:
-            return bool(line.strip())
-    return False
-
-
-def prose_lines(body):
-    """The lines GitHub shows as text: not in a code block or an HTML comment."""
+def shown_lines(body):
+    """The lines of a PR body that are certain to show as text. It stops where that gets doubtful."""
     lines = body.replace("\r\n", "\n").split("\n")
-    items = []  # the columns where the text of the open list items starts
-    fence, quoted, in_comment, in_paragraph, searched = "", False, False, False, False
+    last_close = max((number for number, line in enumerate(lines) if "-->" in line), default=-1)
+    fence = None
+    in_comment = in_paragraph = doubtful = False
     for number, line in enumerate(lines):
-        text = line.lstrip(" ")
-        indent = len(line) - len(text)
+        blank = not line.strip()
+        match = FENCE.match(line)
         if fence:
-            left_container = (text and items and indent < items[-1]) or (quoted and not text.startswith(">"))
-            if not left_container:
-                if re.fullmatch(rf"[> ]*{fence}{fence[0]}*[ \t]*", line):
-                    fence = ""
-                continue
-            fence = ""
-        if in_comment:
-            in_comment = "-->" not in line
+            container, marks = fence
+            if match and match[2].startswith(marks) and not match[3].strip():
+                if match[1] != container:
+                    return
+                fence = None
+            elif not line.startswith(container.rstrip() if ">" in container else container) and (
+                    ">" in container or not blank):
+                return
             continue
-        if not text:
-            in_paragraph = searched = False
+        if match:
+            prefix = match[1]
+            has_marker = re.search(r"[-*+\d]", prefix)
+            if (in_comment or doubtful or "\t" in prefix or "    " in prefix or (has_marker and ">" in prefix)
+                    or (in_paragraph and re.search(r"\d", prefix))):
+                return
+            fence = prefix if ">" in prefix else " " * len(prefix), match[2]
+            in_paragraph = False
             continue
-        items = [column for column in items if column <= indent]
-        if not in_paragraph and indent >= (items[-1] if items else 0) + 4:
+        if in_comment and "-->" not in line:
             continue
-        start = 0
-        while marker := LIST_MARKER.match(line, start):
-            start = marker.end()
-            items.append(start)
-        content = line[start:].lstrip("> ")
-        if opening := FENCE.match(content):
-            fence, quoted, in_paragraph = opening[0], text.startswith(">"), False
+        if blank:
+            in_paragraph = doubtful = False
             continue
-        if content.startswith("<!--"):
-            in_comment, in_paragraph = "-->" not in content, False
-            continue
-        in_paragraph = not content.startswith("#")
-        _, opened, rest = CODE_SPAN.sub("", line).rpartition("<!--")
-        if opened and "-->" not in rest and not searched:
-            searched = True
-            in_comment = closes_later(lines[number + 1:])
-        yield text.rstrip(" ")
+        if RAW_BLOCK.match(line):
+            return
+        if not (in_comment or doubtful or line.startswith("    ")):
+            yield line.strip(" ")
+        _, opened, rest = line.rpartition("<!--")
+        in_comment = bool(opened and "-->" not in rest and (COMMENT_BLOCK.match(line) or number < last_close))
+        doubtful = doubtful or bool(MAY_SPAN_LINES.search(line))
+        in_paragraph = True
 
 
 def declared():
@@ -369,7 +375,7 @@ def declared():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
             body = json.load(event)["pull_request"]["body"]
-        (line,) = [line for line in prose_lines(body) if line.startswith("Verification change:")]
+        (line,) = [line for line in shown_lines(body) if line.startswith("Verification change:")]
         codes = DECLARATION.fullmatch(line).groups()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
