@@ -308,9 +308,10 @@ class ReporterTest(Repo):
             "README.md", "src/app.py", "docs/scripts/check.sh", "x/.github/workflows/y.yml",
             "scripts/sub/test_x.py", "skills/demo/scripts/nested/test_x.py", "scripts/testing.py",
             "workflows/other.js", "skills/diagnose/SKILL.md", "commands/sub/x.md",
-            "agents/implementer.md", "instructions/RTK.md", "skills/plan-task/scripts/plan.py",
+            "agents/implementer.md", "instructions/RTK.md",
             "skills/orchestrate/references/sub/x.md", "skills/full-review/references/runner.Dockerfile",
             "vendor/evals/demo.json",
+            "sub/ruff.toml",
         ]
         watched = {
             "checks": [
@@ -318,6 +319,7 @@ class ReporterTest(Repo):
                 ".github/workflows/x.yml", "scripts/test_sync.py", "scripts/verification_changes.py",
                 "skills/demo/scripts/test_demo.py", "skills/full-review/tests/fanout-harness.mjs",
                 "workflows/full-review-fanout.js",
+                "ruff.toml",
             ],
             "evaluations": [
                 "evals/demo/config.yml", "evals/demo/grader.py", "skills/demo/evals/EVAL.md",
@@ -332,6 +334,7 @@ class ReporterTest(Repo):
                 *(f"skills/{name}/SKILL.md" for name in (
                     "plan-task", "orchestrate", "full-review", "review-pr", "address-review",
                     "triage-findings", "prs")),
+                "skills/orchestrate/scripts/orch.sh", "skills/plan-task/scripts/plan.py",
             ],
         }
         categories = {path: category for category, paths in watched.items() for path in paths}
@@ -577,6 +580,46 @@ class ReporterTest(Repo):
             self.assertFalse(marker.exists(), "repository content was executed")
             self.assertEqual(snapshot(), before)
 
+    def test_review_round_1(self):
+        check, data, moved = "scripts/check.sh", "evals/a/evals.json", "same content\n" * 5
+        modified = f"modified · checks · `{check}`"
+        rows = [  # (name, old tree, new tree, report)
+            ("symlinked check.sh", {check: "run_py a.py\n"}, {check: ("120000", "run_py CANARY.py")},
+             {"Observations": [entry(f"type changed · checks · `{check}`", "details unavailable")]}),
+            ("rename across categories", {"scripts/test_x.py": moved},
+             {"scripts/test_x.py": None, "commands/x.md": moved},
+             {"Observations": [entry("renamed · approval · `scripts/test_x.py` → `commands/x.md`")]}),
+            ("deleted", {check: "run_py a.py\n", data: evals({"id": "a"})}, {check: None, data: None},
+             {"Observations": [entry(f"deleted · evaluations · `{data}`"), entry(f"deleted · checks · `{check}`")]}),
+        ]
+        target = "evals/ship-spec/tests/check_cases.py"
+        for call in ("uv run --offline --no-config --no-project --python '>=3.11' python -I", "python3 -I"):
+            without, having = {check: "true\n"}, {check: f"true\n  {call} {target} --token CANARY\n"}
+            rows += [
+                (f"added: {call}", without, having,
+                 {"Files touched": [entry(modified, f"new invocation: `{target}`")]}),
+                (f"removed: {call}", having, without, {"Observations": [entry(modified, GONE + f"`{target}`")]}),
+            ]
+        for name, old, new, expected in rows:
+            with self.subTest(name):
+                self.assertEqual(self.report(*self.pair(old, new)), expected)
+
+        with self.subTest("equal in Python, different as JSON"):
+            field = "expected_output"
+            fork, head = self.pair(
+                {data: evals({"id": "a", field: 1}, {"id": "b", field: 1})},
+                {data: evals({"id": "a", field: True}, {"id": "b", field: 1.0})})
+            self.assertEqual(self.report(fork, head), {"why": UNKNOWN, "Changed expectations": [entry(
+                f"modified · evaluations · `{data}`",
+                *(f"case {n} → {n} · `{field}`: {TEXT}" + local(fork, head, data, field, n - 1, n - 1)
+                  for n in (1, 2)))]})
+
+        with self.subTest("replacement ref"):
+            fork, head = self.pair({check: "run_py a.py\n"}, {check: "run_py b.py\n"})
+            self.git("replace", self.git("rev-parse", f"{head}:{check}"), self.git("rev-parse", f"{fork}:{check}"))
+            self.assertEqual(self.report(fork, head), {"Observations": [
+                entry(modified, GONE + "`a.py`", "new invocation: `b.py`")]})
+
     def test_unavailable(self):
         root = self.commit({"a": "1\n"})
         fork = self.commit({"scripts/test_a.py": "1\n"}, root)
@@ -659,6 +702,50 @@ class ReporterTest(Repo):
             self.assertTrue(any(item.startswith("case ") for item in items))
             self.assertTrue(text.rstrip().endswith("\n  - details omitted"), text[-300:])
             self.assertNotIn("omitted", out)
+
+        long = [f"scripts/test_{i:03}_{'x' * 80}.py" for i in range(500)]
+        with self.subTest("a huge entry leaves the later bullets"):
+            path = "evals/demo/evals.json"
+            others = {
+                ".githooks/pre-commit": "checks", "commands/a.md": "approval", "commands/b.md": "approval",
+                "instructions/AGENTS.md": "approval", "instructions/CLAUDE.md": "approval",
+                "instructions/REVIEW.md": "approval", "scripts/check.sh": "checks", "scripts/sync.py": "approval",
+                "scripts/test_a.py": "checks", "scripts/x_hook.py": "approval",
+                "skills/orchestrate/SKILL.md": "approval", "skills/plan-task/SKILL.md": "approval",
+                "skills/prs/SKILL.md": "approval", "skills/review-pr/SKILL.md": "approval",
+            }
+
+            def tree(value):
+                cases = ({"id": str(i), "expected_output": value, "assertions": [value]} for i in range(45))
+                return {path: evals(*cases), **dict.fromkeys(others, value + "\n")}
+
+            fork, head = self.pair(tree("a"), tree("b"))
+            text = self.run_report(fork, head, LINKS)
+            out = self.parse(text, fork, head)
+            self.assertEqual(out.get("Files touched"), [
+                entry(f"modified · {category} · `{p}`") for p, category in sorted(others.items())])
+            self.assertRegex(text, r"\n  - details omitted\n+### Files touched\n")
+            self.assertNotIn("omitted", out)
+        with self.subTest("too many files keep a missing invocation"):
+            fork, head = self.pair({"scripts/check.sh": "run_py scripts/test_gone.py\n"},
+                                   {"scripts/check.sh": "true\n", **dict.fromkeys(long, "assert True\n")})
+            out = self.report(fork, head)
+            self.assertEqual(out["Observations"], [
+                entry("modified · checks · `scripts/check.sh`", GONE + "`scripts/test_gone.py`")])
+            shown = out["Files touched"]
+            self.assertGreater(len(shown), 100)
+            self.assertEqual(shown, [entry(f"added · checks · `{p}`") for p in long[:len(shown)]])
+            self.assertEqual(out["omitted"], (500 - len(shown), f"git diff --name-status -M {fork} {head}"))
+
+        # After the long names: one short file, then 7 dataset inputs in one bullet.
+        inputs = [f"skills/z/evals/files/{i}" for i in range(7)]
+        fork, head = self.pair({"a": "1\n"}, dict.fromkeys([*long, "scripts/test_z.py", *inputs], "x\n"))
+        out = self.report(fork, head)
+        shown = out["Files touched"]
+        with self.subTest("nothing after the first dropped entry"):
+            self.assertEqual(shown, [entry(f"added · checks · `{p}`") for p in long[:len(shown)]])
+        with self.subTest("dropped inputs count every file"):
+            self.assertEqual(out["omitted"][0], 508 - len(shown))
 
 
 class WorkflowTest(Repo):
