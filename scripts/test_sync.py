@@ -288,11 +288,14 @@ class SyncTest(unittest.TestCase):
     def test_preview_continues_past_looped_parent(self):
         codex = self.home / ".codex"
         codex.mkdir()
-        (codex / "skills").symlink_to("skills")
+        skills = codex / "skills"
+        skills.symlink_to("skills")
         result = self.sync("--dry-run", "--only", "codex")
-        self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+        self.assertIn(f"WARNING: {skills} is looping;", result.stderr)
+        self.assertNotIn(f"{skills}/", result.stdout)
+        self.assertIn(f"[dry-run] link {codex / 'AGENTS.md'} ->", result.stdout)
         self.assertIn("Done.", result.stdout)
-        self.assertEqual((codex / "skills").readlink(), Path("skills"))
+        self.assertEqual(skills.readlink(), Path("skills"))
 
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
@@ -1820,8 +1823,7 @@ class SyncTest(unittest.TestCase):
 
                     preview = self.previewed(*only)
                     self.assertIn(f"WARNING: {link} is {reason}", preview.stderr)
-                    if kind == "other":
-                        self.assertNotIn(f"{link}/", preview.stdout)
+                    self.assertNotIn(f"{link}/", preview.stdout)
                     errors = self.refused(*only)
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn(f"{link} is {reason}", errors[0])
