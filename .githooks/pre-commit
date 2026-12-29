@@ -51,7 +51,7 @@ if grep -qE '^skills/orchestrate/scripts/' <<<"$staged_all"; then
 fi
 # address_review_post_hook.py uses round.py's draft parser and approval token (round.py imports snapshot.py).
 check '^(scripts/|sync\.sh|\.githooks/|skills/(address-review|review-pr)/scripts/)' scripts/test_sync.py
-if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/tests/)' <<<"$staged_all"; then
+if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/(scripts|tests)/)' <<<"$staged_all"; then
   if command -v node >/dev/null && ! node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js >/dev/null; then
     echo "ERROR: skills/full-review/tests/fanout-harness.mjs failed" >&2
     exit 1

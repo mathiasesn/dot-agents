@@ -362,8 +362,13 @@ def label(row, key, allowed):
     return value if value in allowed else "other"
 
 
+def exact(row, key, shown):
+    """A value to compare, never to print: two unrecognised values both show as "other"."""
+    return json.dumps(row[key], sort_keys=True) if shown == "other" else shown
+
+
 def decision_label(row):
-    """Return (disposition, the label the tables show)."""
+    """Return (disposition to compare, label the tables show)."""
     if row.get("decision") == "fix":
         return "applied", "applied (legacy fix)"
     # address-review logs a deferral as "skipped". Its bot status rows defer nothing.
@@ -372,7 +377,7 @@ def decision_label(row):
     decision = label(row, "decision", DECISIONS)
     if decision == "applied" and row.get("mode") == "ship" and row.get("via") in ("auto", "asked"):
         return decision, f"applied ({row['via']})"
-    return decision, decision
+    return exact(row, "decision", decision), decision
 
 
 def source_names(row):
@@ -436,19 +441,21 @@ def decision_lines(rows, runs):
         usable["run and finding link"] += 1
         for key in keys:
             dispositions.setdefault(key, set()).add(disposition)
-        versions = linked.setdefault((keys, mode, disposition), set())
-        counts["replayed"] += (decision, severity) in versions
-        versions.add((decision, severity))
+        versions = linked.setdefault((keys, exact(row, "mode", mode), disposition), set())
+        version = (mode, decision, severity, exact(row, "severity", severity))
+        counts["replayed"] += version in versions
+        versions.add(version)
         if len(versions) > 1:
             conflicted |= keys
 
     conflicted |= {key for key, seen in dispositions.items() if len(seen) > 1}
     counts["conflicts"] = len(conflicted)
     overall, by_reviewer = Counter(), Counter()
-    for (keys, mode, _), versions in linked.items():
+    for (keys, _, _), versions in linked.items():
         if keys & conflicted:
+            counts["left out"] += len(versions)
             continue
-        ((decision, severity),) = versions
+        ((mode, decision, severity, _),) = versions
         overall[mode, decision, severity] += 1
         for name in {name for key in keys for name in index[key]}:
             by_reviewer[name, mode, decision] += 1
@@ -460,6 +467,8 @@ def decision_lines(rows, runs):
     lines += ["", "Draft mode: applied means included in the review and rejected means dropped from it, not fixed or refuted."]
     if counts["unresolved"]:
         lines.append(f"Unresolved references: {counts['unresolved']}")
+    if counts["left out"]:
+        lines.append(f"Linked decisions left out because of a conflict: {counts['left out']}")
     for heading, decided in (("Decisions in history (not linked)", history), ("Decisions linked to findings", overall)):
         lines += ["", f"## {heading}"]
         lines += table(["Mode", "Decision", "Severity", "Count"], [[*key, n] for key, n in sorted(decided.items())])
@@ -517,6 +526,7 @@ def report(decisions_path, run_paths):
         "",
         "- Only the supplied records are counted. Interrupted sessions that saved no record are missing.",
         "- A repeated issue across runs is not linked.",
+        "- Each logged decision counts once, so a finding in two decisions that cover different findings counts in both, even when their severities differ.",
         "- Unique means the sole observed reporter, not that removing that reviewer would cause a miss.",
     ]
     print("\n".join(lines))
@@ -528,15 +538,17 @@ def main():
     record = commands.add_parser("record", help="validate a run from stdin and save it", allow_abbrev=False)
     record.add_argument("--dir", required=True, help="existing private directory for the run file")
     reporting = commands.add_parser("report", help="summarize run files and a decision log", allow_abbrev=False)
-    reporting.add_argument("--decisions", help="decision log (JSONL)")
+    reporting.add_argument("--decisions", action="append", help="decision log (JSONL)")
     reporting.add_argument("--runs", nargs="+", action="extend", help="run files written by record")
     args = parser.parse_args()
     if args.command == "record":
         record_run(args.dir)
     elif args.decisions is None and args.runs is None:
         reporting.error("no input")
+    elif args.decisions and len(args.decisions) > 1:
+        reporting.error("more than one decision log")
     else:
-        report(args.decisions, args.runs)
+        report(args.decisions[0] if args.decisions else None, args.runs)
 
 
 if __name__ == "__main__":
