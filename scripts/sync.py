@@ -1552,8 +1552,7 @@ def main():
     try:
         for h in targets:
             syncer.skip_dirs = [d for owner, d, _, reason in blocked
-                                if owner == h and (reason in ("dangling", "looping")
-                                                   or reason.endswith("checkout"))]
+                                if owner == h and reason != "not a directory"]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:
