@@ -548,8 +548,9 @@ class Syncer:
                     swept = generated == "swept"
                     if not (what := overlap(Path(os.path.realpath(d)), swept)):
                         continue
-                    blame = next((p for p in links if overlap(
-                        Path(os.path.realpath(p)) / d.relative_to(p), swept)), d)
+                    # The deepest link outside the checkout: one above it may be harmless.
+                    blame = next((p for p in reversed(links)
+                                  if not overlap(Path(os.path.realpath(p.parent)), False)), d)
                     if os.path.islink(blame):
                         what = f"linked to {what.removeprefix('part of ')}"
                     found = (d, blame, what)
