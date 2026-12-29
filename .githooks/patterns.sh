@@ -10,7 +10,7 @@ if [ -n "${DOT_AGENTS_BLOCKLIST:-}" ]; then
 elif [ -r "$HOME/.config/dot-agents/blocked-patterns" ]; then
   BLOCKLIST="$HOME/.config/dot-agents/blocked-patterns"
 else
-  git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  git_common_dir=$(git rev-parse --git-common-dir 2>/dev/null || true)
   if [ -n "$git_common_dir" ] && [ -r "$git_common_dir/info/blocked-patterns" ]; then
     BLOCKLIST="$git_common_dir/info/blocked-patterns"
   else
