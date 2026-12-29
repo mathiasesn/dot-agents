@@ -47,7 +47,7 @@ TEMPLATE = re.compile(r"`(?:\\.|[^`\\])*`", re.DOTALL)
 QUOTED = re.compile(STRING.pattern + r"|(?<![\w\\])[\"'`]", re.DOTALL)
 # A YAML block (password: |) is every line indented as far as its first. A private key goes on to the end of the text.
 BLOCK = re.compile(r"[|>][+\-\d]{0,2}[ \t]*(?:#[^\n]*|\r)?\n(?:[ \t]*\r?\n)*([ \t]+)[^\n]*(?:\n(?:\1[^\n]*|[ \t]*\r?(?=\n)))*")
-PRIVATE_KEY = r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*"
+PRIVATE_KEY = r"(?:-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+: ).*"
 FENCE = re.compile(r"(?:>[ \t]*)*(`{3,}|~{3,}).*?(?:(?P<closed>\1)|\Z)", re.DOTALL)
 LABELLED_KEY = re.compile(r"\\?[\"'`]?" + PRIVATE_KEY, re.DOTALL)
 # What joins a value to the next one in code. Two short plain words after "password: x or" are prose, unless a string or a word like Summer2024 follows.

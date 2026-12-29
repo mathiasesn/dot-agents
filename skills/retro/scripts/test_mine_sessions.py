@@ -587,6 +587,8 @@ class MineSessionsTests(unittest.TestCase):
             ("use AIza" + "a" * 35, "a" * 35),
             ("jwt eyJhbGci.eyJzdWIi.c2lnbmF0", "c2lnbmF0"),
             ("-----BEGIN RSA " + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
+            ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n\nfakevalue1", "fakevalue1"),
+            ("PuTTY-User-Key-File-" + "3: ssh-ed25519\nPrivate-Lines: 1\nfakevalue1", "fakevalue1"),
         ]:
             with self.subTest(text):
                 _, out, _ = self.run_main({"a": [row("1", text)], "b": [row("2", text)]})
