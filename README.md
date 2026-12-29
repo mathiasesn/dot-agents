@@ -100,10 +100,11 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 | [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
-**Fix and verify**
+**Build, fix and verify**
 
 | Skill | What it does |
 |---|---|
+| [`orchestrate`](skills/orchestrate/SKILL.md) | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
 | [`diagnose`](skills/diagnose/SKILL.md) | See a bug fail, find every cause, fix each at its root, add a regression test |
 | [`create-formal-verification-skill`](skills/create-formal-verification-skill/SKILL.md) | Generates a project-local skill that checks one property tests rarely reach, such as a race, with a model checker, verifier, proof or property tests (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`principle-fix-root-causes`](skills/principle-fix-root-causes/SKILL.md) | Traces each symptom to the first place things went wrong and fixes it there |
@@ -144,7 +145,6 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | Command | What it does |
 |---|---|
 | [`/ship-spec`](commands/ship-spec.md) | Builds a change and review-fixes it until no blocking findings remain, then drafts the PR |
-| [`/orchestrate`](commands/orchestrate.md) | Splits a task into subtasks for `implementer` agents, then verifies, reviews and simplifies |
 | [`/review-loop`](commands/review-loop.md) | Reviews every open PR that requests your review and carries the `human-review` label |
 | [`/address-loop`](commands/address-loop.md) | Works through your PRs that need attention, oldest first, each in its own background session |
 | [`/pr-steward`](commands/pr-steward.md) | One scheduled pass over assigned PRs: triage, dispatch reviews, report blockers |
@@ -426,6 +426,8 @@ Run the full suite locally with `./scripts/check.sh`.
   ```
 
 </details>
+
+For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
 
 ---
 

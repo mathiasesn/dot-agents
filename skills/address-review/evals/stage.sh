@@ -14,11 +14,10 @@ mkdir -p "$1"
 cp -R "$skill" "$dest"
 deps="$dest/evals/files/push/deps"
 rm -- "$deps/README.md"
-mkdir -p "$deps/commands" "$deps/skills" "$deps/hooks"
-cp "$repo/commands/orchestrate.md" "$deps/commands/"
+mkdir -p "$deps/skills" "$deps/hooks"
 cp "$repo/instructions/AGENTS.md" "$repo/instructions/REVIEW.md" "$deps/"
 cp -R "$repo/agents" "$repo/workflows" "$deps/"
-for name in address-review review-pr full-review triage-findings no-comments show-me; do
+for name in orchestrate address-review review-pr full-review triage-findings no-comments show-me; do
   mkdir "$deps/skills/$name"
   (cd "$repo/skills/$name" && tar -cf - --exclude=./evals --exclude=./tests .) | tar -xf - -C "$deps/skills/$name"
 done
