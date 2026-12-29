@@ -196,6 +196,7 @@ def record_run(directory):
     else:
         try:
             with open(fd, "wb") as file:
+                os.fchmod(file.fileno(), 0o600)
                 file.write(content)
         except OSError:
             os.unlink(name, dir_fd=parent)
@@ -313,6 +314,9 @@ def cohort_lines(runs):
         lines += ["", f"## {group} · {caller} · {route} · panel {panel}{' (partial)' if partial else ''}", "", f"Runs: {len(members)}"]
         failures = {label: sum(r[flag] for r in members) for flag, label in FLAGS.items()}
         failures["Semgrep failed"] = sum(r["semgrep"] == "failed" for r in members)
+        failures["Security ran without Semgrep"] = sum(
+            r["semgrep"] == "skipped" and r["reviewers"]["security"]["state"] in ATTEMPTED for r in members
+        )
         lines += [f"{label}: {n}" for label, n in failures.items() if n]
         findings = [(f, reporters(r, f)) for r in members for f in r["findings"].values()]
 
@@ -422,20 +426,21 @@ def decision_lines(rows, runs):
             history[mode, decision, severity] += 1
             continue
         usable["run and finding link"] += 1
+        slot = comparable(row, "mode", mode)
         for key in keys:
-            dispositions.setdefault(key, set()).add(disposition)
-        versions = linked.setdefault((keys, comparable(row, "mode", mode), disposition), set())
+            dispositions.setdefault((key, slot), set()).add(disposition)
+        versions = linked.setdefault((keys, slot, disposition), set())
         version = (mode, decision, severity, comparable(row, "severity", severity))
         counts["replayed"] += version in versions
         versions.add(version)
         if len(versions) > 1:
-            conflicted |= keys
+            conflicted |= {(key, slot) for key in keys}
 
-    conflicted |= {key for key, seen in dispositions.items() if len(seen) > 1}
+    conflicted |= {pair for pair, seen in dispositions.items() if len(seen) > 1}
     counts["conflicts"] = len(conflicted)
     overall, by_reviewer = Counter(), Counter()
-    for (keys, _, _), versions in linked.items():
-        if keys & conflicted:
+    for (keys, slot, _), versions in linked.items():
+        if any((key, slot) in conflicted for key in keys):
             counts["left out"] += len(versions)
             continue
         ((mode, decision, severity, _),) = versions
@@ -510,6 +515,8 @@ def report(decisions_path, run_paths):
         "- Only the supplied records are counted. Interrupted sessions that saved no record are missing.",
         "- A repeated issue across runs is not linked.",
         "- Each logged decision counts once, so a finding in two decisions that cover different findings counts in both, even when their severities differ.",
+        "- Different outcomes in different modes, such as deferred in ship and applied in fix, each count. Within one mode they are a conflict.",
+        "- A planned skip does not make a run incomplete; each section's panel shows who ran.",
         "- Unique means the sole observed reporter, not that removing that reviewer would cause a miss.",
     ]
     print("\n".join(lines))

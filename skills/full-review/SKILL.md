@@ -42,7 +42,7 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 - `references/verifier.md`: verifier and proof checker rules, with the evidence each finding kind needs.
 - `references/report-format.md`: the report (Step 3.6).
 - `scripts/contributions.py`: records one run per review (Step 3, **Record the run**).
-- `references/contributions.md`: an example record, and how to report on saved records. Not needed for a review.
+- `references/contributions.md`: the record's fields with an example (read at **Record the run**), and how to report on saved records.
 
 ## Models
 
@@ -172,20 +172,7 @@ cd <scratchpad> && python3 -I ~/.claude/skills/full-review/scripts/contributions
 JSON
 ```
 
-Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON only from values you know and the ones listed here, never from finding text (`references/contributions.md` has an example):
-
-- `run_id`: leave it out. When you resume a review that already has one, pass the same one.
-- `caller`: `standalone` (the user ran `/full-review`), `ship`, `review-pr`, `address`, `orchestrate`, else `other`.
-- `phase`: `initial` (first review of the change), `follow-up` (a later review after new commits), `fix` (a review of this session's fixes), else `unknown`.
-- `round`: the caller's round number; leave it out if there is none.
-- `route`: `caller-selected` when a caller named the reviewers, else the Step 2 table row: `small-docs` (first), `small-other` (second), `full` (third); `unknown` when the line count was 0 or failed.
-- `reviewers`: one entry per key (`ocr`, `code-review`, `security`, `context`, `live`, `codex`), from what the workflow returned **and** what Step 2 left out.
-  - Launched: `state` is its `status` (`ok`, `note`, `failed`); in the fallback, judge the reply the same way. No result for it: `launched`.
-  - Left out: `"state": "skipped"` and a `reason`: `small-diff`, `untrusted-pr`, `fix-round`, `replayed-start`, `not-installed`, `not-logged-in`, `caller-left-out` or `other`.
-  - `duration_s`, `cost_usd`: only when you observed them for that reviewer alone; never split a total or estimate.
-- `verify_failed`, `proof_check_failed`, `second_look_failed`: the workflow's `verifyFailed`, `proofCheckFailed`, `secondLookFailed` (fallback: true where **Reviewers** shows that ✗).
-- `semgrep`: from `semgrepFailed`: `failed` when it names an error, `skipped` when it says Semgrep was skipped or `security` was left out, `ok` when `security` finished and it is empty, else `unknown`. Suppressed Semgrep hits are not findings here.
-- `findings`: every merged finding, dropped ones included. `id`: its `n` (fallback: its verifier number). `number`: its number in the report, `null` for dropped. `raised_by`: its `raisedBy` as reviewer keys (any other name: `unknown`). `severity`, `bucket`, `verdict`, `regression`: the final values (`regression` is `unknown` if you have none, `verdict` is `UNVERIFIED` when the verifier failed).
+Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text.
 
 The script prints `Run ID: <run_id>`: put it in the report's **Run** line. If the script is missing or fails, keep the review as it is, write `**Run:** not recorded (<reason>)`, and don't retry or invent data. The verdict does not change.
 

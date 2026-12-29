@@ -4,7 +4,22 @@
 
 ## Record input
 
-An example for SKILL.md's **Record the run**, with synthetic values:
+The fields for SKILL.md's **Record the run** ("Step 2" and **Reviewers** are that file's too):
+
+- `run_id`: leave it out. When you resume a review that already has one, pass the same one.
+- `caller`: `standalone` (the user ran `/full-review`), `ship`, `review-pr`, `address`, `orchestrate`, else `other`.
+- `phase`: `initial` (first review of the change), `follow-up` (a later review after new commits), `fix` (a review of this session's fixes), else `unknown`.
+- `round`: the caller's round number; leave it out if there is none.
+- `route`: `caller-selected` when a caller named the reviewers, else the Step 2 table row: `small-docs` (first), `small-other` (second), `full` (third); `unknown` when the line count was 0 or failed.
+- `reviewers`: one entry per key (`ocr`, `code-review`, `security`, `context`, `live`, `codex`), from what the workflow returned **and** what Step 2 left out.
+  - Launched: `state` is its `status` (`ok`, `note`, `failed`); in the fallback, judge the reply the same way. No result for it: `launched`.
+  - Left out: `"state": "skipped"` and a `reason`: `small-diff`, `untrusted-pr`, `fix-round`, `replayed-start`, `not-installed`, `not-logged-in`, `caller-left-out` or `other`.
+  - `duration_s`, `cost_usd`: only when you observed them for that reviewer alone; never split a total or estimate.
+- `verify_failed`, `proof_check_failed`, `second_look_failed`: the workflow's `verifyFailed`, `proofCheckFailed`, `secondLookFailed` (fallback: true where **Reviewers** shows that ✗).
+- `semgrep`: from `semgrepFailed`: `failed` when it names an error, `skipped` when it says Semgrep was skipped or `security` was left out, `ok` when `security` finished and it is empty, else `unknown`. Suppressed Semgrep hits are not findings here.
+- `findings`: every merged finding, dropped ones included. `id`: its `n` (fallback: its verifier number). `number`: its number in the report, `null` for dropped. `raised_by`: its `raisedBy` as reviewer keys (any other name: `unknown`). `severity`, `bucket`, `verdict`, `regression`: the final values (`regression` is `unknown` if you have none, `verdict` is `UNVERIFIED` when the verifier failed).
+
+An example with synthetic values:
 
 ```json
 {"caller": "standalone", "phase": "initial", "route": "small-other",
