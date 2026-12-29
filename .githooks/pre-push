@@ -4,7 +4,7 @@
 set -euo pipefail
 
 own_dir=$(dirname -- "$(readlink -f -- "$0")")
-commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push "${1:-}")
+commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push "${1:-}" "${2:-}")
 [ -n "$commits" ] || exit 0
 
 # shellcheck source=patterns.sh

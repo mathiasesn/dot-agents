@@ -784,12 +784,20 @@ class SyncTest(unittest.TestCase):
         (self.home / "dotfiles" / "linked.yaml").symlink_to(self.home / "real.yaml")
         (self.home / "lib_rsa").mkdir()
         begin, putty = "-----" + "BEGIN", "PuTTY-User-Key-File-" + "3:"  # split, or the secret guard blocks this file
-        body = "A" * 64 + "\n"
+        body, end = "A" * 64 + "\n", "-----END PRIVATE KEY-----\n"
+        pem, sample = f"{begin} PRIVATE KEY-----\n{body}{end}", f"{begin} PRIVATE KEY-----\n...\n{end}"
+        legacy = f"{begin} RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: x\r\n\r\n{body}"
         for name in ("work_ed25519", "bitbucket-rsa", "test_rsa", "plain"):
             (self.home / name).write_text(f"{begin} OPENSSH PRIVATE KEY-----\n{body}")
-        for name, text in (("bag", f"Bag Attributes\n    x: 1\n{begin} PRIVATE KEY-----\n{body}"), ("putty", f"{putty} ssh-rsa\n"),
+        for name, text in (("bag", f"Bag Attributes\n    x: 1\n{begin} PRIVATE KEY-----\n{body}"), ("putty", f"{putty} ecdsa-sha2-nistp256\nComment: x\n{body}"),
                            ("bundle", "certificate\n" * 1000 + f"{begin} PRIVATE KEY-----\n{body}"),
-                           ("legacy", f"{begin} RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: x\r\n\r\n{body}"),
+                           ("legacy", legacy), ("gcp.json", json.dumps({"private_key": pem})), ("legacy.json", json.dumps({"k": legacy})),
+                           ("indented.yaml", "key: |\n  " + pem.replace("\n", "\n  ")), ("quoted", f'KEY="{pem}"'),
+                           ("spaces", pem.replace("KEY-----\n", "KEY-----   \n", 1)),
+                           ("pgp", f"{begin} PGP PRIVATE KEY BLOCK-----\n" + "Comment: x\n" * 9 + f"\n{body}"),
+                           ("short.md", sample.replace("...", "yourkeyhere")), ("path.md", sample + "src/" * 20),
+                           ("far.py", f'KEY = "{begin} PRIVATE KEY"\n' + "x = 1\n" * 500 + body),
+                           ("far2.py", f"{begin} PRIVATE KEY-----\n" + "x = 1\n" * 500 + body),
                            ("bom", f"\N{ZERO WIDTH NO-BREAK SPACE}{begin} RSA PRIVATE KEY-----\n{body}"),
                            ("a#b", f"{begin} PRIVATE KEY-----\n{body}"),
                            ("doc.md", f"```\n{begin} PRIVATE KEY-----\n...\n```\n")):
@@ -807,7 +815,8 @@ class SyncTest(unittest.TestCase):
                    "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
                    "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
                    "@app/.kube/config-prod", "@work_ed25519", "@bitbucket-rsa", "@~/test_rsa", "@plain#L1",
-                   "@.kube/linked.yaml", "@bag", "@putty", "@bom", "@bundle", "@legacy", "@a#b#L1", "@c#proj/.env#L1-20", "@.env#a#b",
+                   "@.kube/linked.yaml", "@bag", "@putty", "@bom", "@bundle", "@legacy",
+                   "@gcp.json", "@legacy.json", "@indented.yaml", "@quoted", "@spaces", "@pgp", "@a#b#L1", "@c#proj/.env#L1-20", "@.env#a#b",
                    "@app/.kube/config2", "@app/.kube/config-mapbox", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
                    "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
                    "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
@@ -818,7 +827,7 @@ class SyncTest(unittest.TestCase):
                    "@README.md#environment", "@src/primary_key.py", "@.environment",
                    "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa",
                    "@app/.kube/configmap.yaml", "@app/.kube/config-map.yml", "@app/.kube/config_maps", "@app/.kube/config-map2.yaml",
-                   "@app/.kube/configure.sh", "@app/.kube/configMapGenerator.yaml", "@doc.md", "@lib_rsa", "@parser.py", "@src/generate_rsa")
+                   "@app/.kube/configure.sh", "@app/.kube/configMapGenerator.yaml", "@doc.md", "@short.md", "@path.md", "@far.py", "@far2.py", "@lib_rsa", "@parser.py", "@src/generate_rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
@@ -2502,8 +2511,8 @@ class GitIdentityHookTest(unittest.TestCase):
     def line(self, local, remote=ZERO, local_ref="refs/heads/secretref-local"):
         return f"{local_ref} {local} refs/heads/secretref-remote {remote}\n"
 
-    def pre_push(self, *lines, code=0, remote="secretremote"):
-        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), remote, "/secret/url"],
+    def pre_push(self, *lines, code=0, remote="secretremote", url="/secret/url"):
+        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), remote, url],
                            input="".join(lines), cwd=self.work, env=self.env, capture_output=True,
                            text=True, check=False)
         self.assertNotIn("Traceback", r.stderr)
@@ -2663,6 +2672,7 @@ class GitIdentityHookTest(unittest.TestCase):
 
     def test_pre_push_scans_outgoing_commits(self):
         self.fixture()
+        self.g("remote", "add", "origin", "/secret/url")
         bad, name = "on internal-host-3\n", "internal-host-4.txt"
 
         def add(path, text, message="add", *args):
@@ -2722,6 +2732,8 @@ class GitIdentityHookTest(unittest.TestCase):
             self.g("merge", "-q", "--no-ff", "-m", "merge", side)
             passes(self.rev())
             passes(add("f", "gone\n", "remove it"))
+        with self.subTest("published where origin fetches from, pushed to its pushurl"):
+            self.pre_push(self.line(self.rev()), code=1, remote="origin", url="/public/url")
         with self.subTest("published on another remote only"):
             self.pre_push(self.line(self.rev()), code=1, remote="other")
             self.g("update-ref", "refs/remotes/origin/pub", clean)
@@ -3274,6 +3286,7 @@ class HookTest(unittest.TestCase):
     def test_pre_commit(self):
         for text, rc in (("hello\n", 0), ("on internal-host-3\n", 1),
                          ("PuTTY-User-Key-File-" + "3: ssh-ed25519\n", 1),
+                         ("PuTTY-User-Key-File-" + "3: ecdsa-sha2-nistp256\n", 1),
                          ("-----" + "BEGIN PGP PRIVATE KEY BLOCK-----\n", 1),
                          ("tok github_pat_" + "a" * 30 + "\n", 1)):
             (self.repo / "f.txt").write_text(text)

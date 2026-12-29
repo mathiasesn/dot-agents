@@ -3,7 +3,7 @@
 
 With --pre-push (run by .githooks/pre-push): read Git's ref updates on stdin and abort the push
 when a commit that is on no remote-tracking ref has another author email. Otherwise print the ids of
-the commits that are new to the remote it is given, for the content scan in .githooks/pre-push.
+the commits that are new to the remote (name and URL) it is given, for the content scan in .githooks/pre-push.
 
 Without arguments, a Claude Code hook that reads its event as JSON:
 SessionStart: drop a placeholder user.name/user.email (e.g. `t <a@b>`) that an agent
@@ -80,7 +80,7 @@ def push_git(step, *args, stdin=None):
     return r.stdout
 
 
-def pre_push(remote):
+def pre_push(remote, url):
     lines = sys.stdin.buffer.read().split(b"\n")
     if not lines[-1]:
         lines.pop()
@@ -127,9 +127,10 @@ def pre_push(remote):
     if bad:
         fail("outgoing author differs from global user.email\n" + " ".join(oid[:12] for oid in bad[:10])
              + "\nInspect one with: git show -s --format='%h %ae' <id>")
-    # another remote can be private, so only what this one has counts as published. A URL has no refs.
-    known = f"--remotes={remote}" if remote else "--remotes"
-    out = push_git("listing the outgoing commits", "rev-list", "--stdin", "--not", known, stdin=revs)
+    # another remote can be private, so only what this one has counts as published. Its refs say what is at
+    # the URL it fetches from: a URL without a remote, or another pushurl, gets a scan of everything.
+    known = ["--not", f"--remotes={remote}"] if git(".", "remote", "get-url", remote) == url else []
+    out = push_git("listing the outgoing commits", "rev-list", "--stdin", *known, stdin=revs)
     sys.stdout.write(out.decode())
 
 
@@ -244,7 +245,7 @@ def pushed_revs(args):
 def main():
     if sys.argv[1:2] == ["--pre-push"]:
         try:
-            pre_push(sys.argv[2] if len(sys.argv) > 2 else "")
+            pre_push(*sys.argv[2:4])
         except OSError:
             fail("running git failed; make sure it is installed and on PATH")
         return

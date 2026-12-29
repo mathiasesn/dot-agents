@@ -25,9 +25,10 @@ SECRET = re.compile(r"""(?ix) (?:^|/) (?:
 HARMLESS = re.compile(r"(?i)(?:\.pub|[._-](?:example|sample|template|dist))$")
 BACKUP = re.compile(r"(?i)(?:~|\.(?:(?:old|bak|backup|orig|save)\d*|\d+))$")
 KUBE_DIR = os.path.expanduser("~/.kube")
-# A key has a base64 body, perhaps after a few header lines; an example like "..." in a doc doesn't.
-PRIVATE_KEY = re.compile(rb"(?m)^(?:\xef\xbb\xbf)?(?:PuTTY-User-Key-File-\d+: (?:ssh|ecdsa)-|"
-                         rb"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----\r?\n(?:[^\n]{0,200}\n){0,5}?[A-Za-z0-9+/]{40})")
+# A key has a long base64 line soon after its header and before the next "-----" or header; an example like "..." doesn't.
+# What is between them is not checked, so a key in JSON, YAML or quotes counts too.
+PRIVATE_KEY = re.compile(rb"(?s)(?:PuTTY-User-Key-File-\d+: |-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)"
+                         rb"(?:(?!-----|PuTTY-User).){0,2000}?[A-Za-z0-9+/]{60}")
 
 
 def is_secret(path):
