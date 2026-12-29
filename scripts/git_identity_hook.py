@@ -2,7 +2,8 @@
 """Keep commits under the global git identity: a Claude Code hook and a Git pre-push check.
 
 With --pre-push (run by .githooks/pre-push): read Git's ref updates on stdin and abort the push
-when a commit that is on no remote-tracking ref has another author email.
+when a commit that is on no remote-tracking ref has another author email. Otherwise print the ids of
+those commits, for the content scan in .githooks/pre-push.
 
 Without arguments, a Claude Code hook that reads its event as JSON:
 SessionStart: drop a placeholder user.name/user.email (e.g. `t <a@b>`) that an agent
@@ -116,7 +117,7 @@ def pre_push():
     out = push_git("listing the outgoing commits", "rev-list", "--stdin", commit_encoding("."),
                    "--format=%H%x00%ae", "--not", "--remotes", stdin=b"".join(rev + b"\n" for rev in tips + olds))
     # rev-list puts a `commit <oid>` line, without NUL, before each formatted one
-    rows = [(commit[:12].decode(), email) for commit, nul, email in
+    rows = [(commit.decode(), email) for commit, nul, email in
             (line.partition(b"\0") for line in out.split(b"\n")) if nul]
     if not rows:
         return
@@ -125,8 +126,9 @@ def pre_push():
         fail("set global user.email before pushing")
     bad = mismatched_labels(rows, me)
     if bad:
-        fail("outgoing author differs from global user.email\n" + " ".join(bad[:10])
+        fail("outgoing author differs from global user.email\n" + " ".join(oid[:12] for oid in bad[:10])
              + "\nInspect one with: git show -s --format='%h %ae' <id>")
+    print("\n".join(oid for oid, _ in rows))
 
 
 def is_placeholder(email):

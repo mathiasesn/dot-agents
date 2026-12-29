@@ -466,9 +466,9 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | Safeguard | Trigger | What happens | Where it applies | Source and [check](#check-a-safeguard) |
 |---|---|---|---|---|
 | **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting:** asks the client not to start it. Not access control: the model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. For Antigravity, sync drops the flag when it turns commands into skills. Not every skill is marked | [Claude Code flag](skills/diagnose/SKILL.md), [Codex flag](skills/diagnose/agents/openai.yaml) · check 1 |
-| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env`, `.env.local`, `.netrc`, `.npmrc`, `.aws/credentials`, `.kube/config`, `*.pem`, `id_rsa` and most files directly in `.ssh/`. Anything not on the list passes, such as `.env-prod`, `id_rsa.old`, gcloud's `application_default_credentials.json`, most keys in a subfolder of `.ssh/`, templates like `.env.example`, and most listed files with a line range (`.env#L1-20`). Doesn't see file contents, pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
-| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) | **Blocks** a plain commit when an added line or the message matches a generic secret shape or an internal name, or when no blocklist is readable (unless `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1`). It has [known gaps](#blocklist), such as merges, rebases and file names, and nothing rescans at push | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
-| **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips `ruff`, `shellcheck`, `skillevaluator` or, without `uv`, the `orchestrate` tests when the tool isn't installed; without `node` it silently skips the `full-review` workflow test | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
+| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env*`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, `id_*` and most files under `.ssh/`, also with a line range (`.env#L1-20`) or as a backup (`.env.bak`). Templates like `.env.example` and names not on the list pass. Doesn't see file contents, pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
+| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) and `git push` (`pre-push`) | **Blocks** when an added line, a file name or the message matches a generic secret shape or an internal name, or when no valid blocklist is readable (a missing one can be [bypassed](#blocklist)). The push scans every unpublished commit again, so it also covers merges, rebases and cherry-picks. It has [known gaps](#blocklist) | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`pre-push`](.githooks/pre-push), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
+| **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips a check when its tool (`ruff`, `shellcheck`, `skillevaluator`, `uv` or `node`) isn't installed | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
 | **Git identity hook** | Session start, and each Bash command | Session start: **removes** a placeholder repo-level identity, **warns** without a global email. Bash: **blocks** recognized repo-level `user.name`/`user.email` writes, and a recognized `git push` (also via `cd`/`-C`) of unpushed commits with another author's email. Without a global email it skips the author check. Doesn't check commits | Claude Code, any repo | [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 4 |
 | **Push identity check** | `git push` (`pre-push`) | **Blocks** the whole push when an unpublished commit has another author email than your global `user.email`, or when that is unset and the push has unpublished commits. Not authentication, and doesn't see API writes or server-side merges | Git hooks, dot-agents only, from any program that runs them | [`pre-push`](.githooks/pre-push), [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 5 |
 | **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
@@ -487,8 +487,8 @@ Run the full suite locally with `./scripts/check.sh`.
    `manual-only skills` section of [`check.sh`](scripts/check.sh) fails when a skill has the Claude Code
    flag but not the Codex one. It doesn't check the reverse, commands or what a client does.
 2. `SyncTest.test_secret_mention_hook`. Never try it with a real secrets file.
-3. `HookTest.test_pre_commit`, `HookTest.test_pre_commit_fail_closed_and_git_info_mirror` and
-   `HookTest.test_commit_msg`. The guard prints the lines it matched, so use made-up data only.
+3. `HookTest.test_pre_commit`, `HookTest.test_pre_commit_fail_closed_and_git_info_mirror`,
+   `HookTest.test_commit_msg` and `GitIdentityHookTest.test_pre_push_scans_outgoing_commits`. The guard prints the lines it matched, so use made-up data only.
 4. `GitIdentityHookTest.test_session_start_drops_placeholder_identity`,
    `GitIdentityHookTest.test_repo_identity_config_denied` and
    `GitIdentityHookTest.test_push_blocked_for_other_author`.
@@ -534,15 +534,15 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
   [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
-- Known gaps, not a complete list. These get past the guard without an error unless noted:
-  - File names, history, unchanged lines, and message lines that start with `#`.
-  - Commits made by a clean cherry-pick or revert, or by any rebase or `git am`, `--continue` after a conflict
-    included (content and message). Also content brought in by a clean merge or `git pull`.
-  - An invalid pattern in the blocklist turns off the whole scan, generic shapes included. Look for a `grep:` error.
-  - Names in a blocklist with Windows (CRLF) line endings, and the last name when the file doesn't end with a newline.
-  - Names added since the last sync, when a sandbox hides your home blocklist and only the mirror is readable.
-  - Staged content when `color.diff` or `color.ui` is `always`, or when any external diff or textconv driver
-    changes what `git diff` prints.
+- Each line is one extended regex (`grep -E`), and `#` starts a comment line. An invalid line **blocks** every
+  commit and push until you fix it.
+- `sync.sh` creates the mirror. After that, each commit or push that can read your home blocklist updates it.
+- When the push check finds a match, rewrite the commit that holds it. Removing it in a later commit still
+  publishes it.
+- Known gaps, not a complete list:
+  - Commits that are already published, annotated tag messages, and branch and tag names.
+  - Names you added since the last commit, push or sync that could read your home blocklist, when a sandbox hides it.
+  - Anything pushed with `--no-verify`, or from a checkout whose Git hooks are off.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
   are optional locally. If the CLI is missing, local checks warn and skip them.
   To match CI without model credentials:
@@ -561,6 +561,7 @@ For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify
 <details>
 <summary><b>How the push identity check works</b></summary>
 
+- After this check, the same hook runs the [secret guard](#blocklist) on the outgoing commits.
 - It checks pushes from this checkout only. It compares the author email of each commit you send
   with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
   commits is blocked.

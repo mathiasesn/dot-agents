@@ -1,5 +1,27 @@
 #!/usr/bin/env bash
+# Check the author emails of the outgoing commits, then scan the commits themselves: a merge, rebase,
+# cherry-pick, revert or `git am` makes commits that pre-commit and commit-msg never see.
 set -euo pipefail
 
 own_dir=$(dirname -- "$(readlink -f -- "$0")")
-exec python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push
+commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push)
+[ -n "$commits" ] || exit 0
+
+# shellcheck source=patterns.sh
+. "$own_dir/patterns.sh"
+export GIT_NO_REPLACE_OBJECTS=1
+outgoing() {
+  git -c log.showRoot=true -c core.quotePath=false log --no-walk=unsorted --stdin --no-show-signature --no-color \
+    "$@" <<<"$commits"
+}
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+outgoing --format= -p --cc "${DIFF_OPTS[@]}" | added_lines > "$tmp"
+outgoing --format= --name-only --cc --diff-filter=d --no-ext-diff >> "$tmp"
+outgoing --format=%B >> "$tmp"
+if grep -aEiq -e "$PATTERN" "$tmp"; then
+  echo "ERROR: pre-push: outgoing commits match blocked internal/secret pattern:" >&2
+  grep -aEi -e "$PATTERN" "$tmp" >&2
+  echo "Rewrite the commits that hold it: removing it in a later commit still publishes it." >&2
+  exit 1
+fi
