@@ -459,15 +459,15 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | Safeguard | Trigger | What happens | Where it applies | Source and [check](#check-a-safeguard) |
 |---|---|---|---|---|
 | **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting:** asks the client not to start it. Not access control: the model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. For Antigravity, sync drops the flag when it turns commands into skills. Not every skill is marked | [Claude Code flag](skills/diagnose/SKILL.md), [Codex flag](skills/diagnose/agents/openai.yaml) · check 1 |
-| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env`, `.env.local`, `.netrc`, `.npmrc`, `.aws/credentials`, `.kube/config`, `*.pem`, `id_*` key files and files under `.ssh/`. Other names pass, such as `.env-prod` or gcloud's `application_default_credentials.json`, and so do templates like `.env.example` and a listed file with a line range (`.env#L1-20`). Doesn't see file contents, pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
-| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) | **Blocks** the commit when an added line or the message matches a generic secret shape or an internal name, or when no blocklist is readable (unless `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1`). Doesn't scan history, unchanged lines or message lines that start with `#`. Cherry-pick and rebase don't run `pre-commit`, and nothing rescans at push. [More limits](#blocklist) | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
+| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env`, `.env.local`, `.netrc`, `.npmrc`, `.aws/credentials`, `.kube/config`, `*.pem`, `id_rsa` and most files directly in `.ssh/`. Anything not on the list passes, such as `.env-prod`, `id_rsa.old`, gcloud's `application_default_credentials.json`, most keys in a subfolder of `.ssh/`, templates like `.env.example`, and most listed files with a line range (`.env#L1-20`). Doesn't see file contents, pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
+| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) | **Blocks** a plain commit when an added line or the message matches a generic secret shape or an internal name, or when no blocklist is readable (unless `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1`). It has [known gaps](#blocklist), such as merges, rebases and file names, and nothing rescans at push | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
 | **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips `ruff`, `shellcheck`, `skillevaluator` or, without `uv`, the `orchestrate` tests when the tool isn't installed; without `node` it silently skips the `full-review` workflow test | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
 | **Git identity hook** | Session start, and each Bash command | Session start: **removes** a placeholder repo-level identity, **warns** without a global email. Bash: **blocks** recognized repo-level `user.name`/`user.email` writes, and a recognized `git push` (also via `cd`/`-C`) of unpushed commits with another author's email. Without a global email it skips the author check. Doesn't check commits | Claude Code, any repo | [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 4 |
 | **Push identity check** | `git push` (`pre-push`) | **Blocks** the whole push when an unpublished commit has another author email than your global `user.email`, or when that is unset and the push has unpublished commits. Not authentication, and doesn't see API writes or server-side merges | Git hooks, dot-agents only, from any program that runs them | [`pre-push`](.githooks/pre-push), [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 5 |
 | **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
-| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
+| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Skips the `skillevaluator` checks, which CI doesn't install. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`.
@@ -497,6 +497,9 @@ Run the full suite locally with `./scripts/check.sh`.
 
    Write a `/` in a branch name as `%2F`. Classic branch protection is separate and not listed there.
    An error or an empty list means "unknown", not "unprotected".
+8. For how sync sets the hooks up: `SyncTest.test_hooks_wired_once`,
+   `SyncTest.test_missing_hook_script_blocks_nothing` (a missing script is skipped) and
+   `SyncTest.test_preserve_git_hooks` (your own Git hooks are kept).
 
 The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run them from the repo root, in an empty
 environment with a temporary home. One command takes several names:
@@ -524,10 +527,14 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
   [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
-- Some setups let a match through. An invalid pattern in the blocklist turns off the whole scan, generic
-  shapes included (look for a `grep:` error). End the file with a newline, or its last name is ignored.
-  With `color.diff` or `color.ui` set to `always`, or `diff.external` set, `pre-commit` finds nothing in
-  staged files.
+- Known gaps, not a complete list. These get past the guard without an error unless noted:
+  - File names, history, unchanged lines, and message lines that start with `#`.
+  - Commits made by a clean cherry-pick, rebase or `git am` (content and message), and content brought in by a
+    clean merge, `git pull` or revert.
+  - An invalid pattern in the blocklist turns off the whole scan, generic shapes included. Look for a `grep:` error.
+  - Names in a blocklist with Windows (CRLF) line endings, and the last name when the file doesn't end with a newline.
+  - Staged content when `color.diff` or `color.ui` is `always`, or when `diff.external`, `GIT_EXTERNAL_DIFF` or a
+    textconv driver changes what `git diff` prints.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
   run when `skillevaluator` is on `PATH`:
 
