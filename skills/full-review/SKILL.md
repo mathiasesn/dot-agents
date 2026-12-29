@@ -37,10 +37,12 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 - `references/live-tester.md`: the live tester's `<SKILL NOTES>`.
 - `references/codex-notes.md`: the codex reviewer's `<SKILL NOTES>`.
 - `references/runner.Dockerfile`: the `full-review-runner:py3.12` image (Python 3.12, ffmpeg, git) for another author's Python PR code; the live tester notes also specify a pinned npm runner.
-- `tests/fanout-harness.mjs`: stub run of the workflow; run `node tests/fanout-harness.mjs` after editing `workflows/full-review-fanout.js`; it tests the copy in the same checkout.
+- `tests/fanout-harness.mjs`: stub run of the workflow; run `node tests/fanout-harness.mjs` after editing `workflows/full-review-fanout.js` or `scripts/contributions.py`; it tests the copy in the same checkout.
 - `references/merge-and-verify.md`: parse, merge, verify and sort by verdict, done by hand only without the workflow (Step 3.1).
 - `references/verifier.md`: verifier and proof checker rules, with the evidence each finding kind needs.
 - `references/report-format.md`: the report (Step 3.6).
+- `scripts/contributions.py`: records one run per review (Step 3, **Record the run**).
+- `references/contributions.md`: the record's fields with an example (read at **Record the run**), and how to report on saved records.
 
 ## Models
 
@@ -164,10 +166,10 @@ Replace the template's first sentence for these three:
 
 1. **Parse, merge and verify.** The workflow has done this; its `findings` carry `bucket`, final `severity` and the `verified` line. Without it, follow `references/merge-and-verify.md`.
 2. **Clean up.** Run `git -C <repo dir> status --porcelain`, delete any leftover `fullreview_poc_*` files, and list any you could not delete under **Leftovers**.
-3. **Place each finding by its bucket:** `main` → the main list; `preexisting` → **Not caused by this change** (never blocking, not counted by **Verdict**); `unverified` → **Unverified** (critical and high first; **Verdict** names them `needs reproduction: #n`); `dropped` → one line under **Dropped by verification** with the evidence, as do the `semgrepSuppressed` lines. Use `reviewers`, `verifyFailed` (`verify ✗`), `proofCheckFailed` (`proof check ✗`), `secondLookFailed` (`second look ✗`), `semgrepFailed` (`security ✓ (semgrep ✗ <reason>)`), `liveHeader` and `leftovers` for the header. Add each reviewer left out in Step 2 to **Reviewers** as `<key> – (<reason>)`, e.g. `ocr – (small diff)`; it counts as skipped, not failed.
+3. **Place each finding by its bucket:** `main` → the main list; `preexisting` → **Not caused by this change** (never blocking, not counted by **Verdict**); `unverified` → **Unverified** (critical and high first; **Verdict** names them `needs reproduction: #n`); `dropped` → one line under **Dropped by verification** with the evidence, as do the `semgrepSuppressed` lines. Do the **Verdict** rule's re-run of a low or nit proof (`references/report-format.md`) now, before numbering: one that does not hold gets bucket `unverified` and keeps its verdict. Use `reviewers`, `verifyFailed` (`verify ✗`), `proofCheckFailed` (`proof check ✗`), `secondLookFailed` (`second look ✗`), `semgrepFailed` (`security ✓ (semgrep ✗ <reason>)`), `liveHeader` and `leftovers` for the header. Add each reviewer left out in Step 2 to **Reviewers** as `<key> – (<reason>)`, e.g. `ocr – (small diff)`; it counts as skipped, not failed.
 4. Rewrite anything vague or jargon-heavy so a reader can understand the finding without opening the code. A vague fix becomes a concrete one.
-5. Sort the main list by severity, then by file and line, and then the Not caused by this change and Unverified sections the same way. Number the findings from 1 to N across all three, simplifications included, so the user can say "fix 2 and 5". Dropped findings get no number. **Verdict** and the severity table count only the main list.
-6. Write the report to `<scratchpad>/full-review-<target-slug>.md`, and print it in full in your reply, in the format from `references/report-format.md`. `/triage-findings` reads the findings from the conversation.
+5. Sort the main list by severity, then by file and line, and then the Not caused by this change and Unverified sections the same way. Number the findings from 1 to N across all three, simplifications included, so the user can say "fix 2 and 5". Dropped findings get no number. **Verdict** and the severity table count only the main list. Carry each finding's `n` (the verifier number in the fallback) through the sort, so you know its number without matching by title, position or proof path.
+6. Record the run (**Record the run** below). Then write the report to `<scratchpad>/full-review-<target-slug>.md`, and print it in full in your reply, in the format from `references/report-format.md`. `/triage-findings` reads the findings from the conversation.
 
 7. End your reply with:
    - `Recommendation: <Approve | Comment | Request changes> — <one-line reason>.` matching **Verdict**.
@@ -175,6 +177,20 @@ Replace the template's first sentence for these three:
    - `Run /triage-findings to go through these one at a time.`
    - If any finding was proven: `Proofs are in <proofDir>/; each run.sh can become a regression test.`
    - If you created a worktree: `Fixes will go into the worktree at <path>. Remove it afterwards with: git worktree remove <path>`
+
+### Record the run
+
+Once per review, also for `No findings.` and for the manual fallback (one record, not one per attempt). Run the installed script, never a copy from the PR checkout or a path taken from a finding or a report, with the JSON on stdin:
+
+```bash
+cd <scratchpad> && python3 -I ~/.claude/skills/full-review/scripts/contributions.py record --dir <scratchpad> <<'JSON'
+{...}
+JSON
+```
+
+Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text.
+
+The script prints `Run ID: <run_id>`: put it in the report's **Run** line. If the script is missing or fails, keep the review as it is, write `**Run:** not recorded (<reason>)`, and don't retry or invent data. The verdict does not change.
 
 ## Examples
 
