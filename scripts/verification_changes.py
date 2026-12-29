@@ -61,12 +61,11 @@ WATCHED = {
 # A dataset's fixtures: they may imitate any watched path, so this is matched first.
 DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
-# Direct invocations in check.sh: a script path, or a fixed label for a tool.
-SCRIPT_CALLS = tuple(re.compile(call + r"\s+([\w./-]+\.(?:py|[cm]?js))(?![\w./-])", re.ASCII) for call in (
-    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+[^\s#;&|][^\s;&|]*)*?\s+)?python3?(?:\s+-\S+)*",
-    r"uv run(?:\s+[^\s#;&|][^\s;&|]*)*?\s+--script", r"node(?:\s+-\S+)*"))
-TOOL_CALLS = {"ruff": r"ruff\s", "shellcheck": r"shellcheck\s",
-              "skillevaluator tier1": r"(?:if !\s+)?skillevaluator tier1\s"}
+# Direct invocations in check.sh: the script a runner starts, or a fixed label for a tool.
+WORD = re.compile(r"""(?:'[^']*'|"[^"]*"|\\.|[^\s;&|'"\\])+|[;&|]+""")
+RUNNER = re.compile(r"(?:run_py|node|python[\d.]*|uv run) ")
+SCRIPT = re.compile(r"[\w./][\w./-]*\.(?:py|[cm]?js)", re.ASCII)
+TOOLS = ("ruff", "shellcheck", "skillevaluator tier1")
 
 EXPECTATIONS = ("expected_output", "expected_skill", "expected_script", "acceptable_skills", "assertions")
 LISTS = ("acceptable_skills", "assertions")
@@ -74,6 +73,9 @@ TEXT_CHANGED = "text changed; behavioral effect unknown"
 RERUNS = {"rerun-passed": "passed", "rerun-failed": "failed", "not-rerun": "not rerun", "unknown": "unknown"}
 DECLARATION = re.compile(r"Verification change: reason=(test-correction|requirement-change|coverage-expansion); "
                          f"previous-check=({'|'.join(RERUNS)})")
+# HTML comments and fenced code, which GitHub does not show as text of the author.
+HIDDEN = re.compile(r"<!--.*?(?:-->|\Z)|^ {0,3}(```+(?=[^`\n]*$)|~~~+).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)",
+                    re.DOTALL | re.MULTILINE)
 
 OPERATIONS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "type changed"}
 MAX_BLOB = 1 << 20
@@ -139,12 +141,22 @@ def read(mode, sha):
     return data.decode()
 
 
+def invocation(line):
+    """What a line of check.sh starts, or None. Only its first command counts."""
+    words = []
+    for word in WORD.findall(line):
+        if word[0] in "#;&|":  # a comment or the end of the command
+            break
+        if words or word not in ("if", "!"):
+            words.append(word.strip("'\""))
+    command = " ".join(words) + " "
+    if RUNNER.match(command):
+        return next(filter(SCRIPT.fullmatch, words), None)
+    return next((tool for tool in TOOLS if command.startswith(tool + " ")), None)
+
+
 def invocations(text):
-    found = set()
-    for line in map(str.strip, text.split("\n")):
-        found.update(m[1] for call in SCRIPT_CALLS if (m := call.match(line)))
-        found.update(label for label, call in TOOL_CALLS.items() if re.match(call, line))
-    return found
+    return set(map(invocation, text.split("\n"))) - {None}
 
 
 def check_changes(before, after):
@@ -274,6 +286,7 @@ def collect(fork, head):
                     details += found
             except (ValueError, KeyError, TypeError, RecursionError):
                 details.append("details unavailable")
+                observed = True
         shown = f"`{escape(old)}` → `{escape(new)}`" if status == "R" else f"`{escape(new)}`"
         title = "Changed expectations" if expected else "Observations" if observed else "Files touched"
         sections[title].append((new, 1, f"- {operation} · {watched[0]} · {shown}",
@@ -290,7 +303,8 @@ def declared():
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
             body = json.load(event)["pull_request"]["body"]
-        lines = [line.strip(" \r") for line in body.split("\n")]
+        body = HIDDEN.sub("", body.replace("\r\n", "\n"))
+        lines = [line.strip(" ") for line in body.split("\n") if not line.startswith("    ")]
         (line,) = [line for line in lines if line.startswith("Verification change:")]
         codes = DECLARATION.fullmatch(line).groups()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):

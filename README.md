@@ -295,8 +295,8 @@ Limits:
 
 - It is a report, not a required check. It never blocks a merge.
 - A touched file does not mean a weaker check. Read the diff.
-- It only matches text. A call in `check.sh` that is kept but neutralised (say with `|| true`) is
-  not noticed.
+- It only matches text. In `check.sh` it reads the first command of a line. A call that is kept but
+  neutralised (say with `|| true`) is not noticed.
 - Git guesses renames. A heavily rewritten file can show as deleted and added.
 - A PR can change the report script itself. For a high-stakes change, read the diff and run a
   trusted copy of the script from `main`:
@@ -308,7 +308,8 @@ Limits:
   ```
 
 When evaluation expectations change, the report shows a reason and whether the previous check was
-rerun. Both are `unknown` unless you add this line, on its own, to the PR's Evidence section:
+rerun. Both are `unknown` unless you add this line, on its own and outside code blocks and comments,
+to the PR's Evidence section:
 
 ```text
 Verification change: reason=test-correction; previous-check=rerun-passed
