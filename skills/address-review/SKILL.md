@@ -25,7 +25,7 @@ Turns one round of review comments on the user's own PR into fixes, push-backs w
 - The PR branch checked out in a full worktree, `gh` authenticated for its repository, Git 2.38+ and `python3` 3.10+ (as for `/review-pr`).
 - `round.py` in this skill's `scripts/`, which uses `~/.claude/skills/review-pr/scripts/snapshot.py`.
 - `~/.claude/hooks/pr_post_guard.py`, which lints the draft. `check` and `post` stop without it.
-- Only when a step says so: `~/.claude/skills/full-review/SKILL.md` and `~/.claude/commands/orchestrate.md`. The Skill tool can't launch them: read them and follow them in this thread.
+- Only when a step says so: `~/.claude/skills/full-review/SKILL.md` and `~/.claude/skills/orchestrate/SKILL.md`. The Skill tool can't launch them: read them and follow them in this thread.
 
 ## 1. Gather
 
@@ -62,7 +62,7 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
 
 ## 3. Fix
 
-1. Make small fixes yourself. Use `implementer` agents (`~/.claude/commands/orchestrate.md`, "Task brief format") only for separate pieces of real size, each brief listing its threads and inputs. For a reported bug, first write a test that reaches the real path and show it red, then fix and show it green. A reviewer's suggested fix gets the same scrutiny as your own code. Commit per cause, with the thread links in the message.
+1. Make small fixes yourself. Use `implementer` agents (`~/.claude/skills/orchestrate/SKILL.md`, "Task brief format") only for separate pieces of real size, each brief listing its threads and inputs. For a reported bug, first write a test that reaches the real path and show it red, then fix and show it green. A reviewer's suggested fix gets the same scrutiny as your own code. Commit per cause, with the thread links in the message.
 2. On conflicts, or when a dependency landed, merge the base first, so the review covers the resolution.
    **Then review the round by what it changes.** Its range is always `START..HEAD`, fixes made before a base merge included. After a base merge, `git diff START..HEAD` also shows the base's own commits, so give the reviewer these two commands as its diff instead, and name the files whose conflicts you resolved:
 
