@@ -2,12 +2,12 @@
 # Builds /workspace/repo with a local bare remote, and puts the offline gh on PATH.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-if [ ! -d "$here/deps/commands" ]; then
+if [ ! -d "$here/deps/skills" ]; then
   echo "setup.sh: deps/ is empty; run the case from a copy made by evals/stage.sh" >&2
   exit 1
 fi
-mkdir -p ~/.claude/{agents,commands,hooks,skills,workflows}
-cp "$here/deps/commands/"* ~/.claude/commands/; cp -rn "$here/deps/skills/"* ~/.claude/skills/; cp -r "$here/deps/hooks/." ~/.claude/hooks/
+mkdir -p ~/.claude/{agents,hooks,skills,workflows}
+cp -rn "$here/deps/skills/"* ~/.claude/skills/; cp -r "$here/deps/hooks/." ~/.claude/hooks/
 cp "$here/deps/agents/"* ~/.claude/agents/; cp "$here/deps/workflows/"* ~/.claude/workflows/
 cp "$here/deps/"*.md ~/.claude/
 install -m755 "$here/gh" /usr/local/bin/gh
