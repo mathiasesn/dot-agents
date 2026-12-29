@@ -297,7 +297,8 @@ Limits:
 - A touched file does not mean a weaker check. Read the diff.
 - It only matches text. In `check.sh` it reads the first command of a line and looks for the script
   that `run_py`, `python`, `node` or `uv run` starts. A call that is kept but neutralised (say with
-  `|| true`) is not noticed.
+  `|| true`) is not noticed. A quoted variable counts as the script, so in `run_py "$mode" a.py` it
+  does not see `a.py`.
 - Git guesses renames. A heavily rewritten file can show as deleted and added.
 - A PR can change the report script itself. For a high-stakes change, read the diff and run a
   trusted copy of the script from `main`:
@@ -320,7 +321,7 @@ Verification change: reason=test-correction; previous-check=rerun-passed
 - `previous-check`: `rerun-passed`, `rerun-failed`, `not-rerun` or `unknown`.
 
 Use one such line per PR. The report marks it as author-reported for the whole PR and does not
-verify it. Put mixed reasons and details in the Evidence section itself. Editing the PR body does
+verify it. Put mixed reasons and details in the PR's Evidence section. Editing the PR body does
 not refresh a finished run.
 
 </details>
