@@ -28,7 +28,7 @@ CONFIG_SKIP = {"--global", "--system", "--get", "--get-all", "--get-regexp", "--
 
 def git(cwd, *args, env=None):
     r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=False,
-                       env={**os.environ, **(env or {})})
+                       errors="surrogateescape", env={**os.environ, **(env or {})})
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -47,8 +47,13 @@ def global_email(cwd, env=None):
         out = r.stdout.split(b"\0")
         # -z output is scope, NUL, value, NUL: the last global value wins
         values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
-    # git drops these around the email when it authors a commit
-    return values[-1].strip(bytes(range(33)) + b",:;<>\"\\'") if values else b""
+    # git drops these from the email when it authors a commit
+    return values[-1].strip(bytes(range(33)) + b",:;<>\"\\'").translate(None, b"\n<>") if values else b""
+
+
+def commit_encoding(cwd, env=None):
+    """Without a conversion, an author email keeps the bytes it has in the config."""
+    return "--encoding=" + (git(cwd, "config", "i18n.commitEncoding", env=env) or "UTF-8")
 
 
 def mismatched_labels(rows, me):
@@ -102,7 +107,7 @@ def pre_push():
             tips.append(local)
         if old in found:
             olds.append(b"^" + old)
-    out = push_git("listing the outgoing commits", "rev-list", "--stdin", "--encoding=UTF-8",
+    out = push_git("listing the outgoing commits", "rev-list", "--stdin", commit_encoding("."),
                    "--format=%H%x00%ae", "--not", "--remotes", stdin=b"".join(rev + b"\n" for rev in tips + olds))
     # rev-list puts a `commit <oid>` line, without NUL, before each formatted one
     rows = [(commit[:12].decode(), email) for commit, nul, email in
@@ -269,11 +274,13 @@ def main():
         me = os.fsdecode(global_email(d, env))
         if not me:
             continue
-        log = ["log", "--no-show-signature", "--encoding=UTF-8", "--format=%h %an <%ae>%x00%ae", "--not", "--remotes", "--not"]
+        log = ["log", "--no-show-signature", commit_encoding(d, env), "--format=%h %an <%ae>%x00%ae",
+               "--not", "--remotes", "--not"]
         authors = git(d, *log, *pushed_revs(args), env=env)
         if authors is None:  # a rev git can't resolve: check HEAD
             authors = git(d, *log, "HEAD", env=env) or ""
-        theirs = mismatched_labels((line.partition("\0")[::2] for line in authors.splitlines()), me)
+        rows = (line.partition("\0") for line in authors.split("\n"))
+        theirs = mismatched_labels(((label, email) for label, nul, email in rows if nul), me)
         if theirs:
             bad += theirs
             emails.append(me)

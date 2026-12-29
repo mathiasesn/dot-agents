@@ -277,8 +277,9 @@ Run the full suite locally with `./scripts/check.sh`.
   with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
   commits is blocked.
 - Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
-  the files they include, `includeIf` too. Repo-level and `-c` values don't count. To see the value
-  used, take the last `global` line of `git config --show-scope --get-all user.email` (Git 2.26+).
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
+  `author.email`. To see the value used, take the last `global` line of
+  `git config --show-scope --get-all user.email` (Git 2.26+).
   With `includeIf "onbranch:..."`, push from the branch the commits were made on.
 - Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
   can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.

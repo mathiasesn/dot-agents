@@ -425,10 +425,16 @@ class SyncTest(unittest.TestCase):
         bl.write_text("secret-host-[0-9]+\n")
         # Even with config.lock present, sync succeeds because hooksPath is already .githooks.
         (repo / ".git" / "config.lock").touch()
-        self.sync("--only", "codex", script=script)
+        fake_git(self.home / "old-git", "--path-format=absolute", 1)  # Git before 2.31
+        old_git = {"PATH": f"{self.home / 'old-git'}{os.pathsep}{os.environ['PATH']}"}
+        self.sync("--only", "codex", script=script, env=old_git)
         mirror = repo / ".git" / "info" / "blocked-patterns"
         self.assertEqual(mirror.read_text(), "secret-host-[0-9]+\n")
         self.assertEqual(mirror.stat().st_mode & 0o777, 0o600)
+        bl.unlink()
+        r = subprocess.run(["bash", "-c", '. "$1" && printf %s "$PATTERN"', "-", str(REPO / ".githooks" / "patterns.sh")],
+                           cwd=repo, env={**env, **old_git}, capture_output=True, text=True, check=False)
+        self.assertIn("secret-host-[0-9]+", r.stdout, r.stderr)
 
     def checkout(self, name, linked=False):
         base = self.home / name
@@ -997,6 +1003,18 @@ class GitIdentityHookTest(unittest.TestCase):
         (self.dir / "pp-gitconfig").write_text(f"[user]\n\temail = {email}\n", encoding="utf-8")
         self.pre_push(self.line(self.commit("good", email)))
         self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
+        for encoding in ("utf-8", "latin-1"):
+            with self.subTest("legacy commitEncoding", config=encoding):
+                self.g("checkout", "-q", "--detach", self.base)
+                (self.dir / "pp-gitconfig").write_text(
+                    f"[user]\n\tname = Me\n\temail = {email}\n[i18n]\n\tcommitEncoding = ISO-8859-1\n",
+                    encoding=encoding)
+                self.g("commit", "-q", "--allow-empty", "-m", "mine")
+                self.pre_push(self.line(self.rev()))
+                self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
+                foreign = self.commit("secretsubject", OTHER)
+                self.assert_mismatch(foreign)
+                self.assertIn('"deny"', self.run_hook("PreToolUse", "git push", cwd=self.work))
 
     def test_pre_push_ignores_python_path(self):
         self.fixture()
@@ -1044,8 +1062,12 @@ class GitIdentityHookTest(unittest.TestCase):
         self.pre_push(self.line(signed))
         self.assertEqual(self.run_hook("PreToolUse", f"git push origin {signed}:refs/heads/t", cwd=self.work), "")
         self.assert_mismatch(self.raw_commit(OTHER, headers=sig))
-        self.pre_push(self.line(self.raw_commit(ME, name=b"\xff|\x01 name")))
-        self.assert_mismatch(self.raw_commit(OTHER, name=b"\xff|\x01 name"))
+        for name in (b"\xff|\x01 name", "a\N{LINE SEPARATOR}b".encode()):
+            mine, foreign = self.raw_commit(ME, name=name), self.raw_commit(OTHER, name=name)
+            self.pre_push(self.line(mine))
+            self.assert_mismatch(foreign)
+            self.assertEqual(self.run_hook("PreToolUse", f"git push origin {mine}:refs/heads/t", cwd=self.work), "")
+            self.assertIn('"deny"', self.run_hook("PreToolUse", f"git push origin {foreign}:refs/heads/t", cwd=self.work))
 
     def test_pre_push_input_sha256(self):
         self.fixture(init=("--object-format=sha256",))
@@ -1222,7 +1244,8 @@ class GitIdentityHookTest(unittest.TestCase):
             ("includeIf", self.work_identity()),
             ("brackets", {".gitconfig": f"[user]\n\temail = <{ME}>\n"}),
             ("single quotes", {".gitconfig": f"[user]\n\temail = '{ME}'\n"}),
-            ("trailing comma", {".gitconfig": f"[user]\n\temail = {ME},\n"}),
+            ("punctuation", {".gitconfig": f'[user]\n\temail = ":;{ME};:,"\n'}),
+            ("inner brackets", {".gitconfig": "[user]\n\temail = " + ME.replace("@", "<@>") + "\n"}),
         ):
             with self.subTest(case):
                 self.home_config(files)
