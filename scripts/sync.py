@@ -493,16 +493,17 @@ class Syncer:
         root = self.root(harness)
         var = OVERRIDES.get(harness)
         override = var and os.environ.get(var)
-        dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
+        # Last field: sync generates files in this directory ("written"), or also sweeps it ("swept").
+        dirs = [(root, "instructions", ""), *((d, d.name, "") for d in self.dir_links(harness))]
         if harness == "antigravity":
             plugin = self.agy_plugin_dir()
             skills = plugin / "skills"
             dirs += [
-                (plugin, "instructions"),
-                (plugin / "rules", "instructions"),
-                (skills, "commands"),
-                *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
-                (plugin / "agents", "agents"),
+                (plugin, "instructions", "written"),
+                (plugin / "rules", "instructions", "written"),
+                (skills, "commands", "swept"),
+                *((skills / cmd.stem, "commands", "written") for cmd in self.list_md("commands")),
+                (plugin / "agents", "agents", "swept"),
             ]
 
         def overlap(real: Path, swept: bool) -> str | None:
@@ -518,13 +519,13 @@ class Syncer:
                     return False  # nothing is written
 
             if any(same(p, REPO) for p in (real, *real.parents)):
-                return "this checkout"
+                return "part of this checkout"
             if swept and any(same(real, p) for p in REPO.parents):
                 return "a directory containing this checkout"
             return None
 
         blocked: list[tuple[Path, Path, str]] = []
-        for d, source in dirs:
+        for d, source, generated in dirs:
             for p in (*reversed(d.parents), d):
                 if reason := dir_problem(p):
                     found = (p, p, reason)
@@ -543,17 +544,14 @@ class Syncer:
                         blame = links[-1] if around_home and links else d
                     how = "linked to" if os.path.islink(blame) else "part of"
                     found = (root if blame == root else d, blame, f"{how} another checkout")
-                elif harness == "antigravity" and d.is_relative_to(plugin := self.agy_plugin_dir()):
-                    # Sync writes into the generated plugin and sweeps these two of its folders.
-                    swept = d in (plugin / "skills", plugin / "agents")
+                elif generated:
+                    swept = generated == "swept"
                     if not (what := overlap(Path(os.path.realpath(d)), swept)):
                         continue
                     blame = next((p for p in links if overlap(
                         Path(os.path.realpath(p)) / d.relative_to(p), swept)), d)
                     if os.path.islink(blame):
-                        what = f"linked to {what}"
-                    elif what == "this checkout":
-                        what = f"part of {what}"
+                        what = f"linked to {what.removeprefix('part of ')}"
                     found = (d, blame, what)
                 else:
                     continue
