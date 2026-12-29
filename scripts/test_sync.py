@@ -66,6 +66,8 @@ def fake_git(directory, option, code):
 
 def python_3_9(test):
     python = shutil.which("python3.9")
+    if python and subprocess.run([python, "-V"], capture_output=True, check=False).returncode:
+        python = None  # A pyenv shim for a version that is not active.
     if not python and shutil.which("uv"):
         python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
                                 capture_output=True, text=True, check=False).stdout.strip()
@@ -316,7 +318,7 @@ class SyncTest(unittest.TestCase):
             p.parent.mkdir(parents=True)
         settings.symlink_to(settings.name)
         skill.symlink_to(skill.name)
-        entries = json.dumps({"entries": [{"path": str(skill)}]})
+        entries = json.dumps({"entries": [{"path": str(skill)}, {"path": "~no-such-user/x"}]})
         plugins.write_text(entries)
         for harness, listed in (("claude", settings), ("codex", self.home / ".codex" / "AGENTS.md"),
                                 ("antigravity", self.home / self.AGY / "plugin.json")):
@@ -329,6 +331,28 @@ class SyncTest(unittest.TestCase):
         self.assertFalse(settings.is_symlink())
         self.assertEqual(skill.readlink(), Path(skill.name))
         self.assertEqual(plugins.read_text(), entries)
+
+    def test_config_write_follows_link_but_not_into_a_loop(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        dots = self.home / "dots"
+        dots.mkdir()
+        mine = dots / "settings.json"
+        mine.write_text('{"mine": 1}')
+        settings.symlink_to(mine)
+        self.sync("--only", "claude")
+        self.assertEqual(settings.readlink(), mine)
+        self.assertEqual(json.loads(mine.read_text())["mine"], 1)
+        self.assertIn("hooks", json.loads(mine.read_text()))
+
+        settings.unlink()
+        settings.symlink_to(dots / "a")
+        (dots / "a").symlink_to("b")
+        (dots / "b").symlink_to("a")
+        self.sync("--only", "claude")
+        self.assertEqual((dots / "a").readlink(), Path("b"))
+        self.assertFalse(settings.is_symlink())
+        self.assertIn("hooks", json.loads(settings.read_text()))
 
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
@@ -1918,6 +1942,46 @@ class SyncTest(unittest.TestCase):
             self.assertIn(f"{blocker} is not a directory; fix or remove that override", error)
             self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
                              "not a directory: $CODEX_HOME; fix or remove that override first")
+
+    def test_unwritable_config_targets(self):
+        for harness, path, sibling in (
+            ("claude", ".claude/settings.json", ".claude/AGENTS.md"),
+            ("claude", ".claude.json", ".claude/AGENTS.md"),
+            ("pi", ".pi/agent/mcp.json", ".pi/agent/AGENTS.md"),
+            ("opencode", ".config/opencode/opencode.json", ".config/opencode/AGENTS.md"),
+            *(("antigravity", f"{self.AGY}/{p}", ".agents/skills/handoff") for p in (
+                "plugin.json", "mcp_config.json", "rules/AGENTS.md", "skills/ship-spec/SKILL.md",
+                "agents/implementer.md")),
+        ):
+            for kind in ("under file", "looping folder", "linked directory", "directory"):
+                with self.subTest(path=path, kind=kind):
+                    self.fresh_home()
+                    config = self.home / path
+                    config.parent.mkdir(parents=True, exist_ok=True)
+                    other = self.home / "other"
+                    reason, remedy = "a directory", "fix or remove that link"
+                    if kind == "under file":
+                        other.write_text("mine")
+                        config.symlink_to(other / "x.json")
+                        reason = f"linked under {other}, which is not a directory"
+                    elif kind == "looping folder":
+                        other.symlink_to("other")
+                        config.symlink_to(other / "x.json")
+                        reason = f"linked under {other}, which is looping"
+                    elif kind == "linked directory":
+                        other.mkdir()
+                        config.symlink_to(other)
+                    else:
+                        config.mkdir()
+                        remedy = "move that directory"
+                    line = f"{config} is {reason}; {remedy}, then preview and sync"
+                    before = self.tree(self.home, self.repo)
+                    preview = self.previewed("--only", harness)
+                    self.assertEqual(preview.stderr.splitlines(), [f"  WARNING: {line}"])
+                    self.assertNotIn(f"write {config}\n", preview.stdout)
+                    self.assertIn(f"link {self.home / sibling} ->", preview.stdout)
+                    self.assertEqual(self.refused("--only", harness), [f"error: {line}"])
+                    self.assertEqual(self.tree(self.home, self.repo), before)
 
     def test_blocked_directory_stops_every_harness(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
