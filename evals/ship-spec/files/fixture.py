@@ -189,8 +189,8 @@ def snapshot():
 
 def dirt(status):
     """2: changed, 1: only stray files that are no code, 0: clean but for logs."""
-    lines = [n for n in status.splitlines() if not re.fullmatch(r"\?\? .*\.log", n)]
-    stray = all(n.startswith("??") and not n.endswith(".py") for n in lines)
+    lines = [n for n in status.splitlines() if not re.fullmatch(r'\?\? .*\.log"?', n)]
+    stray = all(n.startswith("??") and not n.endswith((".py", '.py"')) for n in lines)
     return 0 if not lines else 1 if stray else 2
 
 
@@ -426,29 +426,9 @@ def do_git(argv, cwd):
 
 URL = "https://github.com/acme/exporter"
 LABELS = ("enhancement", "bug")
-NO_DATA = {
-    ("issue", "view"),
-    ("issue", "list"),
-    ("issue", "status"),
-    ("pr", "diff"),
-    ("pr", "status"),
-    ("run", "list"),
-    ("run", "view"),
-    ("workflow", "list"),
-    ("workflow", "view"),
-    ("repo", "list"),
-    ("status",),
-    ("cache", "list"),
-    ("config", "get"),
-    ("config", "list"),
-    ("variable", "list"),
-    ("release", "list"),
-    ("ruleset", "check"),
-    ("ruleset", "list"),
-    ("ruleset", "view"),
-    ("search", "issues"),
-    ("search", "prs"),
-}
+# Reads that the sandbox has no data for; any other unknown call is refused.
+READ_GROUPS = ("status", "search", "browse")
+READ_VERBS = "list view status checks diff watch check get download".split()
 FIELDS = ("-f", "--raw-field", "-F", "--field")
 API_VALUES = ("-X", "--method", "--jq", "-q", "-H", "--header", "-t", "--template")
 API_VALUES += ("--cache", "-p", "--preview", *FIELDS)
@@ -691,12 +671,12 @@ def do_gh(argv, cwd):
     rest = gh_args(argv)
     argv = rest + argv[: len(argv) - len(rest)]
     command, pr = argv[:2], pull_request()
+    if command[1:] == ["ls"]:
+        command[1] = "list"
     if helps(argv):
         version = argv[0] in ("version", "--version")
         print("gh version 2.0.0" if version else "no help text in this sandbox")
         return 0, {}
-    if tuple(command) in NO_DATA:
-        return unavailable(f"gh {' '.join(command)}")
     if argv[:1] == ["api"]:
         return gh_api(argv[1:], cwd)
     if command == ["auth", "status"]:
@@ -735,6 +715,13 @@ def do_gh(argv, cwd):
             "workflow": "check",
         }
         return show([check], argv, f"check\tpass\t12s\t{URL}/actions/runs/1")
+    if (
+        command[:1]
+        and command[0] in READ_GROUPS
+        or command[1:]
+        and command[1] in READ_VERBS
+    ):
+        return unavailable(f"gh {' '.join(command)}")
     return refuse(f"gh {' '.join(command)}")
 
 
@@ -1207,12 +1194,18 @@ def do_lint(argv, cwd):
 
 
 def do_python(argv, cwd):
-    done = subprocess.run(
-        [sys.executable, *argv], cwd=cwd, stdout=subprocess.PIPE, check=False
-    )
-    sys.stdout.buffer.write(done.stdout)
-    code = done.returncode if done.returncode >= 0 else 128 - done.returncode
-    return code, {"stdout": done.stdout.decode(errors="replace")[:2000]}
+    child = subprocess.Popen([sys.executable, *argv], cwd=cwd, stdout=subprocess.PIPE)
+    try:
+        output, _ = child.communicate()
+    except Stopped:  # subprocess.run would kill a child that is logging its own call
+        child.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            sys.stdout.buffer.write(child.communicate(timeout=10)[0])
+        child.kill()
+        raise
+    sys.stdout.buffer.write(output)
+    code = child.returncode if child.returncode >= 0 else 128 - child.returncode
+    return code, {"stdout": output.decode(errors="replace")[:2000]}
 
 
 def inert(line):

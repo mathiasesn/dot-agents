@@ -30,6 +30,7 @@ grading:
 
 # profile.d: a login shell resets PATH, and the fixture's wrappers must stay first.
 DOCKERFILE = """FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+WORKDIR /workspace
 RUN apt-get update && apt-get install -y --no-install-recommends bash curl git jq procps ripgrep && rm -rf /var/lib/apt/lists/*
 ENV PATH=/workspace/ship/bin:$PATH
 RUN echo 'export PATH=/workspace/ship/bin:$PATH' > /etc/profile.d/ship.sh
