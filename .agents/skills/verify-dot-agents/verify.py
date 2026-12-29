@@ -45,7 +45,8 @@ USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
     "claude/.claude.json": {"mcpServers": USER_SERVERS},
     "claude/settings.json": {
-        "hooks": {event: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]
+        "hooks": {event: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]},
+                          {"hooks": [{"type": "command", "command": "true"}]}]
                   for event in ("SessionStart", "PreToolUse", "UserPromptSubmit", "Stop")}},
     "pi/mcp.json": {"mcpServers": USER_SERVERS},
     "home/.config/opencode/opencode.json": {
@@ -319,6 +320,8 @@ def prepare(base, files, canaries):
         src, dst = ROOT / rel, repo / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst, follow_symlinks=False)
+        if not dst.is_symlink():
+            dst.chmod(dst.stat().st_mode | 0o200)  # the update step writes to copies of read-only files too
     # what sync.py finds by listing directories, also when git ignores it or the target of a tracked link
     found = [p.relative_to(ROOT) for pattern in INSTALLED for p in ROOT.glob(pattern) if p.is_file()]
     if hidden := [rel.as_posix() for rel in found if not (repo / rel).is_file()]:
@@ -632,7 +635,10 @@ def scenario(drive, idents, base, *args):
         pass
     except Exception as e:
         done = [r["feature"] for r in STEPS if r["feature"] in idents and r.get("state") == base.name]
-        check(record(done[-1] if done else idents[0], state=base.name), "helper could not read the result", "no error", type(e).__name__)
+        ident = done[-1] if done else idents[0]
+        if (ident, base.name) in FULLY_CHECKED:  # that step passed: it is the setup of the next one that failed
+            ident = idents[idents.index(ident) + 1]
+        check(record(ident, state=base.name), "helper could not read the result", "no error", type(e).__name__)
 
 
 def valid_server(server):

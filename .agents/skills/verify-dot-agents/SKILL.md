@@ -112,10 +112,10 @@ if git cat-file -e "$trusted:.agents/skills/verify-dot-agents/verify.py" && mkdi
     GIT_INDEX_FILE=$index git -c core.hooksPath=/dev/null --attr-source="$none" checkout-index -z --stdin --prefix="$export/" &&
   git archive "$trusted" -- .agents/skills/verify-dot-agents .claude/skills/verify-dot-agents | tar -xf - -C "$export"
 then
-  docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
+  if docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w / full-review-runner:py3.12 \
     timeout -k 30 900 uv run --offline --no-config --no-project python -I /w/.agents/skills/verify-dot-agents/verify.py
-  code=$?
+  then code=0; else code=$?; fi
   if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
   elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
   else code=1; echo "exit=$code TAMPERED: read nothing under $out"; fi
