@@ -471,6 +471,7 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
   const scan = over => report([record(input({ semgrep: 'skipped', ...over })).path])
   summary(scan({}), { 'Security ran without Semgrep': 1, 'Incomplete runs': 0 })
   summary(scan({ reviewers: states({ security: { state: 'skipped', reason: 'fix-round' } }) }), { 'Security ran without Semgrep': undefined })
+  for (const state of ['failed', 'launched']) summary(scan({ reviewers: states({ security: { state } }) }), { 'Security ran without Semgrep': undefined }, state)
 
   // A reviewer with no known result earns no credit, and a fix round is a later round
   summary(report([record(input({ reviewers: states({ context: { state: 'launched' } }), findings: [finding(1)] })).path]), { 'Unattributed findings': 1, 'Unique verified': 0 })
@@ -530,6 +531,18 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
     const mixed = report(runs, jsonl([...later, other]))
     summary(mixed, { Conflicts: 1, 'Linked decisions left out because of a conflict': 2 })
     assert.deepEqual(decided(mixed, LINKED), ['fix|applied|high|1'])
+  }
+
+  // A finding in conflict in two modes is one conflict
+  const both = report(runs, jsonl([...later, decision([ref(a, 1)], 'applied', { mode: 'ship' }), decision([ref(a, 1)], 'deferred')]))
+  summary(both, { Conflicts: 1, 'Linked decisions left out because of a conflict': 4 })
+  // A missing or unrecognised mode could be any mode, so it is compared with all of them; the same outcome is no conflict
+  for (const mode of [undefined, null, 7, 'Fix']) {
+    const vague = verdict => report(runs, jsonl([decision([ref(a, 1)], 'applied'), decision([ref(a, 1)], verdict, { mode }), decision([ref(b, 1)], 'applied', { severity: 'medium' })]))
+    summary(vague('rejected'), { Conflicts: 1, 'Linked decisions left out because of a conflict': 2 }, String(mode))
+    assert.deepEqual(decided(vague('rejected'), LINKED), ['fix|applied|medium|1'], String(mode))
+    summary(vague('applied'), { Conflicts: 0 }, String(mode))
+    assert.equal(total(vague('applied'), LINKED), 3, String(mode))
   }
 
   const lost = report(runs, jsonl([decision([ref(a, 99)], 'applied'), decision([{ run_id: 'f'.repeat(32), number: 1 }], 'applied'),
