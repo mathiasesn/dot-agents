@@ -324,8 +324,7 @@ class Syncer:
         shutil.copy2(dst, bpath)
         self.backed_up += 1
 
-    def _skip_denied(self, path: Path, e: OSError):
-        """A preview warns and carries on, a real sync stops."""
+    def _warn_or_raise(self, path: Path, e: OSError):
         if not self.dry_run:
             raise e
         print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
@@ -334,7 +333,7 @@ class Syncer:
         try:
             raise_denied(path)
         except PermissionError as e:
-            self._skip_denied(path, e)
+            self._warn_or_raise(path, e)
             self.denied.add(path)
             return True
         return False
@@ -343,7 +342,7 @@ class Syncer:
         try:
             path.stat() if follow_symlinks else path.lstat()
         except (PermissionError, NotADirectoryError) as e:
-            self._skip_denied(path, e)
+            self._warn_or_raise(path, e)
             return False
         except OSError as e:
             if e.errno not in (errno.ENOENT, errno.ELOOP):
@@ -356,13 +355,12 @@ class Syncer:
         return target.is_relative_to(REPO) and not target.exists()
 
     def _entries(self, d: Path) -> list[Path]:
-        """The entries of d that may be swept."""
         if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
             return []
         try:
             entries = list(d.iterdir())
         except PermissionError as e:
-            self._skip_denied(d, e)
+            self._warn_or_raise(d, e)
             return []
         return [p for p in entries if self._can_inspect(p)]
 
@@ -423,7 +421,7 @@ class Syncer:
             if target.exists() and target.is_file() and target.read_text() == content:
                 return
         except PermissionError as e:
-            self._skip_denied(dst, e)
+            self._warn_or_raise(dst, e)
             return
         if self.dry_run:
             self.log(f"  [dry-run] write {dst}")
@@ -451,7 +449,6 @@ class Syncer:
         self.write_text(dst, json.dumps(data, indent=2) + "\n")
 
     def load_json(self, path: Path) -> dict | None:
-        """{} when absent, None when a preview may not read a destination."""
         if path in self.denied:
             return None
         try:
@@ -463,7 +460,7 @@ class Syncer:
             if not self.dry_run or path == REPO / "mcp.json":
                 print(f"error: {path}: cannot read: {e}", file=sys.stderr)
                 raise SystemExit(1) from None
-            self._skip_denied(path, e)
+            self._warn_or_raise(path, e)
             self.denied.add(path)
             return None
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
@@ -590,7 +587,6 @@ class Syncer:
                     and target.name == sk.name
                     and target.parent.name == "skills"
                 )
-                # Any other link is the user's own: a real sync leaves its denial alone.
                 if check_denied and (old_shape or self.dry_run) and self._denied(link):
                     continue
                 if old_shape:
@@ -914,7 +910,6 @@ class Syncer:
         self.log("[pi]")
         pdir = self.pi_dir()
         old_roots = self.pi_old_roots(check_denied=True)
-        # Stop before the skill links change: they are the only record of the old checkout.
         if not self.dry_run:
             for dst, src in self.file_links("pi"):
                 if self.pi_relocated(dst, src, old_roots):
@@ -924,7 +919,6 @@ class Syncer:
             self._prune_links(d)
         # Keep AGENTS.md and prompts links for fresh machines too.
         for dst, src in self.file_links("pi"):
-            # Preview only: a denied target says nothing about a moved checkout or ownership.
             if self.dry_run and self._denied(dst):
                 continue
             if self.pi_relocated(dst, src, old_roots):
