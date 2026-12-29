@@ -282,8 +282,8 @@ python3 -I scripts/verification_changes.py "$(git rev-parse origin/main)" "$(git
 
 It compares the merge base of the two commits with the second one. It watches:
 
-- **Checks:** workflows, git hooks, `scripts/check.sh`, the root Ruff config, test scripts, the
-  fanout workflow and its harness, the `verify-dot-agents` check and the report script.
+- **Checks:** workflows, git hooks, `scripts/check.sh`, Ruff and ShellCheck configs, test scripts,
+  the fanout workflow and its harness, the `verify-dot-agents` check and the report script.
 - **Evaluations:** `skills/<name>/evals/` and `evals/<name>/`.
 - **Approval:** Claude Code hooks, `sync.py`, the agent and review instructions, commands, review
   subagents, each skill's `openai.yaml`, and the instructions and main scripts of the skills that

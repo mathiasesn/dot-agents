@@ -17,16 +17,17 @@ from collections import Counter
 from itertools import accumulate
 from urllib.parse import quote
 
-# "*" stays within one path component; a trailing "**" is everything below.
+# "*" stays within one path component; "**" is one or more of them.
 GUARDED_SKILLS = ("plan-task", "orchestrate", "full-review", "review-pr", "address-review",
                   "triage-findings", "prs")
+# The linters prefer the config nearest to a file, so one at any depth counts.
+LINT_CONFIGS = ("ruff.toml", ".ruff.toml", "pyproject.toml", ".shellcheckrc", "shellcheckrc")
 WATCHED = {
     "checks": (
         ".github/workflows/**",
         ".githooks/**",
         "scripts/check.sh",
-        "ruff.toml",
-        ".ruff.toml",
+        *(f"{folder}{name}" for name in LINT_CONFIGS for folder in ("", "**/")),
         "scripts/test_*.py",
         "scripts/verification_changes.py",
         "skills/*/scripts/test_*.py",
@@ -62,8 +63,8 @@ DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
 # Direct invocations in check.sh: a script path, or a fixed label for a tool.
 SCRIPT_CALLS = tuple(re.compile(call + r"\s+([\w./-]+\.(?:py|[cm]?js))(?![\w./-])", re.ASCII) for call in (
-    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+[^\s#]\S*)*?\s+)?python3?(?:\s+-\S+)*",
-    r"uv run(?:\s+[^\s#]\S*)*?\s+--script", r"node(?:\s+-\S+)*"))
+    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+[^\s#;&|][^\s;&|]*)*?\s+)?python3?(?:\s+-\S+)*",
+    r"uv run(?:\s+[^\s#;&|][^\s;&|]*)*?\s+--script", r"node(?:\s+-\S+)*"))
 TOOL_CALLS = {"ruff": r"ruff\s", "shellcheck": r"shellcheck\s",
               "skillevaluator tier1": r"(?:if !\s+)?skillevaluator tier1\s"}
 
@@ -330,7 +331,7 @@ def render(fork, head, sections):
     for count, intro, details in rows:
         later -= least(intro, details)
         # Details must not push out the files after them, but may use half the room when those can't all fit.
-        allowed = max(room - later, room // 2) if crowded else room - later
+        allowed = room // 2 if crowded else room - later
         if details and size([*intro, *details]) > allowed:
             fits = bisect_right(list(accumulate(size([line]) for line in details)), allowed - size([*intro, CUT]))
             details = [*details[:fits], CUT]
