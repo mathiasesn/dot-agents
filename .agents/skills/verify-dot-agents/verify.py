@@ -533,6 +533,10 @@ def check_install(base, rec, start, seeded, updated=False):
     check(rec, "backups missing, extra or not equal to the original, mode included", [],
           sorted(logical(originals.get(k, f"home/.dot-agents-backup/{k}")) for k in originals.keys() | stored.keys()
                  if k not in originals or stored.get(k) != before.get(originals[k], ())[1::3]))
+    kept = [p for p in backups if after[p][0] != "dir"]
+    needed = {str(p) for path in kept for p in Path(path).parents}
+    check(rec, "backup directories without a backup", [], sorted(logical(p) for p in backups - needed - {*kept}))
+    check(rec, "more than one timestamped backup directory", False, len({p.split("/")[2] for p in kept}) > 1)
     rewritten = {*rewrites, "repo/.git/config", *([mirror] if updated else [])}
     check(rec, "existing files, links or modes lost or changed", [],
           sorted(logical(p) for p, old in before.items() if p not in STALE
@@ -720,8 +724,10 @@ def leaked(data, run_dir, canaries):
         paths["account home"] = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError:
         pass
+    # a short path such as the container's /tmp or /w is also the tail of a logical one: $HOME/tmp
     return [f"canary ({k})" for k, v in canaries.items() if v in data] + [
-        k for k, v in paths.items() if len(v) > 1 and re.search(re.escape(v) + r"(?![\w-])", data)
+        k for k, v in paths.items() if len(v) > 1
+        and re.search((r"(?<![\w.-])" if v.count("/") == 1 else "") + re.escape(v) + r"(?![\w-])", data)
     ]
 
 

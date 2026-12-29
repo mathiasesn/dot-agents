@@ -28,7 +28,7 @@ copy=$(mktemp -d) &&
   git ls-files -coz --exclude-standard |
     while IFS= read -r -d '' f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done |
     tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
-    missing=$(for d in commands agents workflows skills; do [ ! -d "$d" ] || find -L "$d" -maxdepth 2 || exit 1; done |
+    missing=$(for d in commands agents workflows skills; do [ ! -d "$d" ] || /usr/bin/find -L "$d" -maxdepth 2 || exit 1; done |
       grep -E '^((commands|agents)/[^/]+\.md|workflows/[^/]+\.js|skills/[^/]+/SKILL\.md)$' |
       while IFS= read -r f; do [ ! -e "$f" ] || [ -e "$copy/$f" ] || printf '%s\n' "$f"; done) &&
     if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
@@ -37,7 +37,7 @@ cd "$copy" &&
 uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
 ```
 
-The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. Every stop there is exit 2: nothing was tested. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.
+The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. Every stop there is exit 2: nothing was tested. Keep the full path of `find`: a hook such as RTK's rewrites a plain `find` into one that ignores `-L`, and then the block misses ignored files. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.
 
 If the source lacks `sync.sh`, `mcp.json` or one of the directories that `sync.py` installs from, the run is exit 2 and the `BLOCKED:` line names what is missing, so check whether the change removed it.
 
