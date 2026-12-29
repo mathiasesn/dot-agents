@@ -366,6 +366,9 @@ def decision_label(row):
     """Return (disposition, the label the tables show)."""
     if row.get("decision") == "fix":
         return "applied", "applied (legacy fix)"
+    # address-review logs a deferral as "skipped". Its bot status rows defer nothing.
+    if row.get("mode") == "address" and row.get("decision") == "skipped" and row.get("category") != "status":
+        return "deferred", "deferred"
     decision = label(row, "decision", DECISIONS)
     if decision == "applied" and row.get("mode") == "ship" and row.get("via") in ("auto", "asked"):
         return decision, f"applied ({row['via']})"
@@ -408,7 +411,7 @@ def decision_lines(rows, runs):
         if f["number"] is not None
     }
     have, usable, sources, counts = Counter(), Counter(), Counter(), Counter()
-    history, linked, dispositions = Counter(), {}, {}
+    history, linked, dispositions, conflicted = Counter(), {}, {}, set()
     for row in rows:
         mode, severity = label(row, "mode", MODES), label(row, "severity", SEVERITIES)
         disposition, decision = decision_label(row)
@@ -433,12 +436,14 @@ def decision_lines(rows, runs):
         usable["run and finding link"] += 1
         for key in keys:
             dispositions.setdefault(key, set()).add(disposition)
-        if (keys, mode, decision) in linked:
+        if (keys, mode, decision) not in linked:
+            linked[keys, mode, decision] = severity
+        elif linked[keys, mode, decision] == severity:
             counts["replayed"] += 1
         else:
-            linked[keys, mode, decision] = severity
+            conflicted |= keys
 
-    conflicted = {key for key, seen in dispositions.items() if len(seen) > 1}
+    conflicted |= {key for key, seen in dispositions.items() if len(seen) > 1}
     counts["conflicts"] = len(conflicted)
     overall, by_reviewer = Counter(), Counter()
     for (keys, mode, decision), severity in linked.items():
