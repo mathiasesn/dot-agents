@@ -2654,6 +2654,8 @@ class GitIdentityHookTest(unittest.TestCase):
             err = self.pre_push(self.line(oid), code=1, remote="origin")
             self.assertIn("ERROR: pre-push: outgoing commits match", err)
             self.assertIn(f"{(commit or oid)[:12]} {kind}", err)
+            if commit not in (None, oid):
+                self.assertNotIn(oid[:12], err)
             for secret in ("internal-host", "ghp_"):
                 self.assertNotIn(secret, err)
 
