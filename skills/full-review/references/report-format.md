@@ -66,15 +66,3 @@ No reproduction could be built for these, so they are not facts yet. Each says w
 Leave out the Not caused by this change, Unverified and Dropped sections when they are empty.
 
 If no reviewer found anything, still print the **Run**, **Reviewers**, **Verdict** and **Live** lines, then say `No findings.` Add `Ship it.` only when every reviewer finished (optional `– (<reason>)` entries allowed, no `✗`) and the **Live** line has no ✗.
-
-An example input for SKILL.md's **Record the run**, with synthetic values:
-
-```json
-{"caller": "standalone", "phase": "initial", "route": "small-other",
- "reviewers": {"ocr": {"state": "skipped", "reason": "small-diff"}, "code-review": {"state": "ok"}, "security": {"state": "failed"},
-   "context": {"state": "ok", "duration_s": 12.5}, "live": {"state": "note"}, "codex": {"state": "skipped", "reason": "not-logged-in"}},
- "verify_failed": false, "proof_check_failed": false, "second_look_failed": false, "semgrep": "unknown",
- "findings": [
-   {"id": 2, "number": 1, "raised_by": ["code-review", "context"], "severity": "high", "bucket": "main", "verdict": "PROVEN", "regression": "yes"},
-   {"id": 1, "number": null, "raised_by": ["context"], "severity": "low", "bucket": "dropped", "verdict": "REFUTED", "regression": "unknown"}]}
-```

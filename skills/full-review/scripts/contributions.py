@@ -363,12 +363,13 @@ def label(row, key, allowed):
 
 
 def decision_label(row):
+    """Return (disposition, the label the tables show)."""
     if row.get("decision") == "fix":
-        return "applied (legacy fix)"
+        return "applied", "applied (legacy fix)"
     decision = label(row, "decision", DECISIONS)
     if decision == "applied" and row.get("mode") == "ship" and row.get("via") in ("auto", "asked"):
-        return f"applied ({row['via']})"
-    return decision
+        return decision, f"applied ({row['via']})"
+    return decision, decision
 
 
 def source_names(row):
@@ -409,7 +410,8 @@ def decision_lines(rows, runs):
     have, usable, sources, counts = Counter(), Counter(), Counter(), Counter()
     history, linked, dispositions = Counter(), {}, {}
     for row in rows:
-        mode, decision, severity = label(row, "mode", MODES), decision_label(row), label(row, "severity", SEVERITIES)
+        mode, severity = label(row, "mode", MODES), label(row, "severity", SEVERITIES)
+        disposition, decision = decision_label(row)
         names = source_names(row)
         sources.update(names)
         have["sources"] += bool(names)
@@ -430,8 +432,7 @@ def decision_lines(rows, runs):
             continue
         usable["run and finding link"] += 1
         for key in keys:
-            # "applied (auto)" and "applied" are the same disposition.
-            dispositions.setdefault(key, set()).add(decision.split(" (")[0])
+            dispositions.setdefault(key, set()).add(disposition)
         if (keys, mode, decision) in linked:
             counts["replayed"] += 1
         else:
