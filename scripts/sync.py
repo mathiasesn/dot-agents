@@ -328,7 +328,7 @@ class Syncer:
 
     @staticmethod
     def is_stale(link: Path) -> bool:
-        target = link.resolve()
+        target = Path(os.path.realpath(link))
         return target.is_relative_to(REPO) and not target.exists()
 
     def _prune_links(self, d: Path):
@@ -391,9 +391,9 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
-        if under(dst, self.skip_dirs):
+        if under(dst, self.skip_dirs) or not self._can_inspect(dst):
             return
-        target = dst.resolve() if dst.is_symlink() else dst
+        target = Path(os.path.realpath(dst)) if dst.is_symlink() else dst
         if target.exists() and target.is_file() and target.read_text() == content:
             return
         if self.dry_run:
@@ -679,7 +679,7 @@ class Syncer:
                 for entry in entries:
                     if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                         continue
-                    key = str(Path(entry["path"]).expanduser().resolve())
+                    key = os.path.realpath(Path(entry["path"]).expanduser())
                     if key == repo_skills or key in seen:
                         continue
                     seen.add(key)
