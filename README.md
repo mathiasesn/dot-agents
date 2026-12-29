@@ -309,9 +309,8 @@ Limits:
   ```
 
 When evaluation expectations change, the report shows a reason and whether the previous check was
-rerun. Both are `unknown` unless you add this line to the PR's Evidence section. Put it on its own,
-not indented, with a blank line before it. When something above it could hide it, such as an open
-code block or comment, both stay `unknown`:
+rerun. Both are `unknown` unless the PR description starts with this line, not indented. Anywhere else
+it is not read, because Markdown or HTML above it could hide it from readers:
 
 ```text
 Verification change: reason=test-correction; previous-check=rerun-passed

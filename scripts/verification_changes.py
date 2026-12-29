@@ -93,11 +93,6 @@ TEXT_CHANGED = "text changed; behavioral effect unknown"
 RERUNS = {"rerun-passed": "passed", "rerun-failed": "failed", "not-rerun": "not rerun", "unknown": "unknown"}
 DECLARATION = re.compile(r"Verification change: reason=(test-correction|requirement-change|coverage-expansion); "
                          f"previous-check=({'|'.join(RERUNS)})")
-FENCE = re.compile(r"((?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*)(`{3,}(?=[^`]*$)|~{3,})(.*)")
-COMMENT_BLOCK = re.compile(r"(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*<!--")
-RAW_BLOCK = re.compile(r"[ \t>]*<(?:\?|!(?!--)|(?:pre|script|style|textarea)\b)", re.IGNORECASE)
-MAY_SPAN_LINES = re.compile(r"<[A-Za-z]|^[ \t>]*\[.*\]:")
-
 OPERATIONS = {"A": "added", "D": "deleted", "M": "modified", "R": "renamed", "T": "type changed"}
 MAX_BLOB = 1 << 20
 BUDGET = 32768
@@ -185,7 +180,9 @@ def invocation(line):
         if word[-1] in "<>" or word[-2:] in ("<&", ">&"):
             next(tokens, None)
         elif word[0] not in "()" and (words or word not in ("if", "!")):
-            words.append(word.strip("'\""))
+            # A quoted variable is one word, so it is the script itself and not options.
+            is_one_word = word.startswith('"$') and "@" not in word
+            words.append(word if is_one_word else word.strip("'\""))
     if not words:
         return None
     command = " ".join(words) + " "
@@ -327,56 +324,16 @@ def collect(fork, head):
     return sections
 
 
-def shown_lines(body):
-    """The lines of a PR body that are certain to show as text. It stops where that gets doubtful."""
-    lines = body.replace("\r\n", "\n").split("\n")
-    last_close = max((number for number, line in enumerate(lines) if "-->" in line), default=-1)
-    fence = None
-    in_comment = in_paragraph = doubtful = False
-    for number, line in enumerate(lines):
-        blank = not line.strip()
-        match = FENCE.match(line)
-        if fence:
-            container, marks = fence
-            if match and match[2].startswith(marks) and not match[3].strip():
-                if match[1] != container:
-                    return
-                fence = None
-            elif not line.startswith(container.rstrip() if ">" in container else container) and (
-                    ">" in container or not blank):
-                return
-            continue
-        if match:
-            prefix = match[1]
-            has_marker = re.search(r"[-*+\d]", prefix)
-            if (in_comment or doubtful or "\t" in prefix or "    " in prefix or (has_marker and ">" in prefix)
-                    or (in_paragraph and re.search(r"\d", prefix))):
-                return
-            fence = prefix if ">" in prefix else " " * len(prefix), match[2]
-            in_paragraph = False
-            continue
-        if in_comment and "-->" not in line:
-            continue
-        if blank:
-            in_paragraph = doubtful = False
-            continue
-        if RAW_BLOCK.match(line):
-            return
-        if not (in_comment or doubtful or line.startswith("    ")):
-            yield line.strip(" ")
-        _, opened, rest = line.rpartition("<!--")
-        in_comment = bool(opened and "-->" not in rest and (COMMENT_BLOCK.match(line) or number < last_close))
-        doubtful = doubtful or bool(MAY_SPAN_LINES.search(line))
-        in_paragraph = True
-
-
 def declared():
     reason = rerun = "unknown"
     try:
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as event:
             body = json.load(event)["pull_request"]["body"]
-        (line,) = [line for line in shown_lines(body) if line.startswith("Verification change:")]
-        codes = DECLARATION.fullmatch(line).groups()
+        # Only the first line: Markdown or HTML above the declaration could hide it from readers.
+        first, *rest = re.split(r"\r\n?|\n", body)
+        if any(line.strip().startswith("Verification change:") for line in rest):
+            raise ValueError("more than one declaration")
+        codes = DECLARATION.fullmatch(first.rstrip(" ")).groups()
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     else:
