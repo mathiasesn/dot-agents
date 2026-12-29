@@ -47,8 +47,16 @@ def global_email(cwd, env=None):
         out = r.stdout.split(b"\0")
         # -z output is scope, NUL, value, NUL: the last global value wins
         values = [value for scope, value in zip(out[::2], out[1::2]) if scope == b"global"]  # noqa: B905
+    if not values:
+        return b""
     # git drops these from the email when it authors a commit
-    return values[-1].strip(bytes(range(33)) + b",:;<>\"\\'").translate(None, b"\n<>") if values else b""
+    email = values[-1].strip(bytes(range(33)) + b",:;<>\"\\'").translate(None, b"\n<>")
+    if re.fullmatch("--encoding=utf-?8", commit_encoding(cwd, env), re.IGNORECASE):
+        try:
+            email.decode()
+        except UnicodeDecodeError:  # git reads other bytes as Latin-1 in a UTF-8 commit
+            email = email.decode("latin-1").encode()
+    return email
 
 
 def commit_encoding(cwd, env=None):

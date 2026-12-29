@@ -282,9 +282,12 @@ For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify
   the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
   `author.email`. To see the value used, take the last `global` line of
   `git config --show-scope --get-all user.email` (Git 2.26+).
-  With `includeIf "onbranch:..."`, push from the branch the commits were made on.
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
+  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
 - Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
   can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
+- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
+  tag that already exists there.
 - Check that it is active. The first command shows where `core.hooksPath` is set, the second
   which `pre-push` Git runs; that file must be executable.
 

@@ -1003,12 +1003,12 @@ class GitIdentityHookTest(unittest.TestCase):
         (self.dir / "pp-gitconfig").write_text(f"[user]\n\temail = {email}\n", encoding="utf-8")
         self.pre_push(self.line(self.commit("good", email)))
         self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
-        for encoding in ("utf-8", "latin-1"):
-            with self.subTest("legacy commitEncoding", config=encoding):
+        legacy = "[i18n]\n\tcommitEncoding = ISO-8859-1\n"
+        for encoding, i18n in (("utf-8", legacy), ("latin-1", legacy), ("latin-1", "")):
+            with self.subTest(config=encoding, i18n=i18n):
                 self.g("checkout", "-q", "--detach", self.base)
                 (self.dir / "pp-gitconfig").write_text(
-                    f"[user]\n\tname = Me\n\temail = {email}\n[i18n]\n\tcommitEncoding = ISO-8859-1\n",
-                    encoding=encoding)
+                    f"[user]\n\tname = Me\n\temail = {email}\n{i18n}", encoding=encoding)
                 self.g("commit", "-q", "--allow-empty", "-m", "mine")
                 self.pre_push(self.line(self.rev()))
                 self.assertEqual(self.run_hook("PreToolUse", "git push", cwd=self.work), "")
@@ -1051,16 +1051,18 @@ class GitIdentityHookTest(unittest.TestCase):
         self.assert_mismatch(bad)
         self.g("replace", "-d", bad)
 
-        gpg = self.dir / "gpg"
-        gpg.write_text(f"#!/bin/sh\necho 'gpg: noise <{OTHER}>' >&2\nexit 1\n")
+        gpg, gpg_ran = self.dir / "gpg", self.dir / "gpg-ran"
+        gpg.write_text(f"#!/bin/sh\n: > '{gpg_ran}'\necho 'gpg: noise <{OTHER}>' >&2\nexit 1\n")
         gpg.chmod(0o755)
         for key, value in (("log.showSignature", "true"), ("log.decorate", "full"), ("gpg.program", str(gpg))):
             self.g("config", key, value)
         sig = b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n aaaa\n -----END PGP SIGNATURE-----\n"
         signed = self.raw_commit(ME, headers=sig)
         self.assertIn("gpg: noise", self.g("log", "-1", "--format=%ae", signed).stdout)
+        gpg_ran.unlink()
         self.pre_push(self.line(signed))
         self.assertEqual(self.run_hook("PreToolUse", f"git push origin {signed}:refs/heads/t", cwd=self.work), "")
+        self.assertFalse(gpg_ran.exists())
         self.assert_mismatch(self.raw_commit(OTHER, headers=sig))
         for name in (b"\xff|\x01 name", "a\N{LINE SEPARATOR}b".encode()):
             mine, foreign = self.raw_commit(ME, name=name), self.raw_commit(OTHER, name=name)
@@ -1246,6 +1248,8 @@ class GitIdentityHookTest(unittest.TestCase):
             ("single quotes", {".gitconfig": f"[user]\n\temail = '{ME}'\n"}),
             ("punctuation", {".gitconfig": f'[user]\n\temail = ":;{ME};:,"\n'}),
             ("inner brackets", {".gitconfig": "[user]\n\temail = " + ME.replace("@", "<@>") + "\n"}),
+            ("control characters", {".gitconfig": f"[user]\n\temail = \x0b{ME}\x1f\n"}),
+            ("inner newline", {".gitconfig": '[user]\n\temail = "' + ME.replace("@", "\\n@") + '"\n'}),
         ):
             with self.subTest(case):
                 self.home_config(files)
