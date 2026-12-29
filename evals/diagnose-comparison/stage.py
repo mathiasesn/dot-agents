@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 COMMIT = "32e765744d2bc7c35129b47284eebb564076d208"
-TREE = "d88d968e0f95e770e65361808ad2ad2eb84ba1fd"  # skills/diagnose
+DIAGNOSE_TREE = "d88d968e0f95e770e65361808ad2ad2eb84ba1fd"
 SKILL_SHA256 = "51fe0079112cfdcfe1d7b1368c0ea438891c69aa40a98974ac920923750379c4"
 SHORTER_SHA256 = "27b6d58a14c498146077da95462ba2b3a5b9712b977c36cb387801969856d6a9"
 CASES = (
@@ -26,7 +26,7 @@ CASES = (
 )
 CASE_COUNT = 14
 SEARCH_PATHS = (".claude", ".codex", ".agents", ".gemini", ".pi", ".pi/agent", ".config/opencode")
-HOME_VARS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")  # as in scripts/sync.py
+HOME_VARS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")
 EVALS = "evals/evals.json"
 HERE = Path(__file__).resolve().parent
 
@@ -49,13 +49,12 @@ def git(*args, why):
     return run.stdout
 
 
-def export():
-    """The pinned skill as {path: (mode, bytes)}, read from Git objects only."""
+def read_pinned_skill():
     git("rev-parse", "--verify", f"{COMMIT}^{{commit}}", why=f"pinned commit {COMMIT} is missing")
     tree = git("rev-parse", "--verify", f"{COMMIT}:skills/diagnose", why="pinned commit has no skills/diagnose tree").decode().strip()
-    check(tree == TREE, f"skills/diagnose tree is {tree}, expected {TREE}")
+    check(tree == DIAGNOSE_TREE, f"skills/diagnose tree is {tree}, expected {DIAGNOSE_TREE}")
     files = {}
-    for entry in git("ls-tree", "-r", "-z", "--full-tree", TREE, why=f"pinned tree {TREE} is missing").split(b"\0")[:-1]:
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", DIAGNOSE_TREE, why=f"pinned tree {DIAGNOSE_TREE} is missing").split(b"\0")[:-1]:
         meta, name = entry.split(b"\t", 1)
         mode, _, oid = meta.decode().split()
         check(mode in ("100644", "100755"), f"pinned tree has a symlink or submodule: {name.decode()!r}")
@@ -63,8 +62,7 @@ def export():
     return files
 
 
-def reorder(raw):
-    """evals.json with the pilot cases first; the stable sort keeps the rest in order."""
+def pilot_cases_first(raw):
     data = json.loads(raw)
     ids = [case.get("id") for case in data["evals"]]
     check(len(ids) == CASE_COUNT, f"expected {CASE_COUNT} cases, found {len(ids)}")
@@ -77,7 +75,6 @@ def reorder(raw):
 
 
 def cases(raw):
-    """(other top-level fields, ordered IDs, case by ID) of an evals.json."""
     data = json.loads(raw)
     rows = data.pop("evals")
     return data, [case["id"] for case in rows], {case["id"]: json.dumps(case) for case in rows}
@@ -116,7 +113,7 @@ def manifest(disk):
 
     return {
         "source_commit": COMMIT,
-        "source_tree": TREE,
+        "source_tree": DIAGNOSE_TREE,
         "controls": {"tree_sha256": tree(controls)},
         "arms": {"current": arm(current), "shorter": arm(shorter)},
         "evals_json": {"source_sha256": sha(controls[EVALS][1]), "staged_sha256": sha(current[EVALS][1])},
@@ -135,13 +132,13 @@ def main():
     homes += [Path(os.path.abspath(os.path.expanduser(os.environ[name]))) for name in HOME_VARS if os.environ.get(name)]
     roots = [*homes, *(home / name for home in homes for name in ("skill", "skills"))]
     roots += [Path(f.removeprefix("worktree ")) for f in listing.split("\0") if f.startswith("worktree ")]
-    typed = Path(os.path.abspath(sys.argv[1]))  # a link can hide the folder's name, so check both paths
+    typed = Path(os.path.abspath(sys.argv[1]))
     for root in roots:
         inside = typed.is_relative_to(root) or dest.is_relative_to(os.path.realpath(root))
         check(not inside, f"destination is inside the repo or a skill search path: {str(root)!r}")
     check(not {"skill", "skills"} & {*typed.parts, *dest.parts}, "destination is under a skill or skills folder")
 
-    source = export()
+    source = read_pinned_skill()
     mode, skill = source["SKILL.md"]
     check(sha(skill) == SKILL_SHA256, "pinned SKILL.md has another digest")
     candidate = HERE / "shorter.md"
@@ -152,7 +149,7 @@ def main():
     check(shorter.startswith(frontmatter), "shorter.md frontmatter differs from the pinned SKILL.md")
 
     current = {p: f for p, f in source.items() if not p.startswith("evals/tests/")}
-    current[EVALS] = (source[EVALS][0], reorder(source[EVALS][1]))
+    current[EVALS] = (source[EVALS][0], pilot_cases_first(source[EVALS][1]))
     trees = {
         "controls/diagnose": source,
         "current/diagnose": current,
