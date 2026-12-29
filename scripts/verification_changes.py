@@ -25,6 +25,7 @@ WATCHED = {
         ".github/workflows/**",
         ".githooks/**",
         "scripts/check.sh",
+        "ruff.toml",
         "scripts/test_*.py",
         "scripts/verification_changes.py",
         "skills/*/scripts/test_*.py",
@@ -51,6 +52,8 @@ WATCHED = {
         "skills/review-pr/scripts/snapshot.py",
         "skills/prs/scripts/prs.py",
         "skills/orchestrate/scripts/orch.py",
+        "skills/orchestrate/scripts/orch.sh",
+        "skills/plan-task/scripts/plan.py",
     ),
 }
 # A dataset's fixtures: they may imitate any watched path, so this is matched first.
@@ -58,7 +61,8 @@ DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
 # Direct invocations in check.sh: a script path, or a fixed label for a tool.
 SCRIPT_CALLS = tuple(re.compile(call + r"\s+([\w./-]+\.(?:py|[cm]?js))(?![\w./-])", re.ASCII) for call in (
-    r"run_py(?:\s+-\S+)*", r"uv run(?:\s+-\S+)*?\s+--script", r"node(?:\s+-\S+)*"))
+    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+\S+)*?\s+)?python3?(?:\s+-\S+)*",
+    r"uv run(?:\s+-\S+)*?\s+--script", r"node(?:\s+-\S+)*"))
 TOOL_CALLS = {"ruff": r"ruff\s", "shellcheck": r"shellcheck\s",
               "skillevaluator tier1": r"(?:if !\s+)?skillevaluator tier1\s"}
 
@@ -194,7 +198,7 @@ def describe(field, old, new):
     before, after = word(old), word(new)
     if field in LISTS and isinstance(old.get(field), list) and isinstance(new.get(field), list):
         a, b = (Counter(map(canonical, case[field])) for case in (old, new))
-        counts = ", ".join(f"{n} {verb}" for n, verb in (((a - b).total(), "removed"), ((b - a).total(), "added")) if n)
+        counts = ", ".join(f"{sum(gone.values())} {verb}" for gone, verb in ((a - b, "removed"), (b - a, "added")) if gone)
         return f"{before} → {after} ({counts})" if counts else "reordered"
     if before is None or after is None or before == after == "text":
         return TEXT_CHANGED
@@ -304,23 +308,30 @@ def render(fork, head, sections):
     out = ["## Verification and approval changes", "", f"Fork `{fork}` → head `{head}`."]
     if not any(sections.values()):
         out += ["", "No watched changes"]
-    full = room = BUDGET - size(out) - 256  # 256 bytes are kept for the "omitted" line
-    omitted = 0
+    rows = []
     for title, entries in sections.items():
-        heading = ["", f"### {title}"]
+        intro = ["", f"### {title}"]
         if title == "Changed expectations":
-            heading += declared()
+            intro += declared()
         for _, count, bullet, details in sorted(entries):
-            block = [*heading, bullet, *details]
-            if size(block) > full:  # too big for any report: cut it rather than drop it
-                fits = bisect_right(list(accumulate(size([line]) for line in block)), room - size([CUT]))
-                block = [*block[:max(fits, len(heading) + 1)], CUT]
-            if omitted or size(block) > room:
-                omitted += count
-                continue
-            out += block
-            room -= size(block)
-            heading = []
+            rows.append((count, [*intro, bullet], details))
+            intro = []
+    room = BUDGET - size(out) - 256  # 256 bytes are kept for the "omitted" line
+    later = sum(size(intro) for _, intro, _ in rows)
+    omitted = 0
+    for count, intro, details in rows:
+        later -= size(intro)
+        # Details must not push out the files after them, but may use half the room when those can't all fit.
+        allowed = max(room - later, room // 2)
+        if details and size([*intro, *details]) > allowed:
+            fits = bisect_right(list(accumulate(size([line]) for line in details)), allowed - size([*intro, CUT]))
+            details = [*details[:fits], CUT]
+        block = [*intro, *details]
+        if omitted or size(block) > room:
+            omitted += count
+            continue
+        out += block
+        room -= size(block)
     if omitted:
         out += ["", f"{omitted} file(s) omitted. Full list: `git diff --name-status -M {fork} {head}`"]
     return "\n".join(out) + "\n"
