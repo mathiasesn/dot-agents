@@ -5,14 +5,34 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # The report needs the pull request's merge base.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      - name: Report verification and approval changes
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          report="$(mktemp)"
+          if python3 -I scripts/verification_changes.py "$BASE_SHA" "$HEAD_SHA" >"$report"; then
+            cat "$report" >>"$GITHUB_STEP_SUMMARY"
+          else
+            printf '## Verification and approval changes\n\nReport unavailable — inspect the PR diff\n' >>"$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -21,5 +41,12 @@ jobs:
         run: uv python install 3.9
       - name: Install ruff
         run: uv tool install ruff
+      - name: Install and verify SkillEvaluator
+        run: |
+          uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+          skillevaluator --version
+          skillevaluator health-check --tier 1 --checks dependency
       - name: Run checks
+        env:
+          REQUIRE_SKILLEVALUATOR: '1'
         run: ./scripts/check.sh

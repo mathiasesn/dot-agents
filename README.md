@@ -183,6 +183,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
+├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
@@ -450,9 +451,13 @@ client loaded or ran anything.
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
+| **CI** | Requires SkillEvaluator Tier 1 for every top-level skill on PRs and pushes to `main` |
+| **Verification report** (CI) | Lists in a PR's Actions summary which files that define or approve "passing" changed. Not a check |
 
-Run the full suite locally with `./scripts/check.sh`.
+Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
+fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
+one. It does not show that a model follows `/ship-spec`; see
+[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 **Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
 completion check and doesn't run the test suite. If a project needs a check when the agent stops,
@@ -479,11 +484,71 @@ repository rule.
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
-  run when `skillevaluator` is on `PATH`:
+  are optional locally. If the CLI is missing, local checks warn and skip them.
+  To match CI without model credentials:
 
   ```bash
-  uv tool install --python 3.13 "skillevaluator[all]"
+  uv tool install --python 3.13 'skillevaluator[security]==1.4.0'
+  skillevaluator health-check --tier 1 --checks dependency
+  REQUIRE_SKILLEVALUATOR=1 ./scripts/check.sh
   ```
+
+</details>
+
+<details>
+<summary><b>How the verification report works</b></summary>
+
+On a PR, open the `check` run in Actions and read the job summary, under **Verification and
+approval changes**. To get the same report locally, pass two full commit IDs from a clone with
+full history:
+
+```bash
+python3 -I scripts/verification_changes.py "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
+```
+
+It compares the merge base of the two commits with the second one. It watches:
+
+- **Checks:** workflows, git hooks, `scripts/check.sh`, Ruff and ShellCheck configs, test scripts,
+  the fanout workflow and its harness, the `verify-dot-agents` check and the report script.
+- **Evaluations:** `skills/<name>/evals/` and `evals/<name>/`.
+- **Approval:** Claude Code hooks, `sync.py`, the agent and review instructions, commands, review
+  subagents, each skill's `openai.yaml`, and the instructions and main scripts of the skills that
+  plan, review or post.
+
+The exact list is `WATCHED` in the script.
+
+Limits:
+
+- It is a report, not a required check. It never blocks a merge.
+- A touched file does not mean a weaker check. Read the diff.
+- It only matches text. In `check.sh` it reads the first command of a line and looks for the script
+  that `run_py`, `python`, `node` or `uv run` starts. A call that is kept but neutralised (say with
+  `|| true`) is not noticed. A quoted variable counts as the script, so in `run_py "$mode" a.py` it
+  does not see `a.py`.
+- Git guesses renames. A heavily rewritten file can show as deleted and added.
+- A PR can change the report script itself. For a high-stakes change, read the diff and run a
+  trusted copy of the script from `main`:
+
+  ```bash
+  trusted="$(mktemp)"
+  git show origin/main:scripts/verification_changes.py > "$trusted"
+  python3 -I "$trusted" <base-sha> <head-sha>
+  ```
+
+When evaluation expectations change, the report shows a reason and whether the previous check was
+rerun. Both are `unknown` unless the PR description starts with this line, not indented. Anywhere else
+it is not read, because Markdown or HTML above it could hide it from readers:
+
+```text
+Verification change: reason=test-correction; previous-check=rerun-passed
+```
+
+- `reason`: `test-correction`, `requirement-change` or `coverage-expansion`.
+- `previous-check`: `rerun-passed`, `rerun-failed`, `not-rerun` or `unknown`.
+
+Use one such line per PR. The report marks it as author-reported for the whole PR and does not
+verify it. Put mixed reasons and details in the PR's Evidence section. Editing the PR body does
+not refresh a finished run.
 
 </details>
 

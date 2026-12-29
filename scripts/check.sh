@@ -50,6 +50,7 @@ fi
 
 echo "==> unit tests"
 run_py scripts/test_sync.py
+run_py -I scripts/test_verification_changes.py
 run_py skills/retro/scripts/test_mine_sessions.py
 run_py skills/recall/scripts/test_recall.py
 run_py skills/prs/scripts/test_prs.py
@@ -69,6 +70,13 @@ node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
 echo "==> diagnose eval cases"
 run_py skills/diagnose/evals/tests/check_cases.py
 
+echo "==> ship-spec fixture/grader checks"
+if command -v uv >/dev/null; then
+  uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
+else
+  python3 -I evals/ship-spec/tests/check_cases.py
+fi
+
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"
   export SKILLEVALUATOR_SCHEMA_ALLOWED_DIRS=LICENSE # accepts file names too
@@ -76,6 +84,7 @@ if command -v skillevaluator >/dev/null; then
   out=$(mktemp)
   trap 'rm -rf "$se_out" "$out"' EXIT
   failed=0
+  shopt -s dotglob
   for skill_dir in skills/*; do
     [ -f "$skill_dir/SKILL.md" ] || continue
     if ! skillevaluator tier1 "$skill_dir" --no-llm -r cli -o "$se_out" \
@@ -83,8 +92,11 @@ if command -v skillevaluator >/dev/null; then
       cat "$out" >&2
       echo "ERROR: skillevaluator tier1 failed for $skill_dir" >&2
       failed=1
+    elif [ "${REQUIRE_SKILLEVALUATOR:-0}" = "1" ]; then
+      echo "PASS: skillevaluator tier1 $skill_dir"
     fi
   done
+  shopt -u dotglob
   [ "$failed" -eq 0 ] || exit 1
 elif [ "${REQUIRE_SKILLEVALUATOR:-0}" = "1" ]; then
   echo "ERROR: skillevaluator not found on PATH" >&2
