@@ -749,7 +749,7 @@ class SyncTest(unittest.TestCase):
 
     def test_hooks_wired_once(self):
         shutil.copy2(REPO / "sync.sh", self.repo / "sync.sh")
-        suite = self.repo / "scripts" / "check.sh"
+        suite_stub = self.repo / "scripts" / "check.sh"
 
         def guarded(script):
             path = shlex.quote(str(self.repo / "scripts" / script))
@@ -769,9 +769,8 @@ class SyncTest(unittest.TestCase):
             def touch(marker, ran=ran):
                 return f"touch {shlex.quote(str(ran / marker))}"
 
-            # Not the real suite: it runs this test.
-            suite.write_text(f"#!/bin/sh\n{touch('suite')}\n")
-            suite.chmod(0o755)
+            suite_stub.write_text(f"#!/bin/sh\n{touch('suite')}\n")
+            suite_stub.chmod(0o755)
             settings = home / ".claude" / "settings.json"
             unrelated, stop = {}, None
             if name == "seeded":
