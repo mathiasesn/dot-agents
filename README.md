@@ -183,6 +183,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
+├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
@@ -478,7 +479,10 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
-Run the full suite locally with `./scripts/check.sh`.
+Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
+fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
+one. It does not show that a model follows `/ship-spec`; see
+[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 <a id="check-a-safeguard"></a>
 <details>
