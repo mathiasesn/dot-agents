@@ -269,11 +269,10 @@ umask 077
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 cd "$(git rev-parse --show-toplevel)"
-trusted=$(git rev-parse --verify 'main^{commit}')   # your accepted branch or SHA
+trusted=$(git rev-parse --verify 'main^{commit}')
 candidate=$(git rev-parse --verify 'HEAD^{commit}')
 echo "trusted $trusted"
 echo "candidate $candidate"
-# Your global gitignore is the one personal setting used here.
 dirty=$(git -c core.excludesFile="$EXCLUDES" --no-optional-locks status --short --untracked-files=all)
 [ -z "$dirty" ] || fail "uncommitted changes would not be tested:
 $dirty"
@@ -304,10 +303,10 @@ run_sync() {
 
 digest() { tar --sort=name --format=gnu -C "$root/$1/home" -cf - . | sha256sum; }
 
-absent() { # text file: a read error is a failure, not "absent"
-  local rc=0
-  grep -qF -- "$1" "$2" || rc=$?
-  [ "$rc" -eq 1 ] || fail "found $1 in $2, or could not read it"
+absent() {
+  local text=$1 file=$2 rc=0
+  grep -qF -- "$text" "$file" || rc=$?
+  [ "$rc" -eq 1 ] || fail "found $text in $file, or could not read it"
 }
 
 skill_dirs=(.agents/skills .claude/skills .codex/skills .pi/agent/skills .config/opencode/skills)
@@ -349,7 +348,6 @@ PY
 
 export_side trusted "$trusted"
 export_side candidate "$candidate"
-# To try an uncommitted edit, change a file under "$root/candidate/src" here.
 check_side trusted candidate
 check_side candidate trusted
 
@@ -371,9 +369,9 @@ lists yourself: a hook that differs between the sides is listed, not treated as 
 SHAs are the same, it only shows that the two homes are separate. The scratch directory is
 disposable: never sync it into your normal home.
 
-To try an edit without committing it, keep the worktree clean and add the edit to the example, at the
-comment before the first sync. Check that it shows up under `candidate/home`, and report the result as
-`HEAD` plus that edit. The marker is a separate, later edit that only shows the links are live.
+To try an edit without committing it, keep the worktree clean and add the edit to the example, just
+before the first `check_side` call. Check that it shows up under `candidate/home`, and report the
+result as `HEAD` plus that edit. The marker is a separate, later edit that only shows the links are live.
 
 **When the change is accepted**, update your normal checkout to it, for example by merging and
 pulling. Don't link that home to the scratch copy or copy its settings or marker over.
