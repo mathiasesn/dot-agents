@@ -195,13 +195,13 @@ run_arm "$root/staged/shorter/diagnose" --skip-baseline   "$root/out-$cases/B"
 run_arm "$root/staged/current/diagnose" --skip-with-skill "$root/out-$cases/C"
 ```
 
-Start this in a second terminal first, with the same `root`, and stop it with Ctrl-C after the last arm. Harbor removes each trial's image when the trial ends, so the packages can't be read afterwards. It reads them in a separate container without network and leaves the trial's own container alone.
+Start this in a second terminal first, with the same `root` and `cases`, and stop it with Ctrl-C after the last arm. Harbor removes each trial's image when the trial ends, so the packages can't be read afterwards. It reads them in a separate container without network and leaves the trial's own container alone.
 
 ```bash
-mkdir -p "$root/packages"
+mkdir -p "$root/packages-$cases"
 while sleep 2; do
-  docker ps --filter 'name=^diagnose-0.*__env' --format '{{.Names}}' | while read -r name; do
-    out="$root/packages/$name"
+  docker ps --filter 'name=^diagnose-0.*__env-main-1$' --format '{{.Names}}' | while read -r name; do
+    out="$root/packages-$cases/$name"
     [ -e "$out.txt" ] && continue
     docker inspect --format '{{.Image}}' "$name" > "$out.image" &&
       docker run --rm --network none "$(cat "$out.image")" \
@@ -210,7 +210,7 @@ while sleep 2; do
 done
 ```
 
-Afterwards there must be one `.txt` file per trial, and all of them must be identical: `sha256sum "$root"/packages/*.txt | cut -c1-64 | sort -u` prints one line. This loop was only tried against a stand-in for `docker`, so check it during the smoke.
+Afterwards there must be one `.txt` file per trial, and all of them must be identical: `sha256sum "$root/packages-$cases"/*.txt | cut -c1-64 | sort -u` prints one line. This loop was only tried against a stand-in for `docker`, so check it during the smoke.
 
 Check the case IDs that actually ran, not just their number. Never combine the two skip flags, reuse an old baseline or add `--copy-repo` or `--include-skills`. A missing run is not permission to retry.
 
