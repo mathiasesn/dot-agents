@@ -409,7 +409,8 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
-link, or leads into another dot-agents checkout.
+link, or leads into another dot-agents checkout. It also refuses when a config or generated file it
+writes is a directory, or a link that leads to one, under a file or into a link loop.
 
 ### Is it working?
 

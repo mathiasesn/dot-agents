@@ -394,6 +394,8 @@ class Syncer:
         if under(dst, self.skip_dirs) or not self._can_inspect(dst):
             return
         target = Path(os.path.realpath(dst)) if dst.is_symlink() else dst
+        if os.path.islink(target):
+            target = dst  # A loop resolves to one of its links, maybe not ours.
         if target.exists() and target.is_file() and target.read_text() == content:
             return
         if self.dry_run:
@@ -526,6 +528,30 @@ class Syncer:
                 found = (root if blame == root else d, blame, f"{how} another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
+        return blocked
+
+    def written_files(self, harness: str) -> list[Path]:
+        if harness != "antigravity":
+            return self.json_configs(harness)
+        plugin = self.agy_plugin_dir()
+        agents = [self.agy_agent(path)[:2] for path in self.list_md("agents")]
+        return [
+            plugin / "plugin.json", plugin / "mcp_config.json", plugin / "rules" / "AGENTS.md",
+            *(plugin / "skills" / cmd.stem / "SKILL.md" for cmd in self.list_md("commands")),
+            *(plugin / "agents" / f"{name}.md" for name, usable in agents if usable),
+        ]
+
+    def blocked_files(self, harness: str, dirs: list[Path]) -> list[tuple[Path, Path, str]]:
+        blocked = []
+        for path in self.written_files(harness):
+            if under(path, dirs):
+                continue
+            target = Path(os.path.realpath(path))
+            bad = next((p for p in reversed(target.parents) if dir_problem(p)), None)
+            if bad:
+                blocked.append((path, path, f"linked under {bad}, which is {dir_problem(bad)}"))
+            elif os.path.isdir(target):
+                blocked.append((path, path, "a directory"))
         return blocked
 
     def _link(self, links: list[tuple[Path, Path]]):
@@ -679,7 +705,7 @@ class Syncer:
                 for entry in entries:
                     if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                         continue
-                    key = os.path.realpath(Path(entry["path"]).expanduser())
+                    key = os.path.realpath(os.path.expanduser(entry["path"]))
                     if key == repo_skills or key in seen:
                         continue
                     seen.add(key)
@@ -1536,7 +1562,11 @@ def main():
     for h in targets:
         for path in syncer.json_configs(h):
             syncer.load_json(path)
-    blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
+    blocked = []
+    for h in targets:
+        dirs = syncer.blocked_dirs(h)
+        files = syncer.blocked_files(h, [d for d, _, _ in dirs])
+        blocked += [(h, *found) for found in dirs + files]
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
         f"{level}: {path} is {reason}; {syncer.remedy(h, path)}, then preview and sync"
