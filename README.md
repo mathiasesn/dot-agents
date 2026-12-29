@@ -246,6 +246,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 | **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
 | **CI** | Runs `./scripts/check.sh` on every push to `main` and every PR |
+| **Verification report** (CI) | Lists in a PR's Actions summary which files that define or approve "passing" changed. Not a check |
 
 Run the full suite locally with `./scripts/check.sh`.
 
@@ -265,6 +266,60 @@ Run the full suite locally with `./scripts/check.sh`.
   ```bash
   uv tool install --python 3.13 "skillevaluator[all]"
   ```
+
+</details>
+
+<details>
+<summary><b>How the verification report works</b></summary>
+
+On a PR, open the `check` run in Actions and read the job summary, under **Verification and
+approval changes**. To get the same report locally, pass two full commit IDs from a clone with
+full history:
+
+```bash
+python3 -I scripts/verification_changes.py "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
+```
+
+It compares the merge base of the two commits with the second one. It watches:
+
+- **Checks:** workflows, git hooks, `scripts/check.sh`, test scripts, the fanout workflow and its
+  harness, the `verify-dot-agents` check and the report script.
+- **Evaluations:** `skills/<name>/evals/` and `evals/<name>/`.
+- **Approval:** Claude Code hooks, `sync.py`, the agent and review instructions, commands, review
+  subagents, each skill's `openai.yaml`, and the instructions and posting scripts of the skills that
+  plan, review or post.
+
+The exact list is `WATCHED` in the script.
+
+Limits:
+
+- It is a report, not a required check. It never blocks a merge.
+- A touched file does not mean a weaker check. Read the diff.
+- It only matches text. A call in `check.sh` that is kept but neutralised (say with `|| true`) is
+  not noticed.
+- Git guesses renames. A heavily rewritten file can show as deleted and added.
+- A PR can change the report script itself. For a high-stakes change, read the diff and run a
+  trusted copy of the script from `main`:
+
+  ```bash
+  trusted="$(mktemp)"
+  git show origin/main:scripts/verification_changes.py > "$trusted"
+  python3 -I "$trusted" <base-sha> <head-sha>
+  ```
+
+When evaluation expectations change, the report shows a reason and whether the previous check was
+rerun. Both are `unknown` unless you add this line, on its own, to the PR's Evidence section:
+
+```text
+Verification change: reason=test-correction; previous-check=rerun-passed
+```
+
+- `reason`: `test-correction`, `requirement-change` or `coverage-expansion`.
+- `previous-check`: `rerun-passed`, `rerun-failed`, `not-rerun` or `unknown`.
+
+Use one such line per PR. The report marks it as author-reported for the whole PR and does not
+verify it. Put mixed reasons and details in the Evidence section itself. Editing the PR body does
+not refresh a finished run.
 
 </details>
 

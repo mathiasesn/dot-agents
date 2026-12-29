@@ -50,6 +50,7 @@ fi
 
 echo "==> unit tests"
 run_py scripts/test_sync.py
+run_py -I scripts/test_verification_changes.py
 run_py skills/retro/scripts/test_mine_sessions.py
 run_py skills/recall/scripts/test_recall.py
 run_py skills/prs/scripts/test_prs.py
