@@ -26,6 +26,7 @@ WATCHED = {
         ".githooks/**",
         "scripts/check.sh",
         "ruff.toml",
+        ".ruff.toml",
         "scripts/test_*.py",
         "scripts/verification_changes.py",
         "skills/*/scripts/test_*.py",
@@ -61,7 +62,7 @@ DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 
 # Direct invocations in check.sh: a script path, or a fixed label for a tool.
 SCRIPT_CALLS = tuple(re.compile(call + r"\s+([\w./-]+\.(?:py|[cm]?js))(?![\w./-])", re.ASCII) for call in (
-    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+\S+)*?\s+)?python3?(?:\s+-\S+)*",
+    r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+[^\s#]\S*)*?\s+)?python3?(?:\s+-\S+)*",
     r"uv run(?:\s+-\S+)*?\s+--script", r"node(?:\s+-\S+)*"))
 TOOL_CALLS = {"ruff": r"ruff\s", "shellcheck": r"shellcheck\s",
               "skillevaluator tier1": r"(?:if !\s+)?skillevaluator tier1\s"}
@@ -317,12 +318,17 @@ def render(fork, head, sections):
             rows.append((count, [*intro, bullet], details))
             intro = []
     room = BUDGET - size(out) - 256  # 256 bytes are kept for the "omitted" line
-    later = sum(size(intro) for _, intro, _ in rows)
+
+    def least(intro, details):
+        return size(intro) + min(size(details), size([CUT]))
+
+    later = sum(least(intro, details) for _, intro, details in rows)
+    crowded = later > room
     omitted = 0
     for count, intro, details in rows:
-        later -= size(intro)
+        later -= least(intro, details)
         # Details must not push out the files after them, but may use half the room when those can't all fit.
-        allowed = max(room - later, room // 2)
+        allowed = max(room - later, room // 2) if crowded else room - later
         if details and size([*intro, *details]) > allowed:
             fits = bisect_right(list(accumulate(size([line]) for line in details)), allowed - size([*intro, CUT]))
             details = [*details[:fits], CUT]
