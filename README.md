@@ -262,6 +262,7 @@ version is another local branch or SHA.
 
 ```bash
 /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  EXCLUDES="$(git config --path core.excludesFile || echo "${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore")" \
   bash <<'EOF'
 set -euo pipefail
 umask 077
@@ -272,7 +273,8 @@ trusted=$(git rev-parse --verify 'main^{commit}')   # your accepted branch or SH
 candidate=$(git rev-parse --verify 'HEAD^{commit}')
 echo "trusted $trusted"
 echo "candidate $candidate"
-dirty=$(git --no-optional-locks status --short --untracked-files=all)
+# Your global gitignore is the one personal setting used here.
+dirty=$(git -c core.excludesFile="$EXCLUDES" --no-optional-locks status --short --untracked-files=all)
 [ -z "$dirty" ] || fail "uncommitted changes would not be tested:
 $dirty"
 
@@ -311,7 +313,7 @@ absent() { # text file: a read error is a failure, not "absent"
 skill_dirs=(.agents/skills .claude/skills .codex/skills .pi/agent/skills .config/opencode/skills)
 
 check_side() {
-  local d=$root/$1 other=$root/$2 before after extra s link hook
+  local d=$root/$1 other=$root/$2 before after extra s link hook hooks n
   run_sync "$1" >"$d/sync-1.log"
   before=$(digest "$1")
   run_sync "$1" >"$d/sync-2.log"
@@ -325,9 +327,12 @@ check_side() {
     [ "$(readlink "$link")" = "$d/src/skills/plan-task" ] || fail "wrong link: $link"
     [ -f "$link/SKILL.md" ] && [ -r "$link/SKILL.md" ] || fail "unreadable: $link/SKILL.md"
   done
-  hook=$d/src/scripts/git_identity_hook.py
-  [ -f "$hook" ] || fail "missing: $hook"
-  grep -qF -- "$hook" "$d/home/.claude/settings.json" || fail "$1: hook not registered"
+  hooks=$(sed -nE "s|.*($d/src/scripts/[^\" ]+).*|\1|p" "$d/home/.claude/settings.json" | sort | uniq -c)
+  grep -qF /git_identity_hook.py <<<"$hooks" || fail "$1: git_identity_hook.py not registered"
+  while read -r n hook; do
+    [ -f "$hook" ] || fail "missing: $hook"
+    echo "$1 hook: ${hook##*/} x$n"
+  done <<<"$hooks"
   absent "$other/" "$d/home/.claude/settings.json"
 }
 
@@ -349,8 +354,9 @@ EOF
 ```
 
 `OK` means each home links only to its own export. It says nothing about how an agent behaves with
-the change. If both SHAs are the same, it only shows that the two homes are separate. The scratch
-directory is disposable: never sync it into your normal home.
+the change. Compare the two hook lists yourself: a hook that only one side registers is listed, not
+treated as a failure. If both SHAs are the same, it only shows that the two homes are separate. The
+scratch directory is disposable: never sync it into your normal home.
 
 To try an edit without committing it, keep the worktree clean and add the edit to the example, at the
 comment before the first sync. Check that it shows up under `candidate/home`, and report the result as
