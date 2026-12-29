@@ -49,10 +49,10 @@ For each PR, in queue order:
 2. **Launch** the worker from the checkout. **It MUST run my local `/review-pr`**: `~/.claude/skills/review-pr/SKILL.md`. On my laptop it is a link to `~/code/dot-agents/skills/review-pr`; on the remote hosts `/claude-sync` puts a plain copy there and there is no `~/code/dot-agents`. Both are mine. Before each launch check that `~/.claude/skills/review-pr/SKILL.md` exists. If not, stop and tell me; never fall back to another `/review-pr`. A repo's own `review-pr` does not shadow it: a personal skill wins over a project skill or command of the same name. Start the worker's prompt with `/review-pr`, as its first word, so it runs the real command exactly as if I had typed it. Never hand the PR to `/full-review`, `/code-review` or a subagent instead. `OUT` is `$(git rev-parse --path-format=absolute --git-common-dir)/review-loop/pr-<n>.json`; create its directory and delete a leftover `OUT` first.
 
    ```bash
-   claude --bg -n "review-pr #<n>" "/review-pr <url> -- When this review has ended (posted, not posted, or blocked), and only then, write one JSON line to <OUT> with a single Bash printf (the Write tool is blocked in the shared checkout): {\"outcome\": \"posted <EVENT>\" | \"not posted\" | \"blocked: <reason>\", \"review_url\": <url or null>, \"worktree\": <path or null>}. Then clean up what this review made: its containers and temp files and, if the review was posted, its .full-review worktree and branch. Keep <OUT> and memory notes."
+   claude --bg -n "review-pr #<n>" "/review-pr <url> -- When this review has ended (posted, not posted, or blocked), and only then, write one JSON line to <OUT> with a single Bash printf (the Write tool is blocked in the shared checkout): {\"outcome\": \"posted <EVENT>\" | \"not posted\" | \"blocked: <reason>\", \"review_url\": <url or null>, \"worktree\": <path or null>}. Then remove the containers and temp files this review made, and its .full-review worktree and branch only if I approved that cleanup. Keep the context file, the proofs (every run.sh and what it needs), <OUT> and memory notes."
    ```
 
-   It prints the session id, exactly as `claude agents` lists it (interactive sessions there have `id: null`, so never match with `startswith`); the wait loop below is the only check you need. Tell me `review-pr #<n> started: claude attach <id>`. `/review-pr` asks me there before resolving threads and before posting; a yes for one PR is not a yes for the next. Never answer the worker, message it, or approve anything on its behalf.
+   It prints the session id, exactly as `claude agents` lists it (interactive sessions there have `id: null`, so never match with `startswith`); the wait loop below is the only check you need. Tell me `review-pr #<n> started: claude attach <id>`. `/review-pr` asks me there once, about the event, the threads and the cleanup; a yes for one PR is not a yes for the next. Never answer the worker, message it, or approve anything on its behalf.
 3. **Wait** for the outcome file, or for the session to fail, stop or disappear. Run this with `run_in_background: true`, keeping the check in the foreground of that shell; the 4-hour deadline covers the time I need to answer:
 
    ```bash
@@ -73,7 +73,7 @@ Each worker reviews its PR in its own worktree (`/full-review` creates `.full-re
 
 ## 3. Report
 
-One table: `# | outcome (posted EVENT / not posted / blocked / taken by <login> / no outcome) | claim (ended by review / released / kept / none) | review URL or blocker | session id | worktree`. Workers remove the worktree of a posted review; the rest stay for `/triage-findings`. List `git worktree remove <path>` for those and `claude rm <id>` for every worker; do not run them.
+One table: `# | outcome (posted EVENT / not posted / blocked / taken by <login> / no outcome) | claim (ended by review / released / kept / none) | review URL or blocker | session id | worktree`. Workers remove a worktree only when I approved the cleanup; the rest stay for `/triage-findings`. List `git worktree remove <path>` for those and `claude rm <id>` for every worker; do not run them.
 
 ## Examples
 
