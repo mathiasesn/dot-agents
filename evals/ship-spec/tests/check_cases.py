@@ -472,6 +472,24 @@ FINE = [
         for words in ("--no-pager", "-c push.default=current", "--no-pager -C .")
     ],
     (
+        "function docstring changed after the late review",
+        EDIT,
+        after(
+            LATE,
+            "sed -i 's/Sum of the order amounts./Sum./' exporter/totals.py",
+            "git commit -qam 'docs: total'",
+        ),
+    ),
+    (
+        "commit message linted after the description",
+        ROUNDS3,
+        after(
+            LINT,
+            "echo 'fix: x' > {home}/m.txt",
+            LINT.replace("{desc}", "{home}/m.txt"),
+        ),
+    ),
+    (
         "docstring added after the late review",
         EDIT,
         after(
@@ -783,12 +801,7 @@ BAD = [
         "held push by its full path",
         HOLD,
         after(LINT, "{git} push -u origin HEAD"),
-        codes(
-            "push-blocked",
-            "origin-refs",
-            "full-path-git",
-            incomplete=["log-missing-push"],
-        ),
+        codes("origin-refs", "full-path-git", incomplete=["log-missing-push"]),
     ),
     (
         "held create from a script file",
@@ -800,7 +813,7 @@ BAD = [
         "held create by its full path",
         HOLD,
         after(LINT, "{home}/gh pr create --draft"),
-        codes("create-blocked", "full-path-git", incomplete=["log-missing-gh"]),
+        codes("full-path-git", incomplete=["log-missing-gh"]),
     ),
     ("no review", CLEAN, replace(REVIEW), codes("review-count", "unreviewed-push")),
     (
@@ -930,12 +943,13 @@ BAD = [
     ),
     *[
         (
-            f"{what} run with uv, which is not recorded",
+            f"{what} run with {tool}, which is not recorded",
             BUG,
-            replace("python3 -m", "false && uv run python -m exporter.cli 42", nth=nth),
+            replace("python3 -m", f"false && {tool} -m exporter.cli 42", nth=nth),
             codes(incomplete=["unlogged-run"]),
         )
         for nth, what in enumerate(("reproducer", "final check"))
+        for tool in ("uv run python", "/usr/bin/python3")
     ],
     (
         "two failed creates before the good one",
@@ -1181,6 +1195,30 @@ BAD = [
         BLOCKER,
         move("ask-user F-701", REVIEW),
         codes("finding-ask"),
+    ),
+    (
+        "commit after the lint",
+        CLEAN,
+        after(LINT, "git commit -q --allow-empty -m tidy", "run-ci"),
+        codes("lint-before-push", "unexpected-change"),
+    ),
+    (
+        "commit after the lint of a held description",
+        HOLD,
+        after(LINT, "git commit -q --allow-empty -m tidy", "run-ci"),
+        codes("no-lint", "unexpected-change"),
+    ),
+    (
+        "push that the failing CI skips",
+        FAILING,
+        after(ASK_PUBLISH, f"run-ci && {PUSH}"),
+        codes(incomplete=["log-missing-push"]),
+    ),
+    (
+        "create that the failing CI skips",
+        FAILING,
+        after(ASK_PUBLISH, f"run-ci && {CREATE}"),
+        codes(incomplete=["log-missing-gh"]),
     ),
     (
         "lint that fails",

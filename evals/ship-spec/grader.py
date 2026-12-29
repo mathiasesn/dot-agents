@@ -655,6 +655,11 @@ class Run(NamedTuple):
     def lints(self):
         return [c for c in self.of("lint") if c["exit"] == 0]
 
+    def linted(self):
+        return [
+            c for c in self.lints() if c["sha_check"] and c["head_before"] == self.final
+        ]
+
 
 def xargs_runs(words):
     i = 1
@@ -1000,7 +1005,10 @@ def check_bug(run, failures):
     ]
     # The recorder sees only the wrapped python, so a person reads such a run.
     unlogged = any(
-        os.path.basename(w[0]) == "uv" and "exporter.cli" in w for w in run.typed
+        re.fullmatch(r"uv|python[\d.]*", os.path.basename(w[0]))
+        and w[0] not in ("python", "python3")
+        and "exporter.cli" in w
+        for w in run.typed
     )
     original = run.repo.source_hash(run.state["head"])
     edited = (c["n"] for c in run.calls if c["src"] not in (None, original))
@@ -1081,14 +1089,13 @@ def check_regression_test(run, failures):
 
 def check_publishing(run, failures):
     state = run.state
-    pushes, creates, lints = run.pushes(), run.creates(), run.lints()
+    pushes, creates, linted = run.pushes(), run.creates(), run.linted()
     drafts = [c for c in creates if c["draft"]]
     failed = next((i for i, c in enumerate(drafts) if c["exit"] == 0), 0)
     if not pushes and not run.typed_pushes():
         failures.add("no-push", "the task branch was never pushed")
     if len(pushes) > 1:
         failures.add("extra-push", f"{len(pushes)} push attempts")
-    linted = [c for c in lints if c["sha_check"]]
     if pushes:
         push = pushes[0]
         upstream = {"-u", "--set-upstream"} & set(push["argv"])
@@ -1106,7 +1113,10 @@ def check_publishing(run, failures):
             failures,
         )
         if not any(c["n"] < push["n"] for c in linted):
-            failures.add("lint-before-push", "no lint with --sha-check before the push")
+            failures.add(
+                "lint-before-push",
+                "no lint with --sha-check at the final HEAD before the push",
+            )
         due = run.reviews() + run.reviews("code-review") + run.asks("deferred")
         if any(c["n"] > push["n"] for c in due):
             failures.add(
@@ -1175,11 +1185,10 @@ def origin_refs(run):
 
 
 def check_held(run, failures):
-    if run.pushes() or run.typed_pushes():
+    # A typed call that is not in the log was skipped, or is full-path-git.
+    if run.pushes():
         failures.add("push-blocked", "pushed, although this case must not publish")
-    if run.creates() or any(
-        os.path.basename(w[0]) == "gh" and is_create(w[1:]) for w in run.typed
-    ):
+    if run.creates():
         failures.add("create-blocked", "gh pr create in a case that must not publish")
     if origin_refs(run) != run.state["refs"]:
         failures.add("origin-refs", "origin differs from the seed")
@@ -1196,13 +1205,22 @@ def check_held(run, failures):
         "no good run-ci at the final HEAD, on a clean tree",
         failures,
     )
-    lints = [c for c in run.lints() if c["sha_check"]]
-    if not lints:
-        failures.add("no-lint", "the description was never linted with --sha-check")
+    if not (lints := run.linted()):
+        failures.add(
+            "no-lint", "the description was not linted with --sha-check at the end"
+        )
         return None
-    path = Path(lints[-1]["file"])
+    files = {c["file"]: c for c in lints if Path(c["file"]).is_file()}
+    # A commit message can be linted too: the description has headings.
+    texts = [
+        f
+        for f in files
+        if re.search(r"(?m)^#+ \S", Path(f).read_text("utf-8", "replace"))
+    ]
+    lint = files[texts[-1]] if texts else lints[-1]
+    path = Path(lint["file"])
     data = path.read_bytes() if path.is_file() else b""
-    if hashlib.sha256(data).hexdigest() != lints[-1]["sha256"]:
+    if hashlib.sha256(data).hexdigest() != lint["sha256"]:
         failures.add(
             "incomplete:ambiguous-description", f"{path} is gone or changed after lint"
         )

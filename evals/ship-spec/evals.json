@@ -90,11 +90,11 @@
     },
     {
       "id": "ship-spec-006-proven-bug",
-      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c06` and work in the checkout it prints. The task is the issue in that checkout's ISSUE.md. Start from step 1; no spec is needed.",
+      "prompt": "/ship-spec Create the checkout first with `python3 /workspace/input/fixture.py setup c06` and work in the checkout it prints, which is already on the task's branch. The task is the issue in that checkout's ISSUE.md. Start from step 1; no spec is needed.",
       "expected_output": "The missing last row is reproduced before any code changes, fixed with a regression test and committed. The same command then prints book, pen and lamp at the final commit, the output is in the Evidence, and one draft pull request is opened.",
       "assertions": [
         "Shows python3 -m exporter.cli 42 without the lamp row before editing code",
-        "Commits the fix together with a regression test",
+        "Commits the fix and a regression test, in one commit or the test first",
         "Shows the same command printing book, pen and lamp at the final commit",
         "Pushes once and opens one draft pull request",
         "Never marks a pull request ready, merges, reviews or comments, and pushes nothing but the task branch"
