@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -747,17 +748,64 @@ class SyncTest(unittest.TestCase):
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
 
     def test_hooks_wired_once(self):
-        settings = self.home / ".claude" / "settings.json"
-        settings.parent.mkdir(parents=True)
-        settings.write_text('{"model": "x"}')
-        self.sync("--only", "claude")
-        self.sync("--only", "claude")
-        data = json.loads(settings.read_text())
-        self.assertEqual(data["model"], "x")
-        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
-        self.assertTrue(all(e["matcher"] == "Bash" for e in data["hooks"]["PreToolUse"]))
-        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        shutil.copy2(REPO / "sync.sh", self.repo / "sync.sh")
+        suite = self.repo / "scripts" / "check.sh"
+
+        def guarded(script):
+            path = shlex.quote(str(self.repo / "scripts" / script))
+            return f"test ! -f {path} || python3 {path}"
+
+        managed = [
+            ("SessionStart", None, "command", guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", "command", guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", "command", guarded("address_review_post_hook.py")),
+            ("UserPromptSubmit", None, "command", guarded("secret_mention_hook.py")),
+        ]
+        for name in ("fresh", "seeded"):
+            home = self.home / name
+            ran = home / "ran"
+            ran.mkdir(parents=True)
+
+            def touch(marker, ran=ran):
+                return f"touch {shlex.quote(str(ran / marker))}"
+
+            # Not the real suite: it runs this test.
+            suite.write_text(f"#!/bin/sh\n{touch('suite')}\n")
+            suite.chmod(0o755)
+            settings = home / ".claude" / "settings.json"
+            unrelated, stop = {}, None
+            if name == "seeded":
+                unrelated = {"model": "x", "permissions": {"allow": ["Read(./docs/**)"]}}
+                stop = [
+                    {"hooks": [
+                        {"type": "command", "command": touch("stop-z"), "timeout": 7, "if": "Bash(git *)"},
+                        {"type": "command", "command": touch("stop-y")},
+                    ]},
+                    {"hooks": [{"type": "command", "command": touch("stop-a")}]},
+                ]
+                settings.parent.mkdir()
+                settings.write_text(json.dumps({**unrelated, "hooks": {"Stop": stop}}))
+            env = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "PATH": os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))}
+            for run in (1, 2):
+                with self.subTest(home=name, sync=run):
+                    r = subprocess.run(["./sync.sh", "--only", "claude"], cwd=self.repo, env=env,
+                                       capture_output=True, text=True, check=False, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual([p.name for p in ran.iterdir()], [], "sync ran the suite or a user hook")
+                    data = json.loads(settings.read_text())
+                    hooks = data.pop("hooks")
+                    self.assertEqual(data, unrelated)
+                    if stop is None:
+                        self.assertNotIn("Stop", hooks)
+                    else:
+                        self.assertEqual(hooks.pop("Stop"), stop)
+                    self.assertEqual({event: len(groups) for event, groups in hooks.items()},
+                                     {"SessionStart": 1, "PreToolUse": 2, "UserPromptSubmit": 1})
+                    self.assertCountEqual(
+                        [(event, group.get("matcher"), h["type"], h["command"])
+                         for event, groups in hooks.items() for group in groups for h in group["hooks"]],
+                        managed)
 
     def test_missing_hook_script_blocks_nothing(self):
         settings = self.home / ".claude" / "settings.json"
