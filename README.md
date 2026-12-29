@@ -182,7 +182,7 @@ dot-agents/
 ├── assets/         README artwork
 ├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
 ├── scripts/        sync, tests, checks, Claude Code hooks
-└── .githooks/      secret guard, lint and skill checks
+└── .githooks/      secret guard, lint, skill and push identity checks
 ```
 
 </details>
@@ -408,6 +408,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 |---|---|
 | **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
+| **Push identity check** (`pre-push`) | Aborts a `git push` from this checkout, from any program that runs its Git hooks, when an unpublished commit has another author email than your global `user.email` |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
@@ -420,9 +421,10 @@ Run the full suite locally with `./scripts/check.sh`.
 
 - Internal names come from the untracked `~/.config/dot-agents/blocked-patterns`
   (or `$DOT_AGENTS_BLOCKLIST`, falling back to `.git/info/blocked-patterns`).
-- `sync.sh` sets `core.hooksPath` (when not already `.githooks`) and mirrors the blocklist
-  into `.git/info/blocked-patterns` (except with `--dry-run`), so the guards stay active even
-  inside sandboxed commits. Linked worktrees share both, so
+- `sync.sh` sets `core.hooksPath` only when it is unset and no other Git hooks exist. An existing
+  setup is kept, with a warning (see below).
+- `sync.sh` mirrors the blocklist into `.git/info/blocked-patterns` (except with `--dry-run`),
+  so the guards stay active even inside sandboxed commits. Linked worktrees share both, so
   [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
@@ -436,6 +438,48 @@ Run the full suite locally with `./scripts/check.sh`.
 </details>
 
 For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
+
+<details>
+<summary><b>How the push identity check works</b></summary>
+
+- It checks pushes from this checkout only. It compares the author email of each commit you send
+  with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
+  commits is blocked.
+- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
+  `author.email`. To see the value used, take the last `global` line of
+  `git config --show-scope --get-all user.email` (Git 2.26+).
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
+  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
+- Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
+  can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
+- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
+  tag that already exists there.
+- Check that it is active. The first command shows where `core.hooksPath` is set, the second
+  which `pre-push` Git runs; that file must be executable.
+
+  ```bash
+  git config --show-origin --get core.hooksPath
+  git rev-parse --git-path hooks/pre-push
+  ```
+
+- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
+  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
+  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
+  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
+- It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
+  locally, a matching email is not proof of identity, and it does not see prompt attachments, API
+  writes or server-side merges.
+- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
+  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
+  or from a subdirectory of a checkout with `core.bare=true`.
+- Test it:
+
+  ```bash
+  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
+  ```
+
+</details>
 
 ---
 
@@ -455,8 +499,9 @@ Create them before using `plan-task`, `orchestrate`, `full-review`, `ship-spec`,
 `address-review` or `learn-from-prs`. Those skills stop and name a missing file.
 
 > [!WARNING]
-> These hooks are Claude Code only. Codex, Pi, OpenCode and Antigravity get none of these guards,
-> so the review skills' isolation rules are prose there.
+> The hooks that `sync.sh` registers are Claude Code only. Codex, Pi, OpenCode and Antigravity get
+> none of those guards, so the review skills' isolation rules are prose there. The Git hooks in
+> `.githooks` work with any client, but only in this repo.
 
 Scripts run from their skill directory. A few older examples spell out `~/.claude/skills/...`,
 which only exists in a Claude Code install.
