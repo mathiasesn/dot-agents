@@ -335,7 +335,7 @@ for event, entries in settings.get("hooks", {}).items():
     for entry in entries:
         for hook in entry["hooks"]:
             text = json.dumps(hook)
-            for script in re.findall(r"""[^\s"'\\;&|()<>]*/[^\s"'\\;&|()<>]+""", text):
+            for script in re.findall(r"""[^\s"'\\;&|()<>=]*/[^\s"'\\;&|()<>=]+\.(?:py|sh|js)\b""", hook.get("command", "")):
                 if not (script.startswith(f"{root}/src/") and os.path.isfile(script)):
                     sys.exit(f"outside this export, or missing: {script}")
             matcher = entry.get("matcher", "*")
@@ -362,12 +362,12 @@ echo "scratch: $root"
 EOF
 ```
 
-`OK` means the `plan-task` links and the Claude Code hook paths stay in their own export, and a second
-sync changes nothing. It doesn't cover your real `mcp.json` (the example uses a dummy) or the Git hooks
-in `.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook
-lists yourself: a hook that differs between the sides is listed, not treated as a failure. If both
-SHAs are the same, it only shows that the two homes are separate. The scratch directory is
-disposable: never sync it into your normal home.
+`OK` means the `plan-task` links and the `.py`, `.sh` and `.js` files in Claude Code hook commands stay
+in their own export, and a second sync changes nothing. It doesn't cover your real `mcp.json` (the
+example uses a dummy) or the Git hooks in `.githooks`, and says nothing about how an agent behaves with
+the change. Compare the two hook lists yourself: other paths, and hooks that differ between the sides,
+are listed, not treated as a failure. If both SHAs are the same, it only shows that the two homes are
+separate. The scratch directory is disposable: never sync it into your normal home.
 
 To try an edit without committing it, keep the worktree clean and add the edit to the example, just
 before the first `check_side` call. Check that it shows up under `candidate/home`, and report the
