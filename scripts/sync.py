@@ -335,6 +335,7 @@ class Syncer:
             raise_denied(path)
         except PermissionError as e:
             self._skip_denied(path, e)
+            self.denied.add(path)
             return True
         return False
 
@@ -393,7 +394,7 @@ class Syncer:
             return False
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if under(dst, self.foreign) or not self._can_inspect(dst):
+        if under(dst, self.foreign) or dst in self.denied or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
@@ -583,14 +584,16 @@ class Syncer:
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
             if self._is_broken_link(link):
-                if check_denied and self._denied(link):
-                    continue
                 target = Path(os.readlink(link))
-                if (
+                old_shape = (
                     target.is_absolute()
                     and target.name == sk.name
                     and target.parent.name == "skills"
-                ):
+                )
+                # Any other link is the user's own: a real sync leaves its denial alone.
+                if check_denied and (old_shape or self.dry_run) and self._denied(link):
+                    continue
+                if old_shape:
                     roots.add(target.parent.parent)
         return roots
 
@@ -911,6 +914,11 @@ class Syncer:
         self.log("[pi]")
         pdir = self.pi_dir()
         old_roots = self.pi_old_roots(check_denied=True)
+        # Stop before the skill links change: they are the only record of the old checkout.
+        if not self.dry_run:
+            for dst, src in self.file_links("pi"):
+                if self.pi_relocated(dst, src, old_roots):
+                    raise_denied(dst)
         for d, links in self.dir_links("pi").items():
             self._link(links)
             self._prune_links(d)
@@ -920,7 +928,6 @@ class Syncer:
             if self.dry_run and self._denied(dst):
                 continue
             if self.pi_relocated(dst, src, old_roots):
-                raise_denied(dst)
                 self.ensure_symlink(dst, src)
             elif dst.exists() or dst.is_symlink():
                 if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
