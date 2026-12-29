@@ -536,12 +536,13 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
 - Known gaps, not a complete list. These get past the guard without an error unless noted:
   - File names, history, unchanged lines, and message lines that start with `#`.
-  - Commits made by a clean cherry-pick, rebase or `git am` (content and message), and content brought in by a
-    clean merge, `git pull` or revert.
+  - Commits made by a clean cherry-pick or revert, or by any rebase or `git am`, `--continue` after a conflict
+    included (content and message). Also content brought in by a clean merge or `git pull`.
   - An invalid pattern in the blocklist turns off the whole scan, generic shapes included. Look for a `grep:` error.
   - Names in a blocklist with Windows (CRLF) line endings, and the last name when the file doesn't end with a newline.
-  - Staged content when `color.diff` or `color.ui` is `always`, or when `diff.external`, `GIT_EXTERNAL_DIFF` or a
-    textconv driver changes what `git diff` prints.
+  - Names added since the last sync, when a sandbox hides your home blocklist and only the mirror is readable.
+  - Staged content when `color.diff` or `color.ui` is `always`, or when any external diff or textconv driver
+    changes what `git diff` prints.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
   are optional locally. If the CLI is missing, local checks warn and skip them.
   To match CI without model credentials:
