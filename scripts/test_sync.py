@@ -2685,6 +2685,17 @@ class GitIdentityHookTest(unittest.TestCase):
             self.pre_push(self.line(self.rev()))
             self.pre_push(self.line(add("f", "gone\n", "remove it")))
             self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("published line beside a conflict"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("c", bad + "theirs\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("c", "mine\n")
+            self.g("merge", "-q", published, check=False)
+            merged = add("c", bad + "both\n", "merge")
+            self.assertIn("+ on internal-host-3", self.g("show", "--cc", merged).stdout)
+            self.pre_push(self.line(merged))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
         for case, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
                            ("# message line", ("ok", "3\n", "fix\n\n# internal-host-5")),
                            ("generic shape", ("ok", "ghp_" + "a" * 30 + "\n")),
