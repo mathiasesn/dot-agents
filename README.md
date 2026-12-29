@@ -84,6 +84,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | "They left 14 comments on my PR" | [`/address-review`](skills/address-review/SKILL.md) |
 | "Which PR needs me next?" | [`/prs`](skills/prs/SKILL.md) |
 | "Who built it like this, and why?" | [`/why`](skills/why/SKILL.md) |
+| "I'm going to bed, finish this" | [`/overnight`](skills/overnight/SKILL.md) |
 | "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
 
 <details>
@@ -100,6 +101,12 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | [`why`](skills/why/SKILL.md) | Cited answers on design rationale, tradeoffs, regressions and postmortems (from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`show-me`](skills/show-me/SKILL.md) | Draws the current topic as diagrams, code sketches or an HTML page |
 | [`teach`](skills/teach/SKILL.md) | Runs `how` and `why` and blends them into one plain explanation, diagram by diagram (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
+
+**Work alone**
+
+| Skill | What it does |
+|---|---|
+| [`overnight`](skills/overnight/SKILL.md) | Agrees a checkable contract with you, works alone under `/goal`, logs every decision and reports in the morning (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 
 **Build, fix and verify**
 
