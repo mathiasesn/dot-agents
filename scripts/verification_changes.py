@@ -14,7 +14,6 @@ import subprocess
 import sys
 from bisect import bisect_right
 from collections import Counter
-from fnmatch import fnmatchcase
 from itertools import accumulate
 from urllib.parse import quote
 
@@ -84,10 +83,10 @@ def git(*args):
 
 
 def fork_of(base, head):
-    width = 64 if git("rev-parse", "--show-object-format") == b"sha256\n" else 40
     for sha in (base, head):
-        if not re.fullmatch(f"[0-9a-f]{{{width}}}", sha) or git("cat-file", "-t", sha) != b"commit\n":
-            raise ValueError("not a commit ID")
+        # A tag, a name or a short ID resolves to another string; anything else makes Git fail.
+        if git("rev-parse", "--verify", "--end-of-options", sha + "^{commit}") != f"{sha}\n".encode():
+            raise ValueError("not a full commit ID")
     if git("rev-parse", "--is-shallow-repository") != b"false\n":
         raise ValueError("shallow repository")
     (fork,) = git("merge-base", "--all", base, head).decode().split()
@@ -109,16 +108,13 @@ def changes(fork, head):
 
 
 def matches(path, pattern):
-    want, have = pattern.split("/"), path.split("/")
-    if want[-1] == "**":
-        want.pop()
-        if len(have) <= len(want):
-            return False
-        del have[len(want):]
-    return len(have) == len(want) and all(map(fnmatchcase, have, want))
+    return re.fullmatch(re.escape(pattern).replace(r"\*\*", ".+").replace(r"\*", "[^/]*"), path, re.DOTALL)
 
 
 def category(path):
+    """The watched category of a path; a dataset's inputs have none."""
+    if DATASET_INPUT.match(path):
+        return None
     return next((name for name, patterns in WATCHED.items() if any(matches(path, p) for p in patterns)), None)
 
 
@@ -248,7 +244,7 @@ def collect(fork, head):
     inputs = Counter()
     for status, (old, old_mode, old_sha), (new, new_mode, new_sha) in changes(fork, head):
         datasets = [m[1] for path in (new, old) if (m := DATASET_INPUT.match(path))]
-        watched = [c for path in (new, old) if not DATASET_INPUT.match(path) and (c := category(path))]
+        watched = [c for path in (new, old) if (c := category(path))]
         if not watched:
             if datasets:
                 inputs[datasets[0]] += 1
