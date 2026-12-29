@@ -234,8 +234,8 @@ one from each harness's own config.
 
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
-Sync refuses to write anything when a directory it manages is a dangling or looping link, or leads
-into another dot-agents checkout.
+Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
+link, or leads into another dot-agents checkout.
 
 ### Is it working?
 

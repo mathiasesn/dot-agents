@@ -162,10 +162,11 @@ def matcher_matches(matcher: object, names: tuple[str, ...]) -> set[str] | None:
         signal.signal(signal.SIGALRM, previous)
 
 
-def may_launch(path: str, args: list[str]) -> bool:
+def may_launch(path: str, args: list[str], access: int) -> bool:
     if not args:
         return False
-    return not has_shebang(path) or any("/" in arg or not arg.startswith("-") for arg in args)
+    opaque = access == os.X_OK and not has_shebang(path)
+    return opaque or any("/" in arg or not arg.startswith("-") for arg in args)
 
 
 def has_shebang(path: str) -> bool:
@@ -200,8 +201,10 @@ def hook_target(command: str) -> tuple[str, int, list[str]] | None:
     if re.fullmatch(r"python(3(\.\d+)?)?|bash|sh|zsh", os.path.basename(program)) and (
         program.startswith("/") or "/" not in program
     ):
+        if "/" in program and not (os.path.isfile(program) and os.access(program, os.X_OK)):
+            return program, os.X_OK, []
         if len(words) > 1 and words[1].startswith("/"):
-            return words[1], os.R_OK, []
+            return words[1], os.R_OK, words[2:]
         return None
     if not env and program.startswith("/"):
         return program, os.X_OK, words[1:]
@@ -220,6 +223,12 @@ def broken_link(path: Path) -> str | None:
     except OSError as e:
         return {errno.ENOENT: "dangling", errno.ELOOP: "looping"}.get(e.errno)
     return None
+
+
+def dir_problem(path: Path) -> str | None:
+    if os.path.exists(path) and not os.path.isdir(path):
+        return "not a directory"
+    return broken_link(path)
 
 
 def other_checkout(path: Path, source: str) -> Path | None:
@@ -474,7 +483,7 @@ class Syncer:
         var = OVERRIDES.get(harness)
         if var and os.environ.get(var) and path == self.root(harness):
             return "fix or remove that override"
-        return "move that directory"
+        return "move that directory" if os.path.isdir(path) else "move that file"
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
         root = self.root(harness)
@@ -494,7 +503,7 @@ class Syncer:
         blocked: list[tuple[Path, Path, str]] = []
         for d, source in dirs:
             for p in (*reversed(d.parents), d):
-                if reason := broken_link(p):
+                if reason := dir_problem(p):
                     found = (p, p, reason)
                     break
             else:
@@ -511,7 +520,8 @@ class Syncer:
                 elif blame is None:
                     around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
                     blame = links[-1] if around_home and links else d
-                found = (root if blame == root else d, blame, "linked to another checkout")
+                how = "linked to" if os.path.islink(blame) else "part of"
+                found = (root if blame == root else d, blame, f"{how} another checkout")
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
         return blocked
@@ -989,8 +999,8 @@ def read_json_object(path: Path) -> tuple[dict | None, str | None]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None, "missing"
-    except OSError:
-        return None, "unreadable"
+    except OSError as e:
+        return None, "looping" if e.errno == errno.ELOOP else "unreadable"
     except (ValueError, RecursionError):
         return None, "invalid JSON"
     return (data, None) if isinstance(data, dict) else (None, "wrong type")
@@ -1047,6 +1057,7 @@ class Doctor:
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
+        unusable = False
         if h == "pi":
             old_roots = s.pi_old_roots()
             managed = []
@@ -1057,7 +1068,15 @@ class Doctor:
                     and not s.pi_relocated(dst, src, old_roots)
                     and not s.same_entry(dst, src)
                 ):
-                    self.add("WARN", h, f"{dst.name} — user-owned, not checked")
+                    reason = broken_link(dst)
+                    unusable = unusable or bool(reason)
+                    step = f"fix or remove that link first, then {self.preview(h)}"
+                    if reason == "dangling" and s.is_stale(dst):
+                        self.add("ERROR", h, f"managed links — {reason}: {dst.name}; {step}")
+                    elif reason:
+                        self.add("WARN", h, f"{dst.name} — user-owned, but {reason}; {step}")
+                    else:
+                        self.add("WARN", h, f"{dst.name} — user-owned, not checked")
                 else:
                     managed.append((dst, src))
             files = managed
@@ -1112,9 +1131,7 @@ class Doctor:
             except PermissionError:
                 problems.setdefault("inaccessible", []).append(d.name)
                 continue
-            except OSError as e:
-                if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-                    raise
+            except FileNotFoundError:
                 continue
             for entry in entries:
                 if entry.name in expected:
@@ -1132,7 +1149,7 @@ class Doctor:
             if reason in ("inaccessible", "looping"):
                 step = f"fix the permissions or links on the way there, then {step}"
             self.add("ERROR", h, f"managed links — {reason}: {', '.join(items)}; {step}")
-        if not problems and not blocked:
+        if not problems and not blocked and not unusable:
             self.add("PASS", h, "managed links")
         for reason, items in broken.items():
             step = self.preview(h)
@@ -1164,6 +1181,8 @@ class Doctor:
                 step = f"move it aside, then {resync}"
             elif problem == "unreadable":
                 step = f"restore read access to {label}, then {resync}"
+            elif problem == "looping":
+                step = f"fix or remove that link, then {resync}"
             else:
                 step = f"fix {label} first, then {resync}"
         self.add("ERROR", h, f"config — {label} {problem}; {step}")
@@ -1255,7 +1274,7 @@ class Doctor:
         json_label = self.config_label("claude", json_path)
         label = self.config_label("claude", settings_path)
         expected = self.canonical_mcp("claude")
-        data = self.read_config("claude", json_path, json_label, required=installed)
+        data = self.read_config("claude", json_path, json_label, required=installed and bool(expected))
         if data is not None:
             self.check_mcp("claude", data, json_label, expected if installed else None)
 
@@ -1374,7 +1393,7 @@ class Doctor:
                             "ERROR", "claude",
                             f"{where} — target missing or unreadable; restore it{need} or edit that entry",
                         )
-                    elif may_launch(path, args):
+                    elif may_launch(path, args, access):
                         self.add("WARN", "claude", f"{where} — not verified; check what it launches by hand")
 
     def check_private(self):

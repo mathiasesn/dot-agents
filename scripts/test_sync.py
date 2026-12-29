@@ -168,7 +168,7 @@ class SyncTest(unittest.TestCase):
         self.assertIn("Done.", result.stdout)
         result = self.sync("--only", "codex", ok=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("NotADirectoryError", result.stderr)
+        self.assertIn("is not a directory;", result.stderr)
         self.assertNotIn("Done.", result.stdout)
         self.assertEqual(skills.read_text(), "not a directory")
 
@@ -238,7 +238,7 @@ class SyncTest(unittest.TestCase):
             "--only", "codex", script=repo / "scripts" / "sync.py", env=env, ok=False
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("NotADirectoryError", result.stderr)
+        self.assertIn("is not a directory;", result.stderr)
         self.assertNotIn("Done.", result.stdout)
         self.assertEqual((repo / "instructions" / "AGENTS.md").read_text(), "source")
 
@@ -615,6 +615,8 @@ class SyncTest(unittest.TestCase):
         for name, features in private.items():
             with self.subTest(private=name):
                 self.assert_line(lines, "WARN", "claude", "unavailable", f"supply ~/.claude/{name}", *features)
+        self.assert_line(lines, "WARN", "claude", "~/.claude/hooks/pr_code_container.py",
+                         "do not run another author's PR code on the host")
         for name, unaffected in (("evals/stage.sh", "ship-spec"), ("TASK-CONTEXT.md", "learn-from-prs")):
             self.assertEqual(self.found(lines, "WARN", "claude", f"~/.claude/{name}", unaffected), [])
 
@@ -698,6 +700,9 @@ class SyncTest(unittest.TestCase):
             f"sh '{gone}/hook.sh'",
             f'python3 "{spaced}/zz-absent.py"',
             f"/usr/bin/env python3 {gone}/a.py",
+            f"{gone}/bin/python3 '{spaced}/there.py'",
+            f"/usr/bin/env {gone}/bin/python3 '{spaced}/there.py'",
+            f"{gone}/bin/python3 -m there",
             f'"{spaced}/there.py"',
             f'python3 "{spaced}"',
             f"python3 {gone}/{chr(0xd800)}.py",
@@ -727,6 +732,10 @@ class SyncTest(unittest.TestCase):
 
         for label, hook in (
             ("quoted path with spaces", command(f'python3 "{spaced}/there.py"')),
+            ("option of an interpreted script", command(f'python3 "{spaced}/there.py" --strict')),
+            ("interpreter by its full path", command(f"'{sys.executable}' '{spaced}/there.py'")
+             if re.fullmatch(r"python(3(\.\d+)?)?", Path(sys.executable).name)
+             else command(f"/bin/sh '{spaced}/there.py'")),
             ("prompt hook", {"type": "prompt", "prompt": "check it"}),
             ("non-command type with a command", {"type": "http", "command": f"python3 {gone}/a.py"}),
         ):
@@ -1079,6 +1088,36 @@ class SyncTest(unittest.TestCase):
                 for name in ("AGENTS.md", "prompts"):
                     self.assert_line(lines, "WARN", "pi", name, "user-owned")
 
+        for name in ("AGENTS.md", "prompts"):
+            path = pi / name
+            for reason, level, target in (
+                ("dangling", "WARN", self.home / "gone"), ("looping", "WARN", path),
+                ("dangling", "ERROR", self.repo / "instructions" / "GONE.md"),
+            ):
+                with self.subTest(broken=name, reason=reason, level=level), self.damaged(path):
+                    path.symlink_to(target)
+                    lines = self.doctor("--only", "pi", rc=int(level == "ERROR"))
+                    self.assert_line(lines, level, "pi", name, reason, "fix or remove that link first")
+                    self.assertEqual(self.found(lines, "PASS", "pi", "managed links"), [])
+
+    def test_doctor_empty_mcp_config(self):
+        for content in ('{"mcpServers": {}}', "{}"):
+            with self.subTest(content):
+                self.fresh_home()
+                (self.repo / "mcp.json").write_text(content)
+                self.sync("--only", "claude,pi,opencode")
+                lines = self.doctor("--only", "claude,pi,opencode")
+                self.assert_line(lines, "PASS", "claude", "config")
+
+    def test_doctor_looping_config(self):
+        self.sync("--only", "claude")
+        settings = self.home / ".claude" / "settings.json"
+        with self.damaged(settings):
+            settings.symlink_to(settings.name)
+            lines = self.doctor("--only", "claude", rc=1)
+            self.assert_line(lines, "ERROR", "claude", "~/.claude/settings.json looping",
+                             "fix or remove that link")
+
     def test_doctor_read_only(self):
         base, scratch = self.tempdir(), self.tempdir()
         out = self.tempdir("CANARY-override-")
@@ -1402,7 +1441,8 @@ class SyncTest(unittest.TestCase):
         for command in (f"{binary} /nonexistent/hook.sh", f"{binary} 5", f"{empty} --flag",
                         f"{script} tsx /nonexistent/hook.sh",
                         f"{script} tsx missing.ts", f"{script} no-such-package",
-                        f"{script} --file=/nonexistent/hook.sh"):
+                        f"{script} --file=/nonexistent/hook.sh",
+                        f"bash {script} /nonexistent/hook.sh", f"python3 {plain} /nonexistent/hook.py"):
             with self.subTest(launcher=command):
                 (line,) = verdict(command)
                 self.assertRegex(line, "^WARN .*not verified")
@@ -1521,6 +1561,38 @@ class SyncTest(unittest.TestCase):
                         self.sync(*only)
                         self.assertEqual(self.errors(self.doctor(*only)), [])
 
+    def test_file_where_a_directory_belongs(self):
+        blocker = self.tempdir() / "blocker"
+        blocker.write_text("mine")
+        for harness, path, label in self.BLOCKABLE:
+            for remedy in ("fix or remove that link", "move that file"):
+                with self.subTest(path=path, remedy=remedy):
+                    self.fresh_home()
+                    there = self.home / path
+                    there.parent.mkdir(parents=True, exist_ok=True)
+                    if remedy == "move that file":
+                        there.write_text("mine")
+                    else:
+                        there.symlink_to(blocker)
+                    only = ("--only", harness)
+                    before = self.tree(self.home, self.repo)
+                    self.assertEqual(self.refused(*only), [
+                        f"error: {there} is not a directory; {remedy}, then preview and sync"])
+                    self.assertIn(f"WARNING: {there} is not a directory; {remedy},",
+                                  self.previewed(*only).stderr)
+                    lines = self.found(self.doctor(*only, rc=1), "ERROR", harness, "managed links")
+                    self.assertEqual(len([x for x in lines if "not a directory" in x]), 1, lines)
+                    self.assert_line(lines, "ERROR", harness,
+                                     f"not a directory: {label}; {remedy} first")
+                    self.assertEqual([x for x in lines if "inaccessible" in x], [])
+                    self.assertEqual(self.tree(self.home, self.repo), before)
+        with self.subTest("override"):
+            env = {"CODEX_HOME": str(blocker)}
+            (error,) = self.refused("--only", "codex", env=env)
+            self.assertIn(f"{blocker} is not a directory; fix or remove that override", error)
+            self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
+                             "not a directory: $CODEX_HOME; fix or remove that override first")
+
     def test_blocked_directory_stops_every_harness(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
         blocklist = self.home / "blocklist"
@@ -1564,9 +1636,9 @@ class SyncTest(unittest.TestCase):
             ("CODEX_HOME", dangling, "dangling", "link", dangling),
             ("CODEX_HOME", parent / "codex", "dangling", "link", parent),
             ("CODEX_HOME", foreign, "linked to another checkout", "link", foreign),
-            ("CODEX_HOME", inside, "linked to another checkout", "override", inside),
-            ("CODEX_HOME", nested, "linked to another checkout", "override", nested),
-            ("CODEX_HOME", alias / "other" / "instructions", "linked to another checkout",
+            ("CODEX_HOME", inside, "part of another checkout", "override", inside),
+            ("CODEX_HOME", nested, "part of another checkout", "override", nested),
+            ("CODEX_HOME", alias / "other" / "instructions", "part of another checkout",
              "override", alias / "other" / "instructions"),
             ("CODEX_HOME", alias / "codex" / "instructions", "linked to another checkout",
              "link", alias / "codex"),
@@ -1607,11 +1679,11 @@ class SyncTest(unittest.TestCase):
                         (home / path).parent.mkdir(exist_ok=True)
                         shutil.copytree(clone, home / path, symlinks=True)
                     env = {"HOME": str(home)}
-                    message = f"{home / path} is linked to another checkout; move that directory,"
+                    message = f"{home / path} is part of another checkout; move that directory,"
                     self.assertIn(message, self.previewed("--only", harness, env=env).stderr)
                     self.assertIn(message, self.refused("--only", harness, env=env)[0])
                     self.assert_line(self.doctor("--only", harness, env=env, rc=1), "ERROR", harness,
-                                     f"linked to another checkout: ~/{path}; move that directory first")
+                                     f"part of another checkout: ~/{path}; move that directory first")
                 self.assertEqual(self.tree(clone), before)
 
         beside = self.tempdir() / "opencode"
@@ -1634,7 +1706,7 @@ class SyncTest(unittest.TestCase):
             with self.subTest("an override that names a checkout's own folder", value=value.name):
                 env = {"HOME": str(other), "CODEX_HOME": str(value)}
                 errors = self.refused("--only", "codex", env=env)
-                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                self.assertIn(f"{value} is part of another checkout; fix or remove that override",
                               errors[0])
         for home in (inner, beside):
             work, dots = home / "codex-work", home / "dotfiles" / "codex"
@@ -1664,10 +1736,10 @@ class SyncTest(unittest.TestCase):
             shutil.copytree(other, custom / "skills", symlinks=True)
             env = {"CODEX_HOME": str(custom)}
             errors = self.refused("--only", "codex", env=env)
-            self.assertIn(f"{custom / 'skills'} is linked to another checkout; move that directory",
+            self.assertIn(f"{custom / 'skills'} is part of another checkout; move that directory",
                           errors[0])
             self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
-                             "linked to another checkout: skills; move that directory first")
+                             "part of another checkout: skills; move that directory first")
 
         with self.subTest("a HOME that does not exist yet, beside a linked override"):
             alias_home = self.tempdir() / "alias"
@@ -1732,7 +1804,7 @@ class SyncTest(unittest.TestCase):
             env = {"HOME": str(checkout)}
             clone = checkout / ".config" / "opencode" / "skills"
             errors = self.refused("--only", "opencode", env=env)
-            self.assertIn(f"{clone} is linked to another checkout; move that directory", errors[0])
+            self.assertIn(f"{clone} is part of another checkout; move that directory", errors[0])
             clone.rename(self.tempdir() / "aside")
             self.sync("--only", "opencode", env=env)
         for inside, to, below in ((None, ".", "clone"), (None, ".", "link"), (".", "skills", "clone"),
@@ -1781,7 +1853,7 @@ class SyncTest(unittest.TestCase):
                     shutil.copytree(self.repo, home, symlinks=True)
                 value = above / home.relative_to(clone) / "skills" / "x"
                 errors = self.refused("--only", "codex", env={"HOME": str(home), "CODEX_HOME": str(value)})
-                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                self.assertIn(f"{value} is part of another checkout; fix or remove that override",
                               errors[0])
         for at_home in (False, True):
             with self.subTest("an override that names a checkout without instructions", at_home=at_home):
@@ -1796,7 +1868,7 @@ class SyncTest(unittest.TestCase):
                     env["HOME"] = str(partial)
                 errors = self.refused("--only", "codex", env=env)
                 self.assertEqual(len(errors), 1, errors)
-                self.assertIn(f"{value} is linked to another checkout; fix or remove that override",
+                self.assertIn(f"{value} is part of another checkout; fix or remove that override",
                               errors[0])
                 self.assertNotIn(f"{value}/", self.previewed("--only", "codex", env=env).stdout)
                 self.assertEqual(len(self.errors(self.doctor("--only", "codex", env=env, rc=1))), 1)
@@ -1822,7 +1894,7 @@ class SyncTest(unittest.TestCase):
             shutil.copytree(self.repo, checkout, symlinks=True)
             env = {"HOME": str(checkout), "CODEX_HOME": str(checkout / "assets")}
             errors = self.refused("--only", "codex", env=env)
-            self.assertIn("assets is linked to another checkout; fix or remove that override", errors[0])
+            self.assertIn("assets is part of another checkout; fix or remove that override", errors[0])
         for harness, link, d in (("opencode", ".config", "opencode"), ("codex", "alias", "work")):
             with self.subTest("a link to HOME above one into the sources", harness=harness):
                 checkout = self.tempdir() / "checkout"
