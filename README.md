@@ -34,6 +34,9 @@ cd ~/code/dot-agents
 
 Only use some of them? `./sync.sh --only claude,codex`
 
+Changing dot-agents itself? Keep this checkout on code you trust and
+[try the change in a temporary home first](#try-a-change-before-it-goes-live).
+
 > [!IMPORTANT]
 > These are my working instructions, and sync installs them as your global `AGENTS.md`.
 > Fork the repo and edit `instructions/` to make them yours. Files that sync replaces are
@@ -180,7 +183,7 @@ dot-agents/
 ├── assets/         README artwork
 ├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring
 ├── scripts/        sync, tests, checks, Claude Code hooks
-└── .githooks/      secret guard, lint and skill checks
+└── .githooks/      secret guard, lint, skill and push identity checks
 ```
 
 </details>
@@ -230,6 +233,169 @@ Symlinks wherever the harness follows them, generated or merged config where it 
 Not sure? Run it. Sync is idempotent. It only adds and updates MCP servers, so delete a removed
 one from each harness's own config.
 
+### Try a change before it goes live
+
+> [!WARNING]
+> The links are live. Editing a skill, command or hook script in the checkout you synced from
+> changes what your agents read next, committed or not. Keep that checkout on code you have
+> accepted, edit in a separate worktree, and never run a real `./sync.sh` from that worktree: it
+> repoints your setup, and it can set `core.hooksPath` and overwrite the blocklist mirror in the Git
+> directory all worktrees share. Those Git writes can still happen with a different `HOME` or `--only`.
+
+<details>
+<summary><b>🧪 Compare a change with the accepted version in two temporary homes</b></summary>
+
+This exports two commits without their Git metadata, syncs each into its own empty home, then edits
+only the candidate and checks where the edit shows up. It starts no agent and runs no hook.
+
+- **Needs** Bash, Git and Python 3 in `/usr/bin` or `/bin`, GNU tar, coreutils, and a `/var/tmp`
+  that allows symlinks and running scripts.
+- **Not a sandbox.** It runs `sync.sh` from both commits as you. Use it only for your own code, after
+  reviewing it, including the installer, file paths and archive attributes. Test someone else's change
+  in a disposable runner with no network, home directory, Git metadata or secrets, following
+  instructions from a checkout you trust, or report it as not tested. Git commands in a worktree can
+  run that worktree's hooks too.
+- **Commit first.** `git archive HEAD` leaves out staged, unstaged and untracked edits, so the example
+  stops when there are any. Review and commit them on the feature branch, then run it again. Files that
+  Git ignores are left out without a message, although `./sync.sh` would install an ignored skill,
+  command, agent or workflow. List them with `git status --short --ignored`.
+
+Paste this at the root of the feature worktree, in a normal shell. Replace `main` if your accepted
+version is another local branch or SHA.
+
+```bash
+/usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  EXCLUDES="$(git config --path core.excludesFile || echo "${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore")" \
+  bash <<'EOF'
+set -euo pipefail
+umask 077
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+cd "$(git rev-parse --show-toplevel)"
+trusted=$(git rev-parse --verify 'main^{commit}')
+candidate=$(git rev-parse --verify 'HEAD^{commit}')
+echo "trusted $trusted"
+echo "candidate $candidate"
+dirty=$(git -c core.excludesFile="$EXCLUDES" --no-optional-locks status --short --untracked-files=all)
+[ -z "$dirty" ] || fail "uncommitted changes would not be tested:
+$dirty"
+
+root=$(mktemp -d /var/tmp/dot-agents.XXXXXXXX)
+[ -n "$root" ] || fail "no scratch directory"
+root=$(cd "$root" && pwd -P)
+echo "scratch: $root"
+
+export_side() {
+  local d=$root/$1 bad
+  mkdir -p "$d/src" "$d/home" "$d/tmp"
+  git archive "$2" -- . ':(exclude).claude' | tar -x -C "$d/src"
+  bad=$(find "$d/src" \( -name .git -o -type l \) -print)
+  [ -z "$bad" ] || fail "unexpected .git or symlink: $bad"
+  echo '{"mcpServers":{"probe":{"command":"false"}}}' >"$d/src/mcp.json"
+  echo 'dummy-blocked-name' >"$d/blocklist"
+}
+
+run_sync() {
+  local d=$root/$1 h=$root/$1/home
+  env -i PATH=/usr/bin:/bin HOME="$h" TMPDIR="$d/tmp" \
+    CLAUDE_CONFIG_DIR="$h/.claude" CODEX_HOME="$h/.codex" \
+    PI_CODING_AGENT_DIR="$h/.pi/agent" DOT_AGENTS_BLOCKLIST="$d/blocklist" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+    "$d/src/sync.sh" </dev/null
+}
+
+digest() { tar --sort=name --format=gnu -C "$root/$1/home" -cf - . | sha256sum; }
+
+absent() {
+  local text=$1 file=$2 rc=0
+  grep -qF -- "$text" "$file" || rc=$?
+  [ "$rc" -eq 1 ] || fail "found $text in $file, or could not read it"
+}
+
+skill_dirs=(.agents/skills .claude/skills .codex/skills .pi/agent/skills .config/opencode/skills)
+
+check_side() {
+  local d=$root/$1 other=$root/$2 before after extra s link
+  run_sync "$1" >"$d/sync-1.log"
+  before=$(digest "$1")
+  run_sync "$1" >"$d/sync-2.log"
+  after=$(digest "$1")
+  [ "$before" = "$after" ] || fail "$1: the second sync changed the home"
+  extra=$(sed -E '/^(\[[a-z]+\]|Done\.)$/d' "$d/sync-2.log")
+  [ -z "$extra" ] || fail "$1: the second sync reported: $extra"
+  [ ! -e "$d/home/.dot-agents-backup" ] || fail "$1: sync made a backup"
+  for s in "${skill_dirs[@]}"; do
+    link=$d/home/$s/plan-task
+    [ "$(readlink "$link")" = "$d/src/skills/plan-task" ] || fail "wrong link: $link"
+    [ -f "$link/SKILL.md" ] && [ -r "$link/SKILL.md" ] || fail "unreadable: $link/SKILL.md"
+  done
+  python3 -I - "$1" "$d" <<'PY' || fail "$1: check its hooks"
+import json, os, re, sys
+side, root = sys.argv[1:]
+path, lines = f"{root}/home/.claude/settings.json", []
+settings = json.load(open(path)) if os.path.exists(path) else {}
+for event, entries in settings.get("hooks", {}).items():
+    for entry in entries:
+        for hook in entry["hooks"]:
+            text = json.dumps(hook)
+            for script in re.findall(r"""[^\s"'\\;&|()<>=]*/[^\s"'\\;&|()<>=]+\.(?:py|sh|js)\b""", hook.get("command", "")):
+                if not (script.startswith(f"{root}/src/") and os.path.isfile(script)):
+                    sys.exit(f"outside this export, or missing: {script}")
+            matcher = entry.get("matcher", "*")
+            lines.append(f"{side} hook: {event} {matcher} {text.replace(root, '<root>')}")
+print(*sorted(lines), sep="\n")
+"<root>/src/scripts/git_identity_hook.py" in str(lines) or sys.exit("git_identity_hook.py not registered")
+PY
+  absent "$other/" "$d/home/.claude/settings.json"
+}
+
+export_side trusted "$trusted"
+export_side candidate "$candidate"
+check_side trusted candidate
+check_side candidate trusted
+
+marker="marker-${root##*.}"
+echo "<!-- $marker -->" >>"$root/candidate/src/skills/plan-task/SKILL.md"
+for s in "${skill_dirs[@]}"; do
+  grep -qF -- "$marker" "$root/candidate/home/$s/plan-task/SKILL.md" || fail "no marker: $s"
+  absent "$marker" "$root/trusted/home/$s/plan-task/SKILL.md"
+done
+echo "OK: marker in ${#skill_dirs[@]} candidate paths, in no trusted path; second syncs changed nothing"
+EOF
+```
+
+`OK` means that the `plan-task` links stay in their own export, that the `.py`, `.sh` and `.js` files
+Claude Code hook commands name with a path (not a bare `hook.py`) do too, and that a second sync
+changes nothing. It doesn't cover your real `mcp.json` (the example uses a dummy) or the Git hooks in
+`.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook lists
+yourself: other paths, and hooks that differ between the sides, are listed, not treated as a failure.
+Both sides must register `git_identity_hook.py`, or the example fails. If both SHAs are the same, it
+only shows that the two homes are separate. The scratch directory is disposable: never sync it into
+your normal home.
+
+For a change to `sync.py`, `sync.sh` or an installed file, also run
+[`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md).
+
+To try an edit without committing it, keep the worktree clean and add the edit to the example, writing
+under `"$root/candidate/src/"`, just before the first `check_side` call. Check that it shows up under
+`candidate/home`, and report the result as `HEAD` plus that edit. The marker is a separate, later edit
+that only shows the links are live.
+
+**When the change is accepted**, update your normal checkout to it, for example by merging and
+pulling. Don't link that home to the scratch copy or copy its settings or marker over.
+
+1. Linked files, and hook scripts already registered at the same path, change on the next file read.
+   Whether a running session notices depends on the client.
+2. Before a re-run, delete by hand the MCP servers that were removed and the Claude Code hook entries
+   that were removed or changed. Sync leaves those in place, even when a hook's matcher changed.
+3. For anything the [table above](#do-i-need-to-re-run-it) marks for a re-run, or if
+   `scripts/sync.py` changed, run `./sync.sh --dry-run`, then `./sync.sh`, from that checkout in your
+   normal shell. A rename counts as a removal plus an addition. For Antigravity only the skills are
+   live: its plugin manifest, MCP config, rules, commands and agents are generated.
+
+</details>
+
 ### Nothing gets lost
 
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
@@ -243,6 +409,7 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 |---|---|
 | **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
 | **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
+| **Push identity check** (`pre-push`) | Aborts a `git push` from this checkout, from any program that runs its Git hooks, when an unpublished commit has another author email than your global `user.email` |
 | **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
 | **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
 | **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
@@ -255,9 +422,11 @@ Run the full suite locally with `./scripts/check.sh`.
 
 - Internal names come from the untracked `~/.config/dot-agents/blocked-patterns`
   (or `$DOT_AGENTS_BLOCKLIST`, falling back to `.git/info/blocked-patterns`).
-- `sync.sh` sets `core.hooksPath` (when not already `.githooks`) and mirrors the blocklist
-  into `.git/info/blocked-patterns` (except with `--dry-run`), so the guards stay active even
-  inside sandboxed commits.
+- `sync.sh` sets `core.hooksPath` only when it is unset and no other Git hooks exist. An existing
+  setup is kept, with a warning (see below).
+- `sync.sh` mirrors the blocklist into `.git/info/blocked-patterns` (except with `--dry-run`),
+  so the guards stay active even inside sandboxed commits. Linked worktrees share both, so
+  [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
@@ -270,6 +439,48 @@ Run the full suite locally with `./scripts/check.sh`.
 </details>
 
 For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
+
+<details>
+<summary><b>How the push identity check works</b></summary>
+
+- It checks pushes from this checkout only. It compares the author email of each commit you send
+  with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
+  commits is blocked.
+- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
+  `author.email`. To see the value used, take the last `global` line of
+  `git config --show-scope --get-all user.email` (Git 2.26+).
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
+  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
+- Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
+  can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
+- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
+  tag that already exists there.
+- Check that it is active. The first command shows where `core.hooksPath` is set, the second
+  which `pre-push` Git runs; that file must be executable.
+
+  ```bash
+  git config --show-origin --get core.hooksPath
+  git rev-parse --git-path hooks/pre-push
+  ```
+
+- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
+  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
+  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
+  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
+- It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
+  locally, a matching email is not proof of identity, and it does not see prompt attachments, API
+  writes or server-side merges.
+- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
+  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
+  or from a subdirectory of a checkout with `core.bare=true`.
+- Test it:
+
+  ```bash
+  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
+  ```
+
+</details>
 
 ---
 
@@ -289,8 +500,9 @@ Create them before using `plan-task`, `orchestrate`, `full-review`, `ship-spec`,
 `address-review` or `learn-from-prs`. Those skills stop and name a missing file.
 
 > [!WARNING]
-> These hooks are Claude Code only. Codex, Pi, OpenCode and Antigravity get none of these guards,
-> so the review skills' isolation rules are prose there.
+> The hooks that `sync.sh` registers are Claude Code only. Codex, Pi, OpenCode and Antigravity get
+> none of those guards, so the review skills' isolation rules are prose there. The Git hooks in
+> `.githooks` work with any client, but only in this repo.
 
 Scripts run from their skill directory. A few older examples spell out `~/.claude/skills/...`,
 which only exists in a Claude Code install.
