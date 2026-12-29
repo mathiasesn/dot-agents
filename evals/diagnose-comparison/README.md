@@ -113,6 +113,9 @@ Run from the repo root. The parent of the new directory must exist, outside ever
 umask 077
 root=$(mktemp -d)   # private; keep it out of Git
 python3 -I evals/diagnose-comparison/stage.py "$root/staged" > "$root/manifest.json"
+# prints nothing when the staged digests are the frozen ones above
+jq -r '.arms[].tree_sha256, .evals_json.staged_sha256' "$root/manifest.json" |
+  while read -r digest; do grep -q "$digest" evals/diagnose-comparison/README.md || echo "DRIFT: $digest"; done
 ```
 
 `stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses an existing destination, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
