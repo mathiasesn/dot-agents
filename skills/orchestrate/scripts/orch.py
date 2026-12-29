@@ -25,6 +25,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -236,7 +237,7 @@ def whole_intent(text, generated=False):
     begin = next((i for i, name in heads if name == 'Intent'), len(lines))
     after = [(i, name) for i, name in heads if i > begin]
     last = next((i for i, name in reversed(after) if generated and name == 'Range'), len(lines))
-    end = next((i for i, name in after if name in BY_HAND and i < last), last)
+    end = next((i for i, name in after if name in (*BY_HAND, PIN_HEAD) and i < last), last)
     inner = {i for i, _ in after if i < end}
     return by_heading(('#' * (i in inner) + x, *row) for i, (x, *row) in enumerate(lines))
 
@@ -244,7 +245,7 @@ def whole_intent(text, generated=False):
 def set_aside(ctx):
     """An earlier task's context file is not that of the new one. It is moved, not removed."""
     if ctx.exists():
-        old = ctx.with_name(ctx.name + '.old')
+        old = next(p for n in itertools.count(1) if not (p := ctx.with_name(f"{ctx.name}.old{n if n > 1 else ''}")).exists())
         ctx.replace(old)
         print(f'The context file of an earlier task is now {old}')
 
@@ -289,6 +290,10 @@ class Blocked(Exception):
     pass
 
 
+class OtherBranch(Blocked):
+    pass
+
+
 def load_pins():
     branch = git('branch', '--show-current')
     if not branch:
@@ -316,7 +321,7 @@ def load_pins():
         if not ok:
             raise Blocked(f'{ctx}: malformed record')
         if r['branch'] != branch:
-            raise Blocked(f"{ctx}: a record of branch {r['branch']}, not {branch}")
+            raise OtherBranch(f"{ctx}: a record of branch {r['branch']}, not {branch}")
         pin = r if r['paths'] else None
     return branch, ctx, pin
 
@@ -591,6 +596,13 @@ def start(a):
     print(f"Base: {base}, {git('rev-list', '--count', f'{head}..{base}')} commits ahead of the baseline"
           + (' (FETCH FAILED, may be old)' if fetched.returncode else '') + ('' if base in trunks()[:1] else f'. Pass --base {shlex.quote(base)} to finish'))
     os.chdir(tree)
+    if a.new_task or a.branch:
+        try:
+            load_pins()
+        except OtherBranch:  # it is gone: start stops above when two branches share this file
+            set_aside(ctx)
+        except Blocked:
+            pass  # guard tells
     if ctx.exists() and guard(None, show=True):
         print(f'Context file: {ctx}')
         return 1

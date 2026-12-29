@@ -558,6 +558,33 @@ def review_findings(tmp):
         has(orch(tree, 'tests'), 'No protected tests.')
         has(old.read_text(), base, why[1])
 
+    with case('a new task: the history of every earlier one stays'):
+        orch(tree, 'tests', '--pin', base, '--', 'app/test_calc.py')
+        orch(tree, 'tests', '--release', '--reason', 'second release')
+        has(orch(tree, 'start', '--here', '--new-task'), f'{old}2')
+        has(old.read_text(), why[1])
+        has(Path(f'{old}2').read_text(), 'second release')
+
+    with case('a new task: the record of a deleted branch with the same file does not stop it'):
+        gone, ctx, base = pinned('feat/x-y')
+        sh(f'git worktree remove --force {gone}; git branch -qD feat/x-y', repo)
+        has(orch(repo, 'start', '--branch', 'feat-x/y'), 'feat-x-y.md.old', 'feat-x-y.md (new')
+        has(orch(repo / 'feat-x/y', 'tests'), 'No protected tests.')
+        ctx.write_text('## Protected tests\n\nnot a record\n')  # unreadable: that can be a pin of this branch
+        before = ctx.read_bytes()
+        has(orch(repo / 'feat-x/y', 'start', '--here', '--new-task', rc=1), 'PROTECTED TESTS NOT VERIFIED:')
+        assert ctx.read_bytes() == before
+
+    with case('a record heading right below the Intent of a file that is added'):
+        tree, ctx, base = pinned('feat/forged')
+        first = records(ctx)
+        note = tmp / 'forged.md'
+        note.write_text('## Intent\n\nmore\n\n## Protected tests\n\n{"forged": 1}\n')
+        for args in (['start', '--here', '--intent', str(note)], ['context', base, '--add', str(note)]):
+            has(orch(tree, *args), 'WARNING: the "## Protected tests" section')
+            has(ctx.read_text(), '\nmore\n')
+            assert records(ctx) == first and '"forged": 1' not in ctx.read_text(), ctx.read_text()
+
     with case('release: the pin of an earlier task'):
         tree, ctx, base = pinned('feat/again')
         has(orch(tree, 'tests', '--pin', base, '--', 'app/test_calc.py', rc=1), 'NOT RECORDED:', '--correct', '--release')
@@ -671,6 +698,8 @@ def review_findings(tmp):
            for mark in ('*', '+', '1.', '1)', '10.', '- -', '1. -')},
         **{f'none, but a line of code ends in a marker: {code!r}': f'## Intent\n\ndecision\n\n## Range\n\n```diff\n{code}\n```\n\n{kept}\n## Notes\n\n```\ncode\n```\n'
            for code in ('+```sh\n+ls\n+```', '# wrap it in ```')},
+        'in a later section, and a line of code ends in a marker':
+            '## Intent\n\ndecision\n\n## Range\n\n```\nwrap it in ```\n```\n\n' + kept + '\n## Notes\n\n```\nopen\n',
         'none, but the closing fence ends a commit trailer':
             '## Intent\n\ndecision\n\n## Commits\n\n```\nabc fix```\n\n' + kept + '\n## Notes\n\n```\ncode\n```\n',
         'none, but two closing fences end a line of text':
