@@ -2349,6 +2349,12 @@ class SyncTest(unittest.TestCase):
             self.assertEqual(os.listdir(self.repo.parent), ["repo"])
             return link(plugin() / folder, self.repo.parent)
 
+        def moved_out():
+            outside = self.tempdir() / "skills"
+            (self.repo / "skills").rename(outside)
+            (self.repo / "skills").symlink_to(outside)
+            return outside
+
         def home_in_checkout():
             self.home = self.repo / "home"
             self.home.mkdir()
@@ -2373,6 +2379,9 @@ class SyncTest(unittest.TestCase):
             ("not yet created", linked, not_yet_created),
             ("skills to ancestor", containing, lambda: ancestor("skills")),
             ("agents to ancestor", containing, lambda: ancestor("agents")),
+            ("moved-out skills", linked, lambda: link(plugin() / "skills", moved_out())),
+            ("agents to above moved-out skills", containing,
+             lambda: link(plugin() / "agents", moved_out().parent)),
             ("home in checkout", "part of this checkout", home_in_checkout),
             ("checkout below skills", "a directory containing this checkout",
              lambda: checkout_below("skills")),
@@ -2445,6 +2454,15 @@ class SyncTest(unittest.TestCase):
             self.repo = checkout.resolve()
             return checkout
 
+        def to_an_ancestor_after_leaving_the_checkout():
+            # Swept folder: the container must hold only the disposable repo.
+            self.assertEqual(os.listdir(self.repo.parent), ["repo"])
+            outside = self.tempdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "vendor" / "config").symlink_to(outside)
+            link(self.home / ".gemini", self.repo / "vendor")
+            return link(self.home / self.AGY / "skills", self.repo.parent)
+
         linked, remove = "linked to this checkout", "fix or remove that link"
         pristine = self.repo
         for arrange, reason, remedy in (
@@ -2453,12 +2471,92 @@ class SyncTest(unittest.TestCase):
             (back_into_the_checkout, linked, remove),
             (checkout_below_a_harmless_link, "part of this checkout",
              "separate the plugin directory from the checkout"),
+            (to_an_ancestor_after_leaving_the_checkout,
+             "linked to a directory containing this checkout", remove),
         ):
             with self.subTest(arrange.__name__):
                 self.repo = self.tempdir() / "repo"
                 shutil.copytree(pristine, self.repo)
                 self.fresh_home()
                 self.assert_overlap_refused(arrange(), reason, remedy)
+
+        with self.subTest("plugin root above the checkout"):
+            container = self.tempdir()
+            self.repo = container / "skills" / "checkout"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            path = link(self.home / self.AGY, container)
+            self.assert_plugin_refused(
+                path, f"linked to a directory containing this checkout; {remove}")
+
+    def assert_plugin_refused(self, path, problem, *roots, lock=None, mode=0):
+        only, roots = ("--only", "antigravity"), (self.home, self.repo, *roots)
+        before = self.tree(*roots)
+        with self.unreadable(lock) if lock else contextlib.nullcontext():
+            if lock:
+                lock.chmod(mode)
+            preview = self.previewed(*only)
+            errors = self.refused(*only)
+            lines = self.doctor(*only, rc=1)
+        self.assertEqual(self.tree(*roots), before)
+        self.assertEqual(errors, [f"error: {path} is {problem}, then preview and sync"])
+        self.assertEqual([x for x in preview.stderr.splitlines() if " is " in x],
+                         [f"  WARNING: {path} is {problem}, then preview and sync"])
+        reason, remedy = problem.split("; ")
+        self.assert_line(lines, "ERROR", "antigravity",
+                         f"managed links — {reason}: ~/{path.relative_to(self.home)}; {remedy} first")
+        self.assertEqual(self.found(lines, "PASS", "antigravity", "generated plugin"), [])
+        return preview.stdout
+
+    def test_antigravity_plugin_file_links(self):
+        rule = f"{self.AGY}/rules/AGENTS.md"
+        source = self.repo / "instructions" / "AGENTS.md"
+        for name, target in (("existing", source), ("not yet created", self.repo / "agents" / "new.md")):
+            with self.subTest(name):
+                self.fresh_home()
+                path = self.home / rule
+                path.parent.mkdir(parents=True)
+                path.symlink_to(target)
+                preview = self.assert_plugin_refused(
+                    path, "linked to this checkout; fix or remove that link")
+                self.assertNotIn(f"write {path}", preview)
+                self.assertIn(f"write {self.home / self.AGY / 'plugin.json'}", preview)
+
+        with self.subTest("folder of links that belong to Claude Code"):
+            self.fresh_home()
+            self.sync("--only", "claude")
+            path = self.home / self.AGY / "agents"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(self.home / ".claude" / "agents")
+            preview = self.assert_plugin_refused(
+                path, "linked to a directory with links into this checkout; fix or remove that link")
+            self.assertNotIn(f"{path}/", preview)
+
+        with self.subTest("outside the checkout"):
+            self.fresh_home()
+            path, outside = self.home / rule, self.tempdir() / "rule.md"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(outside)
+            self.assertNotIn(" is ", self.sync("--only", "antigravity").stderr)
+            self.assertIn("trigger: always_on", outside.read_text())
+            self.assertTrue(path.is_symlink())
+
+    def test_antigravity_plugin_keeps_another_checkout(self):
+        for folder in ("skills", "agents"):
+            with self.subTest("linked", folder=folder):
+                self.fresh_home()
+                code = self.tempdir()
+                shutil.copytree(self.repo, code / "clone")
+                path = self.home / self.AGY / folder
+                path.parent.mkdir(parents=True)
+                path.symlink_to(code)
+                self.assert_plugin_refused(
+                    path, "linked to a directory containing another checkout; fix or remove that link", code)
+            with self.subTest("inside", folder=folder):
+                self.fresh_home()
+                path = self.home / self.AGY / folder / "clone"
+                shutil.copytree(self.repo, path)
+                self.assert_plugin_refused(path, "another checkout; move that directory")
 
     def test_antigravity_plugin_behind_an_unreadable_folder(self):
         locked = self.tempdir()
@@ -2474,6 +2572,34 @@ class SyncTest(unittest.TestCase):
             install = self.sync("--only", "antigravity", ok=False)
             self.assertNotEqual(install.returncode, 0, install.stdout)
             self.assert_unchanged(before, "install")
+
+    def test_antigravity_plugin_names_the_unreadable_folder(self):
+        denied = "inaccessible; fix the permissions on the way there"
+        for name, mode in (("", 0), ("skills", 0), ("agents", 0o100), ("agents", 0o400), ("rules", 0)):
+            with self.subTest(folder=name or "root", mode=oct(mode)):
+                self.fresh_home()
+                self.sync("--only", "antigravity")
+                path = self.home / self.AGY / name
+                self.assert_plugin_refused(path, denied, lock=path, mode=mode)
+
+        for name in ("skills", "rules/AGENTS.md"):
+            with self.subTest(linked=name):
+                self.fresh_home()
+                locked = self.tempdir()
+                (locked / "skills").mkdir()
+                (locked / "AGENTS.md").write_text("theirs")
+                path = self.home / self.AGY / name
+                path.parent.mkdir(parents=True)
+                path.symlink_to(locked / path.name)
+                self.assert_plugin_refused(path, denied, locked, lock=locked)
+
+        with self.subTest("a parent that can only be passed through"):
+            self.fresh_home()
+            self.sync("--only", "antigravity")
+            plugins = (self.home / self.AGY).parent
+            with self.unreadable(plugins):
+                plugins.chmod(0o100)
+                self.assertNotIn(" is ", self.sync("--only", "antigravity").stderr)
 
     def test_antigravity_plugin_external_link_stays_valid(self):
         container = self.tempdir()
