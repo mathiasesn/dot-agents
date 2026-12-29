@@ -646,4 +646,60 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
   const manual = record({ ...captured, run_id: run.id, findings: [...findings].reverse() })
   assert.deepEqual(report([manual.path], log).split('\n').sort(), text.split('\n').sort())
 }
+
+// How linked decisions are compared, and rules the cases above leave open
+{
+  const run = record(input({ findings: [finding(1), finding(2)] }))
+  const on = (numbers, verdict, over) => decision(numbers.map(n => ref(run, n)), verdict, over)
+  const LEFT_OUT = 'Linked decisions left out because of a conflict'
+  for (const [name, a, b, Conflicts, replayed, linked] of [
+    ['same row', {}, {}, 0, 1, 1],
+    ['severity', {}, { severity: 'low' }, 1, 0, 0],
+    ['no severity', {}, { severity: undefined }, 1, 0, 0],
+    ['auto and asked', { mode: 'ship', via: 'auto' }, { mode: 'ship', via: 'asked' }, 1, 0, 0],
+    ['auto and no via', { mode: 'ship', via: 'auto' }, { mode: 'ship' }, 1, 0, 0],
+    ['via outside ship', { via: 'auto' }, {}, 0, 1, 1],
+    ['legacy fix', {}, { decision: 'fix' }, 1, 0, 0],
+    ['modes', { mode: 'draft' }, { mode: 'ship' }, 0, 0, 2],
+    ['unrecognised decisions', { decision: CANARY }, { decision: [CANARY] }, 1, 0, 0],
+    ['unrecognised severities', { severity: CANARY }, { severity: { a: CANARY } }, 1, 0, 0],
+    ['unrecognised modes', { mode: CANARY }, { mode: CANARY + '2' }, 0, 0, 2],
+    ['same unrecognised row', { mode: CANARY, severity: CANARY, decision: CANARY }, { mode: CANARY, severity: CANARY, decision: CANARY }, 0, 1, 1],
+  ]) {
+    const out = report([run.path], jsonl([on([1], 'applied', a), on([1], 'applied', b)]))
+    summary(out, { Conflicts, 'Replayed decisions': replayed, [LEFT_OUT]: Conflicts ? 2 : undefined }, name)
+    assert.deepEqual([total(out, LINKED), total(out, BY_REVIEWER), total(out, HISTORY)], [linked, linked, 0], name)
+  }
+  for (const order of [['high', 'low', 'low'], ['low', 'high', 'low'], ['low', 'low', 'high']]) {
+    summary(report([run.path], jsonl(order.map(severity => on([1], 'applied', { severity })))), { Conflicts: 1, 'Replayed decisions': 1 }, order.join())
+  }
+  // Different sets of findings are different decisions, whatever their severity
+  const overlap = report([run.path], jsonl([on([1], 'applied'), on([1, 2], 'applied', { severity: 'low' })]))
+  summary(overlap, { Conflicts: 0, 'Replayed decisions': 0 })
+  assert.deepEqual([decided(overlap, LINKED), decided(overlap, BY_REVIEWER)], [['fix|applied|high|1', 'fix|applied|low|1'], ['context|fix|applied|2']])
+  // A conflict on one finding also leaves out the row it shares with another: the report says how many
+  summary(report([run.path], jsonl([on([1], 'applied'), on([1], 'rejected'), on([1, 2], 'applied')])), { Conflicts: 1, [LEFT_OUT]: 3 })
+
+  const old = report([], jsonl([
+    { mode: 'address', decision: 'skipped', severity: 'low', sources: ['full-review:security'], verified: 'live', duration_s: 'x', cost_usd: 1 },
+    { mode: 'address', decision: 'skipped', severity: 'low', category: 'status', sources: ['ocr', 'someone'], verified: 'maybe', duration_s: 2, cost_usd: -1 },
+    { mode: 'fix', decision: 'skipped', severity: 'low' }]))
+  assert.deepEqual(decided(old, HISTORY), ['address|deferred|low|1', 'address|other|low|1', 'fix|other|low|1'])
+  for (const field of ['sources', 'verified', 'runtime', 'cost']) counts(coverage(old, field), { 'Rows with it': 2, 'Usable rows': 1 })
+  assert.deepEqual(tables(old).flat().filter(r => r.Source).map(r => `${r.Source}|${r.Rows}`), ['ocr|1', 'security|1', 'other source|1'])
+
+  // Partial sample: each cause alone, and not for a clean one
+  const partial = (runs, log) => /^Partial sample/m.test(report(runs.map(r => r.path), log && jsonl(log)))
+  assert.deepEqual([partial([run]), partial([run], [on([1], 'applied')])], [false, false])
+  assert.deepEqual([partial([run], [decision(null, 'applied')]), partial([run], [on([1], 'applied'), on([1], 'rejected')]),
+    partial([record(input({ findings: [finding(1, { raised_by: [] })] }))]), partial([record(input({ verify_failed: true }))])], [true, true, true, true])
+
+  const failed = report([record(input({ verify_failed: true, proof_check_failed: true, second_look_failed: true, semgrep: 'failed' })).path])
+  summary(failed, { 'Verification failed': 1, 'Proof check failed': 1, 'Second look failed': 1, 'Semgrep failed': 1 })
+
+  for (const entry of [{ state: 'ok', reason: 'other' }, { state: 'unobserved' }]) {
+    assert.equal(cli(['record', '--dir', dir()], JSON.stringify(input({ reviewers: states({ ocr: entry }) }))).status, 1, JSON.stringify(entry))
+  }
+  assert.equal(cli(['report', '--decisions', put(''), '--decisions', put('')]).status, 2, 'a second log is refused, not dropped')
+}
 console.log('OK')
