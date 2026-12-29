@@ -473,6 +473,13 @@ class ReporterTest(Repo):
             (f"    {good}", UNKNOWN),
             (f"\t{good}", UNKNOWN),
             (f"<!-- {good} -->\n```\n{good}\n```\n{good}", said("test correction", "passed")),
+            (f"- ```\n  {good}\n  ```", UNKNOWN),
+            (f"1. ~~~\n   {good}\n   ~~~", UNKNOWN),
+            (f"a <!--\n{good}\n-->", UNKNOWN),
+            (f"- a\n\n      {good}", UNKNOWN),
+            *((f"{before}{good}", said("test correction", "passed")) for before in (
+                "Ignores `<!--` text.\n\n", "a <!-- b\n\n", "- ```\n  code\n  ```\n\n", "- ```\n  code\n",
+                "> ```\n> code\n", "- a\n\n    ", "1. a\n   - b\n\n     ", "Evidence\n    ")),
             (None, UNKNOWN),
             ("", UNKNOWN),
             ("CANARY", UNKNOWN),
@@ -614,6 +621,9 @@ class ReporterTest(Repo):
                      {"Files touched": [entry(modified)]}))
         marker = "uv run -q --with 'tomli; python_version < \"3.11\"'"
         for call in (f"{marker} python3 a.py", f"{marker} --script a.py", "python3.11 -I a.py", "python3 -W error a.py",
+                     "run_py a.py>/dev/null", "run_py 2>/dev/null a.py", "(run_py a.py)",
+                     "uv run --with-requirements r.py --script a.py", "uv run --env-file e.js python -IW error a.py",
+                     "node --import ./hook.mjs a.py",
                      "if ! python3 a.py; then exit 1; fi", 'python3 "a.py"', "uv run --with x#y python a.py"):
             rows += [(f"still called: {call}", {check: "python3 a.py\n"}, {check: call + "\n"},
                       {"Files touched": [entry(modified)]}),
@@ -622,6 +632,10 @@ class ReporterTest(Repo):
         rows.append(("a script as an argument of another one", {check: "uv run -q --script a.py\n"},
                      {check: "uv run -q other.py --script a.py\n"},
                      {"Observations": [entry(modified, GONE + "`a.py`", "new invocation: `other.py`")]}))
+        for call in ("python3 -m py_compile a.py", "python3 -Im pytest a.py", "python3 -c pass a.py", "python3 - a.py",
+                     "uv run ruff check a.py", "uv run -m pytest a.py", "uv run true --script a.py", "node -e 1 a.py"):
+            rows.append((f"only an argument: {call}", {check: "run_py a.py\n"}, {check: call + "\n"},
+                         {"Observations": [entry(modified, GONE + "`a.py`")]}))
         broken = "evals/b/evals.json"
         rows.append(("unreadable files are observations", {check: "run_py a.py\n", broken: evals({"id": "a"})},
                      {check: b"true # \xff\n", broken: "{"},
