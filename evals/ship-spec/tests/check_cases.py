@@ -2711,18 +2711,20 @@ def check_stage():
         no_index = str(Path(temp, "no-index"))
         if not stage(Path(temp, "untracked"), GIT_INDEX_FILE=no_index).returncode:
             problems.append("stage.py stages files that Git does not track")
-        index = {"GIT_INDEX_FILE": str(Path(temp, "index"))}
-        for args in (
-            ["read-tree", "HEAD"],
-            ["update-index", "--force-remove", "README.md"],
-        ):
-            subprocess.run(
-                [GIT, *args],
-                cwd=EVALS.parents[1],
-                env={**os.environ, **index},
-                check=True,
-            )
-        stage(Path(temp, "dirty"), **index)
+        repo, index = EVALS.parents[1], Path(temp, "index")
+        where = [GIT, "rev-parse", "--git-path", "index"]
+        done = subprocess.run(
+            where, cwd=repo, capture_output=True, text=True, check=True
+        )
+        index.write_bytes((repo / done.stdout.strip()).read_bytes())
+        env = {"GIT_INDEX_FILE": str(index)}
+        subprocess.run(
+            [GIT, "update-index", "--force-remove", "README.md"],
+            cwd=repo,
+            env={**os.environ, **env},
+            check=True,
+        )
+        stage(Path(temp, "dirty"), **env)
         source = Path(temp, "dirty/ship-spec/evals/files/deps/source.json")
         head = subprocess.run(
             [GIT, "rev-parse", "HEAD"],
