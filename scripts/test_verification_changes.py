@@ -478,8 +478,22 @@ class ReporterTest(Repo):
             (f"a <!--\n{good}\n-->", UNKNOWN),
             (f"- a\n\n      {good}", UNKNOWN),
             *((f"{before}{good}", said("test correction", "passed")) for before in (
-                "Ignores `<!--` text.\n\n", "a <!-- b\n\n", "- ```\n  code\n  ```\n\n", "- ```\n  code\n",
-                "> ```\n> code\n", "- a\n\n    ", "1. a\n   - b\n\n     ", "Evidence\n    ")),
+                "Ignores `<!--` text.\n\n", "a <!-- b\n\n", "- ```\n  code\n  ```\n\n",
+                "> ```\n> code\n> ```\n", "```sh\n<!--\n<a\n```\n", "<!-- a -->\n", "- a\n  ", "## Evidence\n\n",
+                "<details>\n\n", "1. ```\n   code\n   ```\n   ")),
+            # Doubt means unknown: something before the line could hide it.
+            *((f"{before}{good}{after}", UNKNOWN) for before, after in (
+                ("- ```\n  code\n", ""), ("> ```\n> code\n", ""), ("- a\n\n    ", ""),
+                ("1. a\n   - b\n\n     ", ""), ("Evidence\n    ", ""),
+                ("```\n> ```\n", "\n```"), ("```\n    ```\n", "\n```"), ("````\n```\n", "\n````"),
+                ("```\n~~~\n", "\n```"), ("```\n``` a\n", "\n```"),
+                ("a\n    ```\n```\n", "\n```"), ("a\n54. ```\n```\n", "\n```"), ("-\t```\n  ", "\n  ```"),
+                ("- ```\n\na\n  ```\n  ", "\n  ```"), ("> ```\n\n```\n", "\n```"),
+                ("<!--\n```\n-->\n```\n", "\n```"), ("<div>\n```\n</div>\n\n```\n", "\n```"),
+                ("<!-- a --> <!-- b\n", "\n-->"), ("a <!-- b\nc --> d <!-- e\n", "\n-->"), ("a <!--\n\nb\n", "\n-->"),
+                ("- <!--\n  ", ""), ("---\n    ", ""), ("Title\n===\n    ", ""), ("* * *\n\n      ", ""),
+                ("Evidence\n\t\n    ", ""), ("a \\`<!-- b\\`\n", "\n-->"), ("<?\n\n", "\n?>"), ("<!A\n\n", "\n>"),
+                ('a <a title="\n', '\n">b</a>'), ('[a]: /b "\n', '\n"'), ("", " <!-- a -->"))),
             (None, UNKNOWN),
             ("", UNKNOWN),
             ("CANARY", UNKNOWN),
@@ -623,7 +637,8 @@ class ReporterTest(Repo):
         for call in (f"{marker} python3 a.py", f"{marker} --script a.py", "python3.11 -I a.py", "python3 -W error a.py",
                      "run_py a.py>/dev/null", "run_py 2>/dev/null a.py", "(run_py a.py)",
                      "uv run --with-requirements r.py --script a.py", "uv run --env-file e.js python -IW error a.py",
-                     "node --import ./hook.mjs a.py",
+                     "node --import ./hook.mjs a.py", "node --test --test-reporter spec --env-file e.js a.py",
+                     "run_py $FLAGS a.py", 'python3 "${flags[@]}" a.py', "uv run -qp 3.11 --script a.py",
                      "if ! python3 a.py; then exit 1; fi", 'python3 "a.py"', "uv run --with x#y python a.py"):
             rows += [(f"still called: {call}", {check: "python3 a.py\n"}, {check: call + "\n"},
                       {"Files touched": [entry(modified)]}),
@@ -633,7 +648,8 @@ class ReporterTest(Repo):
                      {check: "uv run -q other.py --script a.py\n"},
                      {"Observations": [entry(modified, GONE + "`a.py`", "new invocation: `other.py`")]}))
         for call in ("python3 -m py_compile a.py", "python3 -Im pytest a.py", "python3 -c pass a.py", "python3 - a.py",
-                     "uv run ruff check a.py", "uv run -m pytest a.py", "uv run true --script a.py", "node -e 1 a.py"):
+                     "uv run ruff check a.py", "uv run -m pytest a.py", "uv run true --script a.py", "node -e 1 a.py",
+                     "uv run -q ; python3 a.py", "uv run -qm a.py"):
             rows.append((f"only an argument: {call}", {check: "run_py a.py\n"}, {check: call + "\n"},
                          {"Observations": [entry(modified, GONE + "`a.py`")]}))
         broken = "evals/b/evals.json"
