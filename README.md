@@ -238,7 +238,7 @@ one from each harness's own config.
 > The links are live. Editing a skill, command or hook script in the checkout you synced from
 > changes what your agents read next, committed or not. Keep that checkout on code you have
 > accepted, edit in a separate worktree, and never run a real `./sync.sh` from that worktree: it
-> repoints your setup, and it writes `core.hooksPath` and the blocklist mirror into the Git
+> repoints your setup, and it can set `core.hooksPath` and overwrite the blocklist mirror in the Git
 > directory all worktrees share. Those Git writes can still happen with a different `HOME` or `--only`.
 
 <details>
@@ -255,7 +255,9 @@ only the candidate and checks where the edit shows up. It starts no agent and ru
   instructions from a checkout you trust, or report it as not tested. Git commands in a worktree can
   run that worktree's hooks too.
 - **Commit first.** `git archive HEAD` leaves out staged, unstaged and untracked edits, so the example
-  stops when there are any. Review and commit them on the feature branch, then run it again.
+  stops when there are any. Review and commit them on the feature branch, then run it again. Files that
+  Git ignores are left out without a message, although `./sync.sh` would install an ignored skill,
+  command, agent or workflow. List them with `git status --short --ignored`.
 
 Paste this at the root of the feature worktree, in a normal shell. Replace `main` if your accepted
 version is another local branch or SHA.
@@ -279,12 +281,13 @@ $dirty"
 
 root=$(mktemp -d /var/tmp/dot-agents.XXXXXXXX)
 [ -n "$root" ] || fail "no scratch directory"
+root=$(cd "$root" && pwd -P)
+echo "scratch: $root"
 
 export_side() {
   local d=$root/$1 bad
   mkdir -p "$d/src" "$d/home" "$d/tmp"
-  git archive "$2" -- sync.sh scripts skills commands agents instructions workflows |
-    tar -x -C "$d/src"
+  git archive "$2" -- . ':(exclude).claude' | tar -x -C "$d/src"
   bad=$(find "$d/src" \( -name .git -o -type l \) -print)
   [ -z "$bad" ] || fail "unexpected .git or symlink: $bad"
   echo '{"mcpServers":{"probe":{"command":"false"}}}' >"$d/src/mcp.json"
@@ -358,20 +361,25 @@ for s in "${skill_dirs[@]}"; do
   absent "$marker" "$root/trusted/home/$s/plan-task/SKILL.md"
 done
 echo "OK: marker in ${#skill_dirs[@]} candidate paths, in no trusted path; second syncs changed nothing"
-echo "scratch: $root"
 EOF
 ```
 
-`OK` means the `plan-task` links and the `.py`, `.sh` and `.js` files in Claude Code hook commands stay
-in their own export, and a second sync changes nothing. It doesn't cover your real `mcp.json` (the
-example uses a dummy) or the Git hooks in `.githooks`, and says nothing about how an agent behaves with
-the change. Compare the two hook lists yourself: other paths, and hooks that differ between the sides,
-are listed, not treated as a failure. If both SHAs are the same, it only shows that the two homes are
-separate. The scratch directory is disposable: never sync it into your normal home.
+`OK` means that the `plan-task` links stay in their own export, that the `.py`, `.sh` and `.js` files
+Claude Code hook commands name with a path (not a bare `hook.py`) do too, and that a second sync
+changes nothing. It doesn't cover your real `mcp.json` (the example uses a dummy) or the Git hooks in
+`.githooks`, and says nothing about how an agent behaves with the change. Compare the two hook lists
+yourself: other paths, and hooks that differ between the sides, are listed, not treated as a failure.
+Both sides must register `git_identity_hook.py`, or the example fails. If both SHAs are the same, it
+only shows that the two homes are separate. The scratch directory is disposable: never sync it into
+your normal home.
 
-To try an edit without committing it, keep the worktree clean and add the edit to the example, just
-before the first `check_side` call. Check that it shows up under `candidate/home`, and report the
-result as `HEAD` plus that edit. The marker is a separate, later edit that only shows the links are live.
+For a change to `sync.py`, `sync.sh` or an installed file, also run
+[`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md).
+
+To try an edit without committing it, keep the worktree clean and add the edit to the example, writing
+under `"$root/candidate/src/"`, just before the first `check_side` call. Check that it shows up under
+`candidate/home`, and report the result as `HEAD` plus that edit. The marker is a separate, later edit
+that only shows the links are live.
 
 **When the change is accepted**, update your normal checkout to it, for example by merging and
 pulling. Don't link that home to the scratch copy or copy its settings or marker over.
