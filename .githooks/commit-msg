@@ -7,7 +7,7 @@ set -euo pipefail
 # scissors line. pre-push scans the message as it was committed.
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-sed -e '/^[^ ]* -\{24\} >8 -\{24\}$/,$d' -e '/^#/d' "$1" > "$tmp"
+sed -e '/^[^ ]* -\{24\} >8 -\{24\}$/,$d' -e '/^#/d' -e 's/\r$//' "$1" > "$tmp"
 if has_match "$tmp"; then
   echo "ERROR: commit message matches blocked internal/secret pattern:" >&2
   grep -aEin -e "$PATTERN" "$tmp" >&2

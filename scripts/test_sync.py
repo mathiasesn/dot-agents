@@ -781,6 +781,12 @@ class SyncTest(unittest.TestCase):
         (self.home / "innocent.txt").symlink_to(self.home / ".env")
         (self.home / "dotfiles").mkdir()
         (self.home / ".kube").symlink_to(self.home / "dotfiles")
+        (self.home / "dotfiles" / "linked.yaml").symlink_to(self.home / "real.yaml")
+        (self.home / "lib_rsa").mkdir()
+        begin = "-----" + "BEGIN"  # split, or the secret guard blocks this file
+        for name in ("work_ed25519", "bitbucket-rsa", "test_rsa", "plain"):
+            (self.home / name).write_text(f"{begin} OPENSSH PRIVATE KEY-----\n")
+        (self.home / "parser.py").write_text(f'KEY = "{begin} PRIVATE KEY-----"\n')
         blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
                    '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
                    "what is in @.env?", "@.env!", "see @.bashrc!", '@.env"', "@~/.bashrc>",
@@ -792,7 +798,8 @@ class SyncTest(unittest.TestCase):
                    "@.env#L1-20", "@.env#5", "@innocent.txt#L1", "@~/.ssh/work#L1-2", "@.env-prod", "@.env_local",
                    "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
                    "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
-                   "@app/.kube/config-prod", "@keys/work_ed25519", "@bitbucket_rsa", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@app/.kube/config-prod", "@work_ed25519", "@bitbucket-rsa", "@~/test_rsa", "@plain#L1",
+                   "@.kube/linked.yaml", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
                    "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
                    "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
@@ -800,7 +807,8 @@ class SyncTest(unittest.TestCase):
                    "@.env.example#L1-5", "@.env-example", "@~/.ssh/config", "@~/.ssh/config.d/work",
                    "@~/.ssh/known_hosts.old", "@~/.ssh/keys/work.pub", "@src/app.py#L1-20", "@~/.kube/cache/x",
                    "@README.md#environment", "@src/primary_key.py", "@.environment",
-                   "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa")
+                   "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa",
+                   "@app/.kube/configmap.yaml", "@.kube-x/config-map.yml", "@lib_rsa", "@parser.py", "@src/generate_rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
@@ -2747,6 +2755,20 @@ class GitIdentityHookTest(unittest.TestCase):
                 self.g("checkout", "-q", "--detach", clean)
                 blocked(add(*args), kind)
             self.g("config", "--unset", "i18n.logOutputEncoding")
+        with self.subTest("anchored pattern"):
+            (self.dir / "pp-blocklist").write_text("internal-host-3$\n^internal-host-4\n")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add('internal-host-4 "x".txt', "x\n"), "file name")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add("ok", "7\n", "on internal-host-3\r\n", "--cleanup=verbatim"), "message")
+            self.g("checkout", "-q", "--detach", clean)
+            start = add(".gitattributes", "*.lock -diff\n")
+            left = add("m.lock", "left\n")
+            self.g("checkout", "-q", "--detach", start)
+            add("m.lock", "right\n")
+            self.g("merge", "-q", left, check=False)
+            blocked(add("m.lock", "on internal-host-3\r\n", "merge"), "content")
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n")
         with self.subTest("hidden by git replace"):
             self.g("checkout", "-q", "--detach", clean)
             self.g("replace", side, clean)
@@ -3321,10 +3343,26 @@ class HookTest(unittest.TestCase):
         self.git("add", "f.txt")
         blocklist.write_bytes(b"# note\r\n\r\nzz-host\r\n")
         self.assertEqual(self.hook("pre-commit"), 0)
-        blocklist.write_text("")
-        res = self.hook_result("pre-commit")
+        for text in ("", "# only a comment\n", "\r\n\r\n"):
+            blocklist.write_text(text, newline="")
+            res = self.hook_result("pre-commit")
+            self.assertEqual(res.returncode, 1, text)
+            self.assertIn("empty", res.stderr)
+        fifo = self.repo / ".fifo"
+        os.mkfifo(fifo)
+        (self.repo / "f.txt").write_text("on zz-host\n")
+        self.git("add", "f.txt")
+        writer = subprocess.Popen(["sh", "-c", 'echo zz-host > "$1"', "-", str(fifo)])
+        res = self.hook_result("pre-commit", env={"DOT_AGENTS_BLOCKLIST": str(fifo)})
+        writer.wait(timeout=10)
         self.assertEqual(res.returncode, 1)
-        self.assertIn("empty", res.stderr)
+        self.assertIn("staged changes match", res.stderr)
+        blocklist.write_text("^zz-host\n")
+        (self.repo / "f.txt").write_text("fine\n")
+        (self.repo / 'zz-host "x".txt').write_text("fine\n")
+        self.git("add", ".")
+        self.assertEqual(self.hook("pre-commit"), 1)
+        self.git("rm", "-qf", 'zz-host "x".txt')
         blocklist.write_text("zz-host$\n")
         (self.repo / "f.txt").write_bytes(b"on zz-host\r\n")
         self.git("add", "f.txt")
@@ -3369,7 +3407,7 @@ class HookTest(unittest.TestCase):
         self.git("add", "workflows")
         tools = self.repo / ".tools"
         tools.mkdir()
-        for name in ("bash", "git", "grep", "awk", "mktemp", "rm", "dirname", "sort", "cat"):
+        for name in ("bash", "git", "grep", "awk", "tr", "mktemp", "rm", "dirname", "sort", "cat"):
             (tools / name).symlink_to(shutil.which(name))
         res = self.hook_result("pre-commit", env={"PATH": str(tools)})
         self.assertEqual(res.returncode, 0, res.stderr)

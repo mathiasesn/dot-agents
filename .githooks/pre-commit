@@ -11,7 +11,7 @@ out=$(mktemp)
 se_out=$(mktemp -d)
 trap 'rm -rf "$tmp" "$out" "$se_out"' EXIT
 git diff --cached "${DIFF_OPTS[@]}" | added_lines > "$tmp"
-git -c core.quotePath=false diff --cached --name-only --no-ext-diff --no-color --diff-filter=ACR >> "$tmp"
+git diff --cached --name-only -z --no-ext-diff --no-color --diff-filter=ACR | tr '\0' '\n' >> "$tmp"
 if has_match "$tmp"; then
   echo "ERROR: staged changes match blocked internal/secret pattern:" >&2
   grep -aEin -e "$PATTERN" "$tmp" >&2

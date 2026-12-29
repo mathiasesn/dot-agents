@@ -11,7 +11,7 @@ commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push "${1:
 . "$own_dir/patterns.sh"
 export GIT_NO_REPLACE_OBJECTS=1
 outgoing() {
-  git -c log.showRoot=true -c core.quotePath=false log --no-walk=unsorted --stdin --no-show-signature \
+  git -c log.showRoot=true log --no-walk=unsorted --stdin --no-show-signature \
     --no-color --encoding=UTF-8 "$@" <<<"$commits"
 }
 content() {
@@ -19,10 +19,10 @@ content() {
   added_lines < "$diff"
   # --cc shows no lines of a binary file that a merge changed, so read the whole merged file.
   awk '/^index /{split($2, blob, /\.\./)} /^Binary files differ$/ && blob[2] !~ /^0+$/{print blob[2]}' "$diff" |
-    git cat-file --batch
+    git cat-file --batch | sed 's/\r$//'
 }
-names() { outgoing --format= --name-only --cc --diff-filter=ACR --no-ext-diff; }
-messages() { outgoing --format=%B; }
+names() { outgoing --format= --name-only -z --cc --diff-filter=ACR --no-ext-diff | tr '\0' '\n'; }
+messages() { outgoing --format=%B | sed 's/\r$//'; }
 
 tmp=$(mktemp)
 diff=$(mktemp)

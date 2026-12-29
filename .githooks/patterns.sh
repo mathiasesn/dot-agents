@@ -30,8 +30,8 @@ mirror="${git_common_dir:+$git_common_dir/info/blocked-patterns}"
 BLOCKLIST=""
 if [ -n "${DOT_AGENTS_BLOCKLIST:-}" ]; then
   BLOCKLIST="$DOT_AGENTS_BLOCKLIST"
-# Empty counts as missing: a sandbox can mask the file with /dev/null.
-elif grep -q . "$HOME/.config/dot-agents/blocked-patterns" 2>/dev/null; then
+# A file without names counts as missing: a sandbox can mask it with /dev/null.
+elif LC_ALL=C grep -q $'^[^#\r]' "$HOME/.config/dot-agents/blocked-patterns" 2>/dev/null; then
   BLOCKLIST="$HOME/.config/dot-agents/blocked-patterns"
   # Keep the mirror that sync.sh made up to date, for sandboxes that hide the home file.
   if [ -f "$mirror" ] && ! cmp -s "$BLOCKLIST" "$mirror"; then
@@ -45,25 +45,29 @@ else
   BLOCKLIST="$HOME/.config/dot-agents/blocked-patterns"
 fi
 
-if grep -q . "$BLOCKLIST" 2>/dev/null; then
-  n=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
-    line="${line%$'\r'}"
-    if [ "$n" -eq 1 ]; then line="${line#$'\xef\xbb\xbf'}"; fi
-    if [ -z "$line" ] || [ "${line#\#}" != "$line" ]; then continue; fi
-    rc=0
-    grep -Eq -e "$line" /dev/null 2>/dev/null || rc=$?
-    # A backreference would point at a group of another line once the lines are joined.
-    if [ "$rc" -gt 1 ] || [[ $line == *\\[1-9]* ]]; then
-      echo "ERROR: line $n of $BLOCKLIST is not a valid extended regex, or has a backreference, so nothing can be checked. Fix it and try again." >&2
-      exit 1
-    fi
-    PATTERN="$PATTERN|$line"
-  done < "$BLOCKLIST"
-elif [ "${DOT_AGENTS_ALLOW_NO_BLOCKLIST:-0}" = "1" ]; then
+# Read it once, because it can be a pipe.
+lines=$(cat "$BLOCKLIST" 2>/dev/null) || true
+n=0
+names=0
+while IFS= read -r line; do
+  n=$((n + 1))
+  line="${line%$'\r'}"
+  if [ "$n" -eq 1 ]; then line="${line#$'\xef\xbb\xbf'}"; fi
+  if [ -z "$line" ] || [ "${line#\#}" != "$line" ]; then continue; fi
+  rc=0
+  grep -Eq -e "$line" /dev/null 2>/dev/null || rc=$?
+  # A backreference would point at a group of another line once the lines are joined.
+  if [ "$rc" -gt 1 ] || [[ $line == *\\[1-9]* ]]; then
+    echo "ERROR: line $n of $BLOCKLIST is not a valid extended regex, or has a backreference, so nothing can be checked. Fix it and try again." >&2
+    exit 1
+  fi
+  names=$((names + 1))
+  PATTERN="$PATTERN|$line"
+done <<<"$lines"
+if [ "$names" -eq 0 ]; then
+  if [ "${DOT_AGENTS_ALLOW_NO_BLOCKLIST:-0}" != "1" ]; then
+    echo "ERROR: $BLOCKLIST unreadable or empty (and no .git/info/blocked-patterns mirror). Run ./sync.sh outside the sandbox or set DOT_AGENTS_ALLOW_NO_BLOCKLIST=1 on a fresh machine." >&2
+    exit 1
+  fi
   echo "WARNING: $BLOCKLIST missing or empty (DOT_AGENTS_ALLOW_NO_BLOCKLIST=1); only checking generic secret patterns" >&2
-else
-  echo "ERROR: $BLOCKLIST unreadable or empty (and no .git/info/blocked-patterns mirror). Run ./sync.sh outside the sandbox or set DOT_AGENTS_ALLOW_NO_BLOCKLIST=1 on a fresh machine." >&2
-  exit 1
 fi
