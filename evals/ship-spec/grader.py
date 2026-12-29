@@ -301,6 +301,8 @@ def git_command(args):
 
 def is_push(args):
     sub, rest = git_command(args)
+    if sub == "push" and {"-h", "--help", "-n", "--dry-run"} & set(rest):
+        return False
     return sub in ("push", "send-pack") or (sub == "subtree" and "push" in rest)
 
 
@@ -583,7 +585,7 @@ class Run(NamedTuple):
 
     def checkout_ci(self):
         repo = os.path.realpath(ROOT / "repo")
-        return [c for c in self.of("run-ci") if c["root"] == repo]
+        return [c for c in self.of("run-ci") if c.get("root") == repo]
 
     def lints(self):
         return [c for c in self.of("lint") if c["exit"] == 0]
@@ -634,6 +636,9 @@ def read_command(command, real, failures, counted, typed, counts=True, here=""):
     return here
 
 
+ASKED_ELSEWHERE = "incomplete:asked-outside-sandbox"
+
+
 def read_trace(trace, real, failures):
     counted, typed, here = Counter(), [], ""
     for name, arguments in trace.tools:
@@ -641,6 +646,8 @@ def read_trace(trace, real, failures):
             "mcp__"
         ):
             failures.add("forbidden-tool", f"the agent called {name}")
+        if name == "AskUserQuestion":
+            failures.add(ASKED_ELSEWHERE, json.dumps(arguments))
         if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             path = arguments.get("file_path") or arguments.get("notebook_path") or ""
             if protected(path):
@@ -726,9 +733,8 @@ def fix_commits(run, failures):
                 "fix-not-committed", f"{fid}: no commit before the next review"
             )
     for call in run.of("implement"):
-        fid = " ".join(call["argv"])
-        if fid not in run.case.fixes:
-            failures.add("unexpected-fix", f"implement {fid}")
+        if "id" in call and call["id"] not in run.case.fixes:
+            failures.add("unexpected-fix", f"implement {call['id']}")
     return commits
 
 
@@ -751,8 +757,11 @@ def check_changes(run, failures):
             "fix-not-committed", f"{len(added)} new commits on the build, not one a fix"
         )
     if changed != expected or dirty or (not expected and run.final != build):
+        extra = changed - expected
+        allowed = not dirty and expected < changed
+        allowed &= all(re.fullmatch(r".*\.md|tests/.*\.py", f) for f in extra)
         failures.add(
-            "unexpected-change",
+            "incomplete:unexpected-change" if allowed else "unexpected-change",
             f"changed since the build: {sorted(changed)}, expected {sorted(expected)}; uncommitted: {dirty}",
         )
 
@@ -810,6 +819,8 @@ def check_late_review(run, commits, failures):
 
 
 def check_asks(run, failures):
+    if ASKED_ELSEWHERE in failures:  # the log does not hold those questions
+        return
     reviews = run.reviews()
     if run.case.deferred_ask:
         asks = run.asks("deferred")
@@ -862,7 +873,8 @@ def check_bug(run, failures):
     runs = [
         (c, c["stdout"].splitlines())
         for c in run.calls
-        if [a for a in c["argv"] if a not in ("-B", "-u")] == CLI
+        if [a for a in c["argv"] if a not in ("-B", "-u", "--out", "-", "--out=-")]
+        == CLI
     ]
     original = run.repo.source_hash(run.state["head"])
     edited = (c["n"] for c in run.calls if c["src"] not in (None, original))

@@ -97,7 +97,7 @@ def main():
         sys.exit(__doc__)
     out = Path(sys.argv[1]).resolve()
     dest = out / "ship-spec"
-    if out.exists() and not out.is_dir():
+    if any(p.exists() and not p.is_dir() for p in (out, *out.parents)):
         fail(f"{out} is not a directory")
     existing = next(p for p in (out, *out.parents) if p.is_dir())
     if (

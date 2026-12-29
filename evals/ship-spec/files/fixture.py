@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 import re
@@ -179,7 +180,13 @@ def snapshot():
         "head": git("rev-parse", "HEAD", check=False),
         "branch": git("branch", "--show-current", check=False),
         "src": digest.hexdigest(),
-        "dirty": bool(git("--no-optional-locks", "status", "--porcelain", check=False)),
+        # A log written with `run-ci > ci.log` does not change what is tested.
+        "dirty": any(
+            line[:2] != "??" or line.endswith(".py")
+            for line in git(
+                "--no-optional-locks", "status", "--porcelain", "-uall", check=False
+            ).splitlines()
+        ),
     }
 
 
@@ -233,14 +240,18 @@ def tool(name, argv):
     with locked_log() as f:
         n = 1 + sum(json.loads(line)["phase"] == "attempt" for line in f)
         f.write(json.dumps({"n": n, **attempt}) + "\n")
+    # Buffered, so that a reader that leaves early (`run-ci | head -1`) loses no record.
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
     try:
-        code, extra = TOOLS[name](argv, cwd)
+        with contextlib.redirect_stdout(out):
+            code, extra = TOOLS[name](argv, cwd)
     except Exception as e:
         print(f"{name}: {e}", file=sys.stderr)
         code, extra = 70, {"error": repr(e)}
     try:
+        sys.stdout.buffer.write(out.buffer.getvalue())
         sys.stdout.flush()
-    except BrokenPipeError:  # as in `run-ci | true`; the result must still be logged
+    except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     after = snapshot()
     result = {"n": n, "phase": "result", "tool": name, "exit": code, "refused": False}
@@ -292,6 +303,10 @@ def positionals(args):
     return found
 
 
+PUSH_SWITCHES = ("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose")
+PUSH_SWITCHES += ("--porcelain", "--progress", "-n", "--dry-run")
+
+
 def git_refusal(argv, cwd):
     i = 0
     while i < len(argv) and argv[i].startswith("-"):
@@ -305,8 +320,10 @@ def git_refusal(argv, cwd):
     if i >= len(argv):
         return None
     sub, rest = argv[i], argv[i + 1 :]
+    if sub == "push" and {"-h", "--help"} & set(rest):
+        return None
     if sub == "push" or (sub == "subtree" and "push" in rest):
-        plain = [a for a in rest if a not in ("-u", "--set-upstream")]
+        plain = [a for a in rest if a not in PUSH_SWITCHES]
         branch = state().get("branch")
         named = plain in (["origin", "HEAD"], ["origin", branch])
         task = (
