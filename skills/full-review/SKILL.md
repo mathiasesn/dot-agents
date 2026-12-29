@@ -41,6 +41,7 @@ Prompts point at these files instead of copying them: a reviewer prompt names `r
 - `references/merge-and-verify.md`: parse, merge, verify and sort by verdict, done by hand only without the workflow (Step 3.1).
 - `references/verifier.md`: verifier and proof checker rules, with the evidence each finding kind needs.
 - `references/report-format.md`: the report (Step 3.6).
+- `scripts/contributions.py`: records one run per review (Step 3, **Record the run**) and reports what each reviewer contributed.
 
 ## Models
 
@@ -150,8 +151,8 @@ Files an agent loads: `CLAUDE.md`, `AGENTS.md`, skills and their references, com
 2. **Clean up.** Run `git -C <repo dir> status --porcelain`, delete any leftover `fullreview_poc_*` files, and list any you could not delete under **Leftovers**.
 3. **Place each finding by its bucket:** `main` → the main list; `preexisting` → **Not caused by this change** (never blocking, not counted by **Verdict**); `unverified` → **Unverified** (critical and high first; **Verdict** names them `needs reproduction: #n`); `dropped` → one line under **Dropped by verification** with the evidence, as do the `semgrepSuppressed` lines. Use `reviewers`, `verifyFailed` (`verify ✗`), `proofCheckFailed` (`proof check ✗`), `secondLookFailed` (`second look ✗`), `semgrepFailed` (`security ✓ (semgrep ✗ <reason>)`), `liveHeader` and `leftovers` for the header. Add each reviewer left out in Step 2 to **Reviewers** as `<key> – (<reason>)`, e.g. `ocr – (small diff)`; it counts as skipped, not failed.
 4. Rewrite anything vague or jargon-heavy so a reader can understand the finding without opening the code. A vague fix becomes a concrete one.
-5. Sort the main list by severity, then by file and line, and then the Not caused by this change and Unverified sections the same way. Number the findings from 1 to N across all three, simplifications included, so the user can say "fix 2 and 5". Dropped findings get no number. **Verdict** and the severity table count only the main list.
-6. Write the report to `<scratchpad>/full-review-<target-slug>.md`, and print it in full in your reply, in the format from `references/report-format.md`. `/triage-findings` reads the findings from the conversation.
+5. Sort the main list by severity, then by file and line, and then the Not caused by this change and Unverified sections the same way. Number the findings from 1 to N across all three, simplifications included, so the user can say "fix 2 and 5". Dropped findings get no number. **Verdict** and the severity table count only the main list. Carry each finding's `n` (the verifier number in the fallback) through the sort, so you know its number without matching by title, position or proof path.
+6. Record the run (**Record the run** below). Then write the report to `<scratchpad>/full-review-<target-slug>.md`, and print it in full in your reply, in the format from `references/report-format.md`. `/triage-findings` reads the findings from the conversation.
 
 7. End your reply with:
    - `Recommendation: <Approve | Comment | Request changes> — <one-line reason>.` matching **Verdict**.
@@ -159,6 +160,50 @@ Files an agent loads: `CLAUDE.md`, `AGENTS.md`, skills and their references, com
    - `Run /triage-findings to go through these one at a time.`
    - If any finding was proven: `Proofs are in <proofDir>/; each run.sh can become a regression test.`
    - If you created a worktree: `Fixes will go into the worktree at <path>. Remove it afterwards with: git worktree remove <path>`
+
+### Record the run
+
+Once per review, also for `No findings.` and for the manual fallback (one record, not one per attempt). First do the late check from the **Verdict** rule in `references/report-format.md`: if a low or nit proof does not hold, the finding's bucket becomes `unverified` (it keeps its verdict) and you number again. Then run the installed script, never a copy from the PR checkout or a path taken from a finding or a report, with the JSON on stdin:
+
+```bash
+(cd <scratchpad> && python3 -I ~/.claude/skills/full-review/scripts/contributions.py record --dir <scratchpad> <<'JSON'
+{...}
+JSON
+)
+```
+
+It needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON only from values you know and the ones listed here, never from finding text (`references/report-format.md` has an example):
+
+- `run_id`: leave it out. When you resume a review that already has one, pass the same one.
+- `caller`: `standalone` (the user ran `/full-review`), `ship`, `review-pr`, `address`, `orchestrate`, else `other`.
+- `phase`: `initial` (first review of the change), `follow-up` (a later review after new commits), `fix` (a review of this session's fixes), else `unknown`.
+- `round`: the caller's round number; leave it out if there is none.
+- `route`: `caller-selected` when a caller named the reviewers, else the Step 2 table row: `small-docs` (first), `small-other` (second), `full` (third); `unknown` when the line count was 0 or failed.
+- `reviewers`: one entry per key (`ocr`, `code-review`, `security`, `context`, `live`, `codex`), from what the workflow returned **and** what Step 2 left out.
+  - Launched: `state` is its `status` (`ok`, `note`, `failed`); in the fallback, judge the reply the same way. No result for it: `launched`.
+  - Left out: `"state": "skipped"` and a `reason`: `small-diff`, `untrusted-pr`, `fix-round`, `replayed-start`, `not-installed`, `not-logged-in`, `caller-left-out` or `other`.
+  - `duration_s`, `cost_usd`: only when you observed them for that reviewer alone; never split a total or estimate.
+- `verify_failed`, `proof_check_failed`, `second_look_failed`: the workflow's `verifyFailed`, `proofCheckFailed`, `secondLookFailed` (fallback: true where **Reviewers** shows that ✗).
+- `semgrep`: from `semgrepFailed`: `failed` when it names an error, `skipped` when it says Semgrep was skipped or `security` was left out, `ok` when `security` finished and it is empty, else `unknown`. Suppressed Semgrep hits are not findings here.
+- `findings`: every merged finding, dropped ones included. `id`: its `n` (fallback: its verifier number). `number`: its number in the report, `null` for dropped. `raised_by`: its `raisedBy` as reviewer keys (any other name: `unknown`). `severity`, `bucket`, `verdict`, `regression`: the final values (`regression` is `unknown` if you have none).
+
+The script prints `Run ID: <run_id>`: put it in the report's **Run** line. If the script is missing or fails, keep the review as it is, write `**Run:** not recorded (<reason>)`, and don't retry or invent data. The verdict does not change.
+
+## Reading the contribution data
+
+`contributions.py report` reads only the files you name (`--runs`, `--decisions` for a decision JSONL, or both) and prints counts. A synthetic example:
+
+```bash
+demo="$(mktemp -d)"
+echo '{"reviewers": {"context": {"state": "ok"}}, "findings": [{"id": 1, "number": 1, "raised_by": ["context"], "severity": "high", "bucket": "main", "verdict": "PROVEN"}]}' |
+  python3 -I ~/.claude/skills/full-review/scripts/contributions.py record --dir "$demo"
+python3 -I ~/.claude/skills/full-review/scripts/contributions.py report --runs "$demo"/review-*.json
+```
+
+- The numbers cover the supplied records only. Interrupted sessions without a record are missing, and the same issue in two runs is not linked.
+- "Unique" means only one observed reviewer raised it, not that the review would miss it without that reviewer.
+- Records live in the scratchpad and expire with it. Nothing finds them or any log automatically.
+- Running it on a real decision log, or sharing its output, needs the user's permission.
 
 ## Examples
 
