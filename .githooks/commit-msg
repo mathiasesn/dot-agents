@@ -3,11 +3,13 @@
 set -euo pipefail
 # shellcheck source=patterns.sh
 . "$(dirname "$0")/patterns.sh"
-# Git drops '#' lines after an editor ran. Without one (-m, -F) it sets GIT_EDITOR=: and keeps them.
-# pre-push scans the final message, for the cases this can't tell.
-if [ "${GIT_EDITOR:-}" = ":" ]; then msg=$(cat "$1"); else msg=$(grep -av '^#' "$1" || true); fi
-if grep -aEiq -e "$PATTERN" <<<"$msg"; then
+# Skip what Git may drop after this hook: comment lines, and the diff that `git commit -v` puts below the
+# scissors line. pre-push scans the message as it was committed.
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+sed -e '/^[^ ]* -\{24\} >8 -\{24\}$/,$d' -e '/^#/d' "$1" > "$tmp"
+if has_match "$tmp"; then
   echo "ERROR: commit message matches blocked internal/secret pattern:" >&2
-  grep -aEin -e "$PATTERN" <<<"$msg" >&2
+  grep -aEin -e "$PATTERN" "$tmp" >&2
   exit 1
 fi

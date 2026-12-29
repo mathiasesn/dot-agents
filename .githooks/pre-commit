@@ -5,14 +5,14 @@ set -euo pipefail
 # shellcheck source=patterns.sh
 . "$(dirname "$0")/patterns.sh"
 
-# Check the staged diff (added lines only) and file names, the hooks included.
+# Check the staged diff (added lines only) and new file names, the hooks included.
 tmp=$(mktemp)
 out=$(mktemp)
 se_out=$(mktemp -d)
 trap 'rm -rf "$tmp" "$out" "$se_out"' EXIT
 git diff --cached "${DIFF_OPTS[@]}" | added_lines > "$tmp"
-git -c core.quotePath=false diff --cached --name-only --no-ext-diff --no-color --diff-filter=d >> "$tmp"
-if [ -s "$tmp" ] && grep -aEiq -e "$PATTERN" "$tmp"; then
+git -c core.quotePath=false diff --cached --name-only --no-ext-diff --no-color --diff-filter=ACR >> "$tmp"
+if has_match "$tmp"; then
   echo "ERROR: staged changes match blocked internal/secret pattern:" >&2
   grep -aEin -e "$PATTERN" "$tmp" >&2
   exit 1

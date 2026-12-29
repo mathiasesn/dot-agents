@@ -788,17 +788,20 @@ class SyncTest(unittest.TestCase):
                    "@id_rsa", "@~/.ssh/github_ed25519", "@key.pem", "@secrets.yaml",
                    "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt",
                    "@.env#L1-20", "@.env#5", "@innocent.txt#L1", "@~/.ssh/work#L1-2", "@.env-prod", "@.env_local",
-                   "@.env.bak", "@.netrc~", "@id_rsa.old", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
+                   "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml", "@~/.ssh/keys/work", "@keys/deploy_key",
                    "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
                    "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
                    "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts",
                    "@.env.example#L1-5", "@.env-example", "@~/.ssh/config", "@~/.ssh/config.d/work",
                    "@~/.ssh/known_hosts.old", "@~/.ssh/keys/work.pub", "@src/app.py#L1-20", "@~/.kube/cache/x",
-                   "@README.md#environment", "@src/primary_key.py", "@.environment")
+                   "@README.md#environment", "@src/primary_key.py", "@.environment",
+                   "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
+                               env={**os.environ, "HOME": str(self.home)},
                                capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, rc, prompt)
         for raw in ('{"prompt": null}', '{"prompt": 123}', ""):
@@ -2478,8 +2481,8 @@ class GitIdentityHookTest(unittest.TestCase):
     def line(self, local, remote=ZERO, local_ref="refs/heads/secretref-local"):
         return f"{local_ref} {local} refs/heads/secretref-remote {remote}\n"
 
-    def pre_push(self, *lines, code=0):
-        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), "secretremote", "/secret/url"],
+    def pre_push(self, *lines, code=0, remote="secretremote"):
+        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), remote, "/secret/url"],
                            input="".join(lines), cwd=self.work, env=self.env, capture_output=True,
                            text=True, check=False)
         self.assertNotIn("Traceback", r.stderr)
@@ -2647,43 +2650,61 @@ class GitIdentityHookTest(unittest.TestCase):
             self.g("-c", f"user.email={ME}", "commit", "-q", "-m", message, *args)
             return self.rev()
 
-        def blocked(oid, text):
-            err = self.pre_push(self.line(oid), code=1)
+        def blocked(oid, kind, commit=None):
+            err = self.pre_push(self.line(oid), code=1, remote="origin")
             self.assertIn("ERROR: pre-push: outgoing commits match", err)
-            self.assertIn(text, err)
+            self.assertIn(f"{(commit or oid)[:12]} {kind}", err)
+            for secret in ("internal-host", "ghp_"):
+                self.assertNotIn(secret, err)
 
-        self.pre_push(self.line(add("ok", "fine\n")))
+        def passes(oid):
+            self.pre_push(self.line(oid), remote="origin")
+
+        passes(add("ok", "fine\n"))
         clean = self.rev()
         side = add("f", bad)
         patch = self.g("format-patch", "-1", "--stdout").stdout
         removed = add("f", "gone\n")
         with self.subTest("removed again, still in the history"):
-            blocked(removed, "internal-host-3")
+            blocked(removed, "content", side)
         for command in (("cherry-pick", side), ("merge", "-q", "--no-ff", "-m", "merge", side)):
             with self.subTest(command[0]):
                 self.g("checkout", "-q", "--detach", clean)
                 add("other", "x\n")
                 self.g(*command)
-                blocked(self.rev(), "internal-host-3")
+                blocked(self.rev(), "content", self.rev() if command[0] == "cherry-pick" else side)
         with self.subTest("am"):
             self.g("checkout", "-q", "--detach", clean)
             subprocess.run(["git", "am", "-q"], input=patch, text=True, cwd=self.work, env=self.env,
                            check=True, capture_output=True)
-            blocked(self.rev(), "internal-host-3")
-        with self.subTest("only in the merge commit"):
-            self.g("checkout", "-q", "--detach", clean)
-            left = add("m", "left\n")
-            self.g("checkout", "-q", "--detach", clean)
-            add("m", "right\n")
-            self.g("merge", "-q", left, check=False)
-            blocked(add("m", bad, "merge"), "internal-host-3")
+            blocked(self.rev(), "content")
+        for case, content, path, kind in (("text", bad, "m", "content"), ("binary", "\0" + bad, "m", "content"),
+                                          ("-diff attribute", bad, "m.lock", "content"),
+                                          ("file name", "x\n", name, "file name")):
+            with self.subTest("only in the merge commit", case=case):
+                conflict = "m.lock" if path == "m.lock" else "m"
+                self.g("checkout", "-q", "--detach", clean)
+                start = add(".gitattributes", "*.lock -diff\n")
+                left = add(conflict, "left\n")
+                self.g("checkout", "-q", "--detach", start)
+                add(conflict, "right\n")
+                self.g("merge", "-q", left, check=False)
+                (self.work / conflict).write_text("both\n")
+                self.g("add", conflict)
+                blocked(add(path, content, "merge"), kind)
         with self.subTest("published content merged in"):
             self.g("update-ref", "refs/remotes/origin/pub", side)
             self.g("checkout", "-q", "--detach", clean)
             add("other", "x\n")
             self.g("merge", "-q", "--no-ff", "-m", "merge", side)
-            self.pre_push(self.line(self.rev()))
-            self.pre_push(self.line(add("f", "gone\n", "remove it")))
+            passes(self.rev())
+            passes(add("f", "gone\n", "remove it"))
+        with self.subTest("published on another remote only"):
+            self.pre_push(self.line(self.rev()), code=1, remote="other")
+            self.g("update-ref", "refs/remotes/origin/pub", clean)
+            self.g("update-ref", "refs/remotes/private/pub", side)
+            blocked(side, "content")
+            self.g("update-ref", "-d", "refs/remotes/private/pub")
             self.g("update-ref", "-d", "refs/remotes/origin/pub")
         with self.subTest("published line beside a conflict"):
             self.g("checkout", "-q", "--detach", clean)
@@ -2694,37 +2715,57 @@ class GitIdentityHookTest(unittest.TestCase):
             self.g("merge", "-q", published, check=False)
             merged = add("c", bad + "both\n", "merge")
             self.assertIn("+ on internal-host-3", self.g("show", "--cc", merged).stdout)
-            self.pre_push(self.line(merged))
+            passes(merged)
             self.g("update-ref", "-d", "refs/remotes/origin/pub")
-        for case, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
-                           ("# message line", ("ok", "3\n", "fix\n\n# internal-host-5")),
-                           ("generic shape", ("ok", "ghp_" + "a" * 30 + "\n")),
-                           ("binary", ("ok", "\0internal-host-5\n")),
-                           ("unusual added line", ("ok", "++ internal-host-5\n"))):
-            with self.subTest(case):
+        for kind, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
+                           ("message", ("ok", "3\n", "fix\n\n# internal-host-5")),
+                           ("content", ("ok", "ghp_" + "a" * 30 + "\n")),
+                           ("content", ("ok", "\0internal-host-5\n")),
+                           ("content", ("ok", "++ internal-host-5\n"))):
+            with self.subTest(kind, args=args):
                 self.g("checkout", "-q", "--detach", clean)
-                blocked(add(*args), "ghp_" if case == "generic shape" else "internal-host-")
+                blocked(add(*args), kind)
+        with self.subTest("non-ASCII"):
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n^Ørsted\n", encoding="utf-8")
+            self.g("config", "i18n.logOutputEncoding", "ISO-8859-1")
+            for kind, args in (("message", ("ok", "5\n", "Ørsted")), ("file name", ("Ørsted.txt", "x\n"))):
+                self.g("checkout", "-q", "--detach", clean)
+                blocked(add(*args), kind)
+            self.g("config", "--unset", "i18n.logOutputEncoding")
+        with self.subTest("hidden by git replace"):
+            self.g("checkout", "-q", "--detach", clean)
+            self.g("replace", side, clean)
+            blocked(side, "content")
+            self.g("replace", "-d", side)
         with self.subTest("removing a published name"):
             self.g("checkout", "-q", "--detach", clean)
             published = add(name, "x\n")
             self.g("update-ref", "refs/remotes/origin/pub", published)
+            passes(add(name, "edited\n"))
             self.g("rm", "-q", name)
-            self.pre_push(self.line(add("ok", "4\n")))
+            passes(add("ok", "4\n"))
             self.g("update-ref", "-d", "refs/remotes/origin/pub")
         with self.subTest("git config that changes the output"):
             for key, value in (("color.ui", "always"), ("diff.external", "true"), ("log.showRoot", "false"),
                                ("log.diffMerges", "off"), ("log.showSignature", "true")):
                 self.g("config", key, value)
-            blocked(side, "internal-host-3")
+            blocked(side, "content")
             self.g("checkout", "-q", "--orphan", "root")
-            blocked(add("f", bad), "internal-host-3")
+            blocked(add("f", bad), "content")
         with self.subTest("no blocklist"):
             self.g("checkout", "-q", "--detach", clean)
             self.env["DOT_AGENTS_BLOCKLIST"] = str(self.dir / "missing")
             self.assertIn("unreadable", self.pre_push(self.line(clean), code=1))
-            self.pre_push(self.line(self.base))
+            passes(self.base)
             self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"] = "1"
-            self.pre_push(self.line(clean))
+            passes(clean)
+        with self.subTest("git without --remerge-diff"):
+            fake_git(self.dir / "old-git", "--remerge-diff", 128)
+            self.env["PATH"] = f"{self.dir / 'old-git'}{os.pathsep}{self.env['PATH']}"
+            self.assertIn("WARNING: this git can't", self.pre_push(self.line(merged), remote="other"))
+            del self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"]
+            self.env["DOT_AGENTS_BLOCKLIST"] = str(self.dir / "pp-blocklist")
+            blocked(side, "content")
 
     def test_pre_push_input_sha256(self):
         self.fixture(init=("--object-format=sha256",))
@@ -3242,14 +3283,18 @@ class HookTest(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn(name, res.stderr)
         self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
-        self.git("rm", "-q", name)
+        (self.repo / name).write_text("edited\n")
+        self.git("add", name)
+        self.assertEqual(self.hook("pre-commit"), 0)
+        self.git("rm", "-qf", name)
         self.assertEqual(self.hook("pre-commit"), 0)
 
     def test_blocklist_file_format(self):
         blocklist = self.repo / ".blocklist"
         (self.repo / "f.txt").write_text("on zz-host here\n")
         self.git("add", "f.txt")
-        for text in ("zz-host", "other\r\nzz-host\r\n", "\r\nzz-host\r\n"):
+        for text in ("zz-host", "other\r\nzz-host\r\n", "\r\nzz-host\r\n", "^on zz-host here$\n",
+                     "\N{ZERO WIDTH NO-BREAK SPACE}zz-host\n"):
             with self.subTest(text):
                 blocklist.write_bytes(text.encode())
                 self.assertEqual(self.hook("pre-commit"), 1)
@@ -3259,7 +3304,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.hook("pre-commit"), 0)
         msg = self.repo / "MSG"
         msg.write_text("fine\n")
-        for text in ("bad(\nzz-host\n", "a(\nb)\n"):
+        for text in ("bad(\nzz-host\n", "a(\nb)\n", "(internal)-\\1-host\n"):
             blocklist.write_text(text)
             for hook, args in (("pre-commit", ()), ("commit-msg", (str(msg),))):
                 with self.subTest(text, hook=hook):
@@ -3283,6 +3328,12 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 0)
         self.assertEqual(mirror.read_text(), source.read_text())
         self.assertEqual(stat.S_IMODE(mirror.stat().st_mode), 0o600)
+        # An empty home file, as when a sandbox masks it with /dev/null, neither counts nor empties the mirror.
+        (self.repo / "f.txt").write_text("on new-name\n")
+        self.git("add", "f.txt")
+        source.write_text("")
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 1)
+        self.assertEqual(mirror.read_text(), "old-name\nnew-name\n")
 
     def test_pre_commit_warns_without_node(self):
         script = self.repo / "workflows" / "full-review-fanout.js"
@@ -3430,23 +3481,11 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.hook("commit-msg", str(msg)), 1)
         msg.write_text("fix: a thing\n# internal-host-3 in a comment is ignored\n")
         self.assertEqual(self.hook("commit-msg", str(msg)), 0)
-        # Git sets GIT_EDITOR=: when no editor runs, as with -m, and then keeps the line.
-        self.assertEqual(self.hook_result("commit-msg", str(msg), env={"GIT_EDITOR": ":"}).returncode, 1)
-
-    def test_commit_msg_with_git(self):
-        hooks = self.repo / ".hooks"
-        hooks.mkdir()
-        for name in ("commit-msg", "patterns.sh"):
-            shutil.copy2(REPO / ".githooks" / name, hooks / name)
-        self.git("config", "core.hooksPath", str(hooks))
-        commit = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.git(*commit, "-m", "fix\n\n# internal-host-3")
-        self.git("checkout", "-q", "-b", "internal-host-3")
-        editor = self.repo / ".editor"
-        editor.write_text("#!/bin/sh\nsed -i '1s/^/fix/' \"$1\"\n")
-        editor.chmod(0o755)
-        self.git("-c", f"core.editor={editor}", *commit)
+        # `git commit -v` shows the diff below this line, and Git drops it all.
+        scissors = "# " + "-" * 24 + " >8 " + "-" * 24
+        for first, rc in (("fix: a thing", 0), ("on internal-host-3", 1)):
+            msg.write_text(f"{first}\n{scissors}\n-internal-host-3\n")
+            self.assertEqual(self.hook("commit-msg", str(msg)), rc)
 
 
 if __name__ == "__main__":

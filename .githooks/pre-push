@@ -4,24 +4,46 @@
 set -euo pipefail
 
 own_dir=$(dirname -- "$(readlink -f -- "$0")")
-commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push)
+commits=$(python3 -I "$own_dir/../scripts/git_identity_hook.py" --pre-push "${1:-}")
 [ -n "$commits" ] || exit 0
 
 # shellcheck source=patterns.sh
 . "$own_dir/patterns.sh"
 export GIT_NO_REPLACE_OBJECTS=1
 outgoing() {
-  git -c log.showRoot=true -c core.quotePath=false log --no-walk=unsorted --stdin --no-show-signature --no-color \
-    "$@" <<<"$commits"
+  git -c log.showRoot=true -c core.quotePath=false log --no-walk=unsorted --stdin --no-show-signature \
+    --no-color --encoding=UTF-8 "$@" <<<"$commits"
 }
+content() {
+  outgoing --format= -p --cc "${DIFF_OPTS[@]}" | added_lines
+  # --cc prints no lines of a binary file, and --remerge-diff skips a merge of three or more branches.
+  [ -z "$remerge" ] || outgoing --merges --format= -p --remerge-diff "${DIFF_OPTS[@]}" | added_lines
+}
+names() { outgoing --format= --name-only --cc --diff-filter=ACR --no-ext-diff; }
+messages() { outgoing --format=%B; }
+
+merges=$(outgoing --merges --format=%H)
+remerge=$merges
+if [ -n "$merges" ] && ! git log -1 --remerge-diff --format= "${merges%%$'\n'*}" >/dev/null 2>&1; then
+  echo "WARNING: this git can't show what a merge changed in a binary file (needs 2.36+); not scanning that" >&2
+  remerge=""
+fi
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-outgoing --format= -p --cc "${DIFF_OPTS[@]}" | added_lines > "$tmp"
-outgoing --format= --name-only --cc --diff-filter=d --no-ext-diff >> "$tmp"
-outgoing --format=%B >> "$tmp"
-if grep -aEiq -e "$PATTERN" "$tmp"; then
-  echo "ERROR: pre-push: outgoing commits match blocked internal/secret pattern:" >&2
-  grep -aEi -e "$PATTERN" "$tmp" >&2
-  echo "Rewrite the commits that hold it: removing it in a later commit still publishes it." >&2
-  exit 1
-fi
+# Not in a condition: there, a git that fails would not stop the push.
+{ content; names; messages; } > "$tmp"
+has_match "$tmp" || exit 0
+
+echo "ERROR: pre-push: outgoing commits match blocked internal/secret pattern:" >&2
+for commit in $commits; do
+  commits=$commit
+  content > "$tmp"
+  if has_match "$tmp"; then echo "  ${commit:0:12} content" >&2; fi
+  names > "$tmp"
+  if has_match "$tmp"; then echo "  ${commit:0:12} file name" >&2; fi
+  messages > "$tmp"
+  if has_match "$tmp"; then echo "  ${commit:0:12} message" >&2; fi
+done
+echo "Inspect one with \`git show <id>\` and rewrite it: removing the text in a later commit still publishes it." >&2
+exit 1
