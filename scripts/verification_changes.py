@@ -63,7 +63,7 @@ DATASET_INPUT = re.compile(r"((?:skills/[^/]+/evals|evals/[^/]+)/)files/")
 # Direct invocations in check.sh: a script path, or a fixed label for a tool.
 SCRIPT_CALLS = tuple(re.compile(call + r"\s+([\w./-]+\.(?:py|[cm]?js))(?![\w./-])", re.ASCII) for call in (
     r"run_py(?:\s+-\S+)*", r"(?:uv run(?:\s+[^\s#]\S*)*?\s+)?python3?(?:\s+-\S+)*",
-    r"uv run(?:\s+-\S+)*?\s+--script", r"node(?:\s+-\S+)*"))
+    r"uv run(?:\s+[^\s#]\S*)*?\s+--script", r"node(?:\s+-\S+)*"))
 TOOL_CALLS = {"ruff": r"ruff\s", "shellcheck": r"shellcheck\s",
               "skillevaluator tier1": r"(?:if !\s+)?skillevaluator tier1\s"}
 
@@ -317,13 +317,15 @@ def render(fork, head, sections):
         for _, count, bullet, details in sorted(entries):
             rows.append((count, [*intro, bullet], details))
             intro = []
-    room = BUDGET - size(out) - 256  # 256 bytes are kept for the "omitted" line
+    room = BUDGET - size(out)
 
     def least(intro, details):
         return size(intro) + min(size(details), size([CUT]))
 
     later = sum(least(intro, details) for _, intro, details in rows)
     crowded = later > room
+    if crowded:
+        room -= 256  # for the "omitted" line
     omitted = 0
     for count, intro, details in rows:
         later -= least(intro, details)
