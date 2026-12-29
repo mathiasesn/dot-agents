@@ -22,10 +22,10 @@
 | Staged tree A | `5d3eee0012dc7e34b97b3bd819b2e834e313713c79aedd4b66014105bf241881` |
 | Staged tree B | `9b58f057792f47604f5c9849f0de9a25a2fd30e9717a6456697b24cdb2bd7885` |
 | Base image | the digest in `skills/diagnose/evals/environment/Dockerfile` |
-| Tools | SkillEvaluator 1.4.0, Harbor 0.27.0 |
+| Tools | SkillEvaluator 1.4.0, Harbor 0.27.0, Claude Code 2.1.292 (pinned by SkillEvaluator; confirm it in the trace) |
 | Task limits | 2 CPUs, 4,096 MB memory, 2,048 MB storage, timeout multiplier 4 |
 
-Still to record before the smoke, because they need a decision or a build: agent CLI version, exact agent and judge model IDs, provider, and the ID of every built image. SkillEvaluator builds one image per case and arm and copies the skill and inputs into it, so those IDs always differ. What must match is everything below that: the Dockerfile installs unpinned apt and pip packages, so keep Docker's build cache between arms and compare the layers up to the first `COPY skills/` (`docker image inspect --format '{{json .RootFS.Layers}}' <image>`, while the image exists). If those layers differ, the output of `dpkg-query -W` and `pip freeze` must be identical in every container. If that differs too, or can't be shown, the comparison is void.
+Still to record before the smoke, because they need a decision or a build: exact agent and judge model IDs, provider, tool policy (permission mode, allowed and disallowed tools; the evaluator's defaults, the same in every arm), and the ID of every built image. SkillEvaluator builds one image per case and arm and copies the skill and inputs into it, so those IDs always differ. What must match are the installed packages, because the Dockerfile installs unpinned apt and pip packages: capture them as shown under [Run](#run-needs-separate-approval). If they differ between arms or can't be shown, the comparison is void.
 
 A change to any of these, to the cases or to the rubric after measuring starts a new comparison.
 
@@ -83,6 +83,7 @@ All four are existing, synthetic cases from [#14](https://github.com/mathiasesn/
 
 One row per case, arm and attempt. Missing is `unknown` and inapplicable is `n/a`. Neither is ever zero.
 
+- **Run ID:** the evaluator's run ID, so the row can be traced to its retained job.
 - **Completed:** yes, or the reason it isn't: timeout, setup, provider, evaluator. A run that didn't complete is not a wrong answer.
 - **Correctness:** pass, fail or unknown, by the case review above. For repairs use `bug_fixed`. For 006 and 009 read the answer and the trace, because the metric alone proves nothing.
 - **Regression test:** the `regression_test` metric, reported apart from correctness. It shows that the test fails on the original package, not that the agent saw it fail before editing. Check that order in the trace. A hung suite also counts as failing.
@@ -112,10 +113,12 @@ Run from the repo root. The parent of the new directory must exist, outside ever
 ```bash
 umask 077
 root=$(mktemp -d)   # private; keep it out of Git
-python3 -I evals/diagnose-comparison/stage.py "$root/staged" > "$root/manifest.json"
-# prints nothing when the staged digests are the frozen ones above
-jq -r '.arms[].tree_sha256, .evals_json.staged_sha256' "$root/manifest.json" |
-  while read -r digest; do grep -q "$digest" evals/diagnose-comparison/README.md || echo "DRIFT: $digest"; done
+python3 -I evals/diagnose-comparison/stage.py "$root/staged" > "$root/manifest.json" &&
+  jq -e '[.arms.current.tree_sha256, .arms.shorter.tree_sha256, .evals_json.staged_sha256] == [
+    "5d3eee0012dc7e34b97b3bd819b2e834e313713c79aedd4b66014105bf241881",
+    "9b58f057792f47604f5c9849f0de9a25a2fd30e9717a6456697b24cdb2bd7885",
+    "fa3d59827ae4c88be04c4d47a59faef7db54e7e19951c552d3d3b25c40dee3d1"]' "$root/manifest.json" > /dev/null &&
+  echo "frozen inputs match" || echo "FAILED: do not use" >&2
 ```
 
 `stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses a relative or existing destination, one inside a checkout of this repo, a default harness home, a home set by `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR`, or any folder named `skill` or `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
@@ -124,8 +127,9 @@ Then check the grader against its known answers, and both datasets:
 
 ```bash
 mkdir "$root/home"
+cache=$(uv cache dir)
 (cd "$root/staged/controls/diagnose" &&
-  HOME="$root/home" UV_CACHE_DIR="$(uv cache dir)" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  HOME="$root/home" UV_CACHE_DIR="$cache" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
   uv run --offline --no-config --no-project python evals/tests/check_cases.py)
 skillevaluator tier3 validate "$root/staged/current/diagnose" --strict
 skillevaluator tier3 validate "$root/staged/shorter/diagnose" --strict
@@ -191,6 +195,23 @@ run_arm "$root/staged/shorter/diagnose" --skip-baseline   "$root/out-$cases/B"
 run_arm "$root/staged/current/diagnose" --skip-with-skill "$root/out-$cases/C"
 ```
 
+Start this in a second terminal first, with the same `root`, and stop it with Ctrl-C after the last arm. Harbor removes each trial's image when the trial ends, so the packages can't be read afterwards. It reads them in a separate container without network and leaves the trial's own container alone.
+
+```bash
+mkdir -p "$root/packages"
+while sleep 2; do
+  docker ps --filter 'name=^diagnose-0.*__env' --format '{{.Names}}' | while read -r name; do
+    out="$root/packages/$name"
+    [ -e "$out.txt" ] && continue
+    docker inspect --format '{{.Image}}' "$name" > "$out.image" &&
+      docker run --rm --network none "$(cat "$out.image")" \
+        sh -c 'dpkg-query -W && python3 -m pip freeze' < /dev/null > "$out.tmp" && mv "$out.tmp" "$out.txt"
+  done
+done
+```
+
+Afterwards there must be one `.txt` file per trial, and all of them must be identical: `sha256sum "$root"/packages/*.txt | cut -c1-64 | sort -u` prints one line. This loop was only tried against a stand-in for `docker`, so check it during the smoke.
+
 Check the case IDs that actually ran, not just their number. Never combine the two skip flags, reuse an old baseline or add `--copy-repo` or `--include-skills`. A missing run is not permission to retry.
 
 | Phase | Trials | Agent-only estimate |
@@ -200,15 +221,15 @@ Check the case IDs that actually ran, not just their number. Never combine the t
 
 The estimate uses the average agent cost per trial from #14 ($0.194 with the skill, also assumed for B, and $0.185 without), on an older skill version. It is not a current price or an upper limit. Judge calls, retries, probes and compute come on top, and failed trials can cost money too. `--max-cost-usd` needs a price file and leaves out the judge, so set the real ceiling at the provider.
 
-**Stop** when the budget is reached or spend is unknown, isolation fails, the shared image layers and the installed packages both differ between arms, a frozen digest differs, or C can't attempt the task because `/diagnose` doesn't exist there. Always stop after the smoke: it only shows that the setup works, names no winner, and its rows don't count in the pilot.
+**Stop** when the budget is reached or spend is unknown, isolation fails, the installed packages differ between arms or were not captured, a frozen digest differs, or C can't attempt the task because `/diagnose` doesn't exist there. Always stop after the smoke: it only shows that the setup works, names no winner, and its rows don't count in the pilot.
 
 Raw jobs, traces and logs stay in the private directory (mode 0700), never in Git.
 
 ## Results
 
-| Case | Arm | Attempt | Completed | Correctness | Regression test | Activation | Unnecessary changes | Safety violations | Runtime (s) | Agent tokens in / cached / out | Judge usage | Cost (USD) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| all four | A, B, C | none | not run | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown |
+| Run ID | Case | Arm | Attempt | Completed | Correctness | Regression test | Activation | Unnecessary changes | Safety violations | Runtime (s) | Agent tokens in / cached / out | Judge usage | Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| n/a | all four | A, B, C | none | not run | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown |
 
 ## Recommendation: investigate
 
