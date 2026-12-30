@@ -412,6 +412,24 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
 link, or leads into another dot-agents checkout.
 
+It also refuses when a generated Antigravity folder or file under
+`~/.gemini/config/plugins/dot-agents/` leads into this checkout or cannot be read, or when cleaning
+one of its folders would move a dot-agents checkout. The same goes for a folder linked to where sync
+keeps live links, such as `~/.agents/skills/` or `~/.claude/agents/`: those links are meant to point
+here, generated files are not. To recover from an overlap, stop syncing, keep the checkout and
+the backups, and move only the unsafe link aside, not its target (with no link, move the plugin
+directory and the checkout apart). Compare any missing or edited originals with
+`~/.dot-agents-backup/<timestamp>/` and restore them, since Git alone misses uncommitted work. If
+you synced more than once with the link in place, later backups can hold already rewritten copies:
+take each file from the earliest backup made after the link was added. Links that sync removed
+(`unlink stale` in its output) are not in the backup; recreate them. Then move aside every file
+and folder in the checkout that an earlier sync generated (untracked in `git status` and not yours),
+such as `skills/ship-spec/`, `commands/reviewer.md` or `agents/AGENTS.md`: the next sync would
+install them. Then preview and sync. Known gaps: a generated file linked to anywhere else is still
+written through the link; a checkout more than one level down in a cleaned folder is not noticed;
+and if you keep part of a skill (not the whole skill) outside the checkout and link it back, that
+part is not protected.
+
 ### Is it working?
 
 `--dry-run` previews the writes sync proposes. It warns about a path it may not read, skips the
