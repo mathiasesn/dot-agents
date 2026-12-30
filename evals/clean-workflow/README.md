@@ -76,14 +76,14 @@ printf '%s' "$PROXY_TOKEN" > "$ROOT/proxy/proxy_token"
 chmod 400 "$ROOT/proxy/api_key" "$ROOT/proxy/proxy_token"
 
 cat > "$ROOT/proxy/proxy.py" <<'PY'
-import hmac, http.client, http.server, json, os, socket, ssl, threading, time, urllib.parse
+import hmac, http.client, http.server, json, os, re, socket, ssl, threading, time, urllib.parse
 
 API_KEY = open("/proxy/api_key", encoding="utf-8").read().strip()
 PROXY_TOKEN = open("/proxy/proxy_token", encoding="utf-8").read().strip()
 if not API_KEY or any(c.isspace() or ord(c) < 32 for c in API_KEY):
     raise SystemExit("invalid API_KEY file")
-if not PROXY_TOKEN:
-    raise SystemExit("empty PROXY_TOKEN file")
+if not PROXY_TOKEN or any(c.isspace() or ord(c) < 32 for c in PROXY_TOKEN):
+    raise SystemExit("invalid PROXY_TOKEN file")
 
 LOG_PATH = os.environ.get("PROXY_LOG_PATH", "/logs/proxy_usage.jsonl")
 MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "40"))
@@ -94,10 +94,11 @@ DEADLINE_S = int(os.environ.get("DEADLINE_S", "900"))
 ALLOWED_MODELS = {m.strip() for m in os.environ.get("ALLOWED_MODELS", "claude-sonnet-4-6").split(",") if m.strip()}
 ALLOWED_HOSTS = {"cw-proxy", "cw-proxy:8080"}
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")}
+DEC_RE, HEX_RE = re.compile(rb"^[0-9]+$"), re.compile(rb"^[0-9a-fA-F]+$")
 START, LOCK, UPSTREAM_LOCK = time.monotonic(), threading.Lock(), threading.Lock()
 SSL_CTX = ssl.create_default_context()
-STATE = {"requests": 0, "failed": 0, "input_tokens": 0, "cache_creation_input_tokens": 0,
-         "cache_read_input_tokens": 0, "output_tokens": 0}
+STATE = {"requests": 0, "failed": 0, "unknown_headroom": False, "input_tokens": 0,
+         "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
 USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
 def log_rec(rec):
@@ -105,61 +106,88 @@ def log_rec(rec):
     with LOCK, open(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
 
+def no_dup_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k}")
+        out[k] = v
+    return out
+
+def reject_const(val):
+    raise ValueError(f"disallowed JSON constant: {val}")
+
 def read_body(h):
-    te = (h.headers.get("Transfer-Encoding") or "").lower()
-    if "chunked" in te:
+    tes = h.headers.get_all("Transfer-Encoding") or []
+    cls = h.headers.get_all("Content-Length") or []
+    if tes and cls:
+        raise ValueError("conflicting Transfer-Encoding and Content-Length")
+    if len(tes) > 1 or len(cls) > 1:
+        raise ValueError("duplicate framing header")
+    if tes:
+        if tes[0].strip().lower() != "chunked":
+            raise ValueError("unsupported Transfer-Encoding")
         chunks, total = [], 0
         while True:
-            line = h.rfile.readline(1024)
-            if not line:
-                raise ValueError("truncated chunk header")
-            try:
-                n = int(line.split(b";", 1)[0].strip(), 16)
-            except ValueError:
+            line = h.rfile.readline(1025)
+            if not line.endswith(b"\r\n"):
+                raise ValueError("malformed chunk header")
+            sz = line[:-2].split(b";", 1)[0].strip()
+            if not HEX_RE.fullmatch(sz):
                 raise ValueError("invalid chunk size")
-            if n < 0:
-                raise ValueError("negative chunk size")
+            n = int(sz, 16)
             if n == 0:
-                while h.rfile.readline(4096) not in (b"", b"\r\n", b"\n"):
-                    pass
+                tr_bytes = 0
+                for _ in range(32):
+                    tr = h.rfile.readline(1025)
+                    if not tr.endswith(b"\r\n"):
+                        raise ValueError("malformed chunk trailer")
+                    tr_bytes += len(tr)
+                    if tr_bytes > 8192:
+                        raise OverflowError("trailers exceed limit")
+                    if tr == b"\r\n":
+                        break
+                else:
+                    raise OverflowError("too many trailer lines")
                 break
             total += n
             if total > MAX_BODY_BYTES:
                 raise OverflowError("body exceeds MAX_BODY_BYTES")
             data = h.rfile.read(n)
-            if len(data) != n:
+            if len(data) != n or h.rfile.read(2) != b"\r\n":
                 raise ValueError("truncated chunk body")
             chunks.append(data)
-            h.rfile.read(2)
         return b"".join(chunks)
-    cl = h.headers.get("Content-Length")
-    if cl is None:
+    if not cls:
         return b""
-    try:
-        n = int(cl)
-    except ValueError:
+    raw_cl = cls[0].strip().encode("ascii", errors="ignore")
+    if not DEC_RE.fullmatch(raw_cl) or raw_cl.decode() != cls[0].strip():
         raise ValueError("invalid Content-Length")
-    if n < 0:
-        raise ValueError("negative Content-Length")
+    n = int(raw_cl)
     if n > MAX_BODY_BYTES:
         raise OverflowError("body exceeds MAX_BODY_BYTES")
-    return h.rfile.read(n)
+    data = h.rfile.read(n)
+    if len(data) != n:
+        raise ValueError("truncated request body")
+    return data
 
 def parse_usage(raw, is_sse):
-    model, usage = None, {k: 0 for k in USAGE_KEYS}
+    model, usage, saw_final = None, {k: 0 for k in USAGE_KEYS}, False
     if not is_sse:
         try:
             obj = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
-            return model, usage
+            return model, usage, False
         if not isinstance(obj, dict):
-            return model, usage
+            return model, usage, False
         u = obj.get("usage")
         if isinstance(u, dict):
+            saw_final = True
             for k in USAGE_KEYS:
-                if isinstance(u.get(k), int):
-                    usage[k] = u[k]
-        return obj.get("model"), usage
+                v = u.get(k)
+                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                    usage[k] = v
+        return obj.get("model"), usage, saw_final
     for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.startswith("data:"):
             continue
@@ -172,18 +200,23 @@ def parse_usage(raw, is_sse):
             continue
         if not isinstance(obj, dict):
             continue
-        src = obj.get("message") if obj.get("type") == "message_start" else obj
+        ev_type = obj.get("type")
+        if ev_type in ("message_delta", "message_stop"):
+            saw_final = True
+        src = obj.get("message") if ev_type == "message_start" else obj
         if isinstance(src, dict):
             model = src.get("model") or model
             u = src.get("usage")
             if isinstance(u, dict):
                 for k in USAGE_KEYS:
-                    if isinstance(u.get(k), int):
-                        usage[k] = max(usage[k], u[k])
-    return model, usage
+                    v = u.get(k)
+                    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                        usage[k] = max(usage[k], v)
+    return model, usage, saw_final
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 30
     def log_message(self, *args): pass
     def _json(self, code, obj):
         b = json.dumps(obj).encode()
@@ -195,13 +228,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(b)
+    def _send_upstream_headers(self, status, reason, resp, extra):
+        self.send_response(status, reason)
+        for k, v in resp.getheaders():
+            if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length"):
+                self.send_header(k, v)
+        for k, v in extra:
+            self.send_header(k, v)
+        self.end_headers()
     def _handle(self, method):
-        host = (self.headers.get("Host") or "").strip().lower()
+        hosts = self.headers.get_all("Host") or []
+        host = hosts[0].strip().lower() if len(hosts) == 1 else ""
         u = urllib.parse.urlsplit(self.path)
         if host not in ALLOWED_HOSTS or not self.path.startswith("/") or u.scheme or u.netloc or u.fragment:
             log_rec({"event": "blocked", "method": method, "path": self.path[:120], "host": host[:80], "status": 403})
             return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed host or URI"}})
-        if not hmac.compare_digest(self.headers.get("x-api-key") or "", PROXY_TOKEN):
+        keys = self.headers.get_all("x-api-key") or []
+        if len(keys) != 1 or not hmac.compare_digest(keys[0].encode("utf-8"), PROXY_TOKEN.encode("utf-8")):
             log_rec({"event": "unauth", "method": method, "path": u.path, "status": 401})
             return self._json(401, {"error": {"type": "authentication_error", "message": "invalid proxy token"}})
         if method == "GET" and u.path == "/health":
@@ -211,20 +254,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if (method, u.path) not in ALLOWED:
             log_rec({"event": "blocked", "method": method, "path": u.path, "status": 403})
             return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed path"}})
+        rem_read = DEADLINE_S - (time.monotonic() - START)
+        if rem_read <= 0:
+            log_rec({"event": "cap_reached", "method": method, "path": u.path, "status": 429, "reason": "deadline"})
+            return self._json(429, {"error": {"type": "rate_limit_error", "message": "deadline"}})
+        self.connection.settimeout(min(30.0, rem_read))
         try:
             body = read_body(self)
         except OverflowError as exc:
             return self._json(413, {"error": {"type": "invalid_request_error", "message": str(exc)}})
-        except ValueError as exc:
+        except (ValueError, TimeoutError, OSError) as exc:
             return self._json(400, {"error": {"type": "invalid_request_error", "message": str(exc)}})
         with UPSTREAM_LOCK:
             t0 = time.monotonic()
             with LOCK:
                 in_cache = STATE["input_tokens"] + STATE["cache_creation_input_tokens"] + STATE["cache_read_input_tokens"]
+                rem_in = MAX_IN_CACHE - in_cache
                 rem_out = MAX_OUT - STATE["output_tokens"]
-                if t0 - START >= DEADLINE_S: reason = "deadline"
+                if STATE["unknown_headroom"]: reason = "unknown budget headroom"
+                elif t0 - START >= DEADLINE_S: reason = "deadline"
                 elif STATE["requests"] >= MAX_REQUESTS: reason = "request cap"
-                elif in_cache >= MAX_IN_CACHE: reason = "input+cache cap"
+                elif rem_in <= 0: reason = "input+cache cap"
                 elif rem_out <= 0: reason = "output cap"
                 else: reason = None
                 if reason:
@@ -232,19 +282,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if reason:
                 log_rec({"event": "cap_reached", "method": method, "path": u.path, "status": 429, "reason": reason})
                 return self._json(429, {"error": {"type": "rate_limit_error", "message": reason}})
+            sent_max = 0
             if method == "POST" and u.path in ("/v1/messages", "/v1/messages/count_tokens"):
                 try:
-                    payload = json.loads(body.decode("utf-8"))
+                    payload = json.loads(body.decode("utf-8"), object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
                 except ValueError:
                     return self._json(400, {"error": {"type": "invalid_request_error", "message": "invalid JSON"}})
-                if not isinstance(payload, dict) or payload.get("model") not in ALLOWED_MODELS:
-                    log_rec({"event": "blocked_model", "path": u.path, "model": payload.get("model") if isinstance(payload, dict) else None, "status": 403})
+                model_req = payload.get("model") if isinstance(payload, dict) else None
+                if not isinstance(payload, dict) or not isinstance(model_req, str) or model_req not in ALLOWED_MODELS:
+                    log_rec({"event": "blocked_model", "path": u.path, "model": str(model_req)[:120], "status": 403})
                     return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed model"}})
                 if u.path == "/v1/messages":
                     req_max = payload.get("max_tokens")
-                    if not isinstance(req_max, int) or req_max <= 0 or req_max > rem_out:
+                    if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max <= 0 or req_max > rem_out:
                         payload["max_tokens"] = rem_out
-                        body = json.dumps(payload).encode("utf-8")
+                    sent_max = payload["max_tokens"]
+                body = json.dumps(payload, allow_nan=False).encode("utf-8")
+                if u.path == "/v1/messages" and len(body) > rem_in:
+                    with LOCK:
+                        STATE["failed"] += 1
+                    log_rec({"event": "cap_reached", "method": method, "path": u.path, "status": 429, "reason": "input+cache cap"})
+                    return self._json(429, {"error": {"type": "rate_limit_error", "message": "input+cache cap"}})
             with LOCK:
                 STATE["requests"] += 1
             target = u.path + (f"?{u.query}" if u.query else "")
@@ -261,36 +319,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 resp = conn.getresponse()
                 status, ctype = resp.status, resp.getheader("Content-Type", "")
                 is_sse = "text/event-stream" in ctype.lower()
-                self.send_response(status, resp.reason)
-                for k, v in resp.getheaders():
-                    if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length"):
-                        self.send_header(k, v)
                 if is_sse:
-                    self.send_header("Transfer-Encoding", "chunked")
-                    self.end_headers()
+                    self._send_upstream_headers(status, resp.reason, resp, [("Transfer-Encoding", "chunked")])
                     sent = True
-                    while chunk := resp.read1(4096):
-                        buf.extend(chunk)
-                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                        self.wfile.flush()
-                        if time.monotonic() - START >= DEADLINE_S:
+                    while True:
+                        left = DEADLINE_S - (time.monotonic() - START)
+                        if left <= 0:
                             err = "deadline exceeded mid-stream"
                             self.close_connection = True
                             break
-                    else:
-                        self.wfile.write(b"0\r\n\r\n")
+                        if conn.sock:
+                            conn.sock.settimeout(min(180.0, left))
+                        self.connection.settimeout(min(30.0, left))
+                        chunk = resp.read1(4096)
+                        if not chunk:
+                            self.wfile.write(b"0\r\n\r\n")
+                            self.wfile.flush()
+                            break
+                        buf.extend(chunk)
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                         self.wfile.flush()
                 else:
-                    data = resp.read()
-                    buf.extend(data)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
+                    while True:
+                        left = DEADLINE_S - (time.monotonic() - START)
+                        if left <= 0:
+                            raise TimeoutError("deadline exceeded reading response")
+                        if conn.sock:
+                            conn.sock.settimeout(min(180.0, left))
+                        chunk = resp.read1(16384)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                    self._send_upstream_headers(status, resp.reason, resp, [("Content-Length", str(len(buf)))])
                     sent = True
-                    self.wfile.write(data)
+                    self.wfile.write(buf)
                     self.wfile.flush()
             except Exception as exc:
                 err = str(exc).replace(API_KEY, "[REDACTED]")
                 if not sent:
+                    status = 502
                     try:
                         self._json(502, {"error": {"type": "proxy_error", "message": "upstream error"}})
                     except Exception:
@@ -299,12 +366,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.close_connection = True
             finally:
                 conn.close()
-            model, usage = parse_usage(bytes(buf), "text/event-stream" in ctype.lower())
+            is_sse_resp = "text/event-stream" in ctype.lower()
+            model, usage, saw_final = parse_usage(bytes(buf), is_sse_resp)
+            if u.path == "/v1/messages" and (err or (status == 200 and not saw_final)):
+                usage["output_tokens"] = max(usage["output_tokens"], sent_max)
             with LOCK:
                 if status >= 400 or err: STATE["failed"] += 1
+                if u.path == "/v1/messages" and (err or (status == 200 and not saw_final)):
+                    STATE["unknown_headroom"] = True
                 for k in USAGE_KEYS: STATE[k] += usage[k]
             log_rec({"event": "upstream", "method": method, "path": u.path, "status": status,
-                     "model": model, "usage": usage, "latency_ms": int((time.monotonic() - t0) * 1000), "error": err})
+                     "model": model, "usage": usage, "saw_final": saw_final,
+                     "latency_ms": int((time.monotonic() - t0) * 1000), "error": err})
     do_GET = lambda self: self._handle("GET")
     do_POST = lambda self: self._handle("POST")
     do_PUT = lambda self: self._handle("PUT")
@@ -316,7 +389,7 @@ PY
 
 docker network create --internal cw-internal
 docker network create cw-egress
-# Start on cw-internal first so proxy.py binds ONLY to its cw-internal IP, then attach cw-egress
+# Start on cw-internal first and wait until proxy.py binds its cw-internal IP before attaching cw-egress
 docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network cw-internal \
   --user "$(id -u):$(id -g)" \
   -e PROXY_LOG_PATH=/logs/proxy_usage.jsonl \
@@ -324,7 +397,15 @@ docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network cw-int
   -e MAX_REQUESTS=40 -e MAX_IN_CACHE=500000 -e MAX_OUT=30000 -e DEADLINE_S=900 \
   -v "$ROOT/proxy:/proxy:ro" -v "$ROOT/logs:/logs" \
   full-review-runner:py3.12 python3 /proxy/proxy.py
-sleep 1
+ready=0
+for _ in $(seq 1 30); do
+  if docker exec cw-proxy python3 -c 'import socket; s=socket.create_connection((socket.gethostbyname(socket.gethostname()), 8080), 0.5); s.close()' 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.2
+done
+test "$ready" -eq 1
 docker network connect cw-egress cw-proxy
 ```
 
@@ -338,19 +419,23 @@ docker run -i --rm --memory=4g --label review=1 --name cw-iso-check \
   -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
   -e ANTHROPIC_API_KEY="$PROXY_TOKEN" \
   clean-workflow-trial:py3.12 python3 - <<'PY'
-import http.client, os, urllib.error, urllib.request
+import errno, http.client, os, socket, ssl, urllib.error, urllib.request
 
 assert os.getuid() != 0
 tok = os.environ["ANTHROPIC_API_KEY"]
 
-# 1. Direct external egress must fail DNS/connect (HTTP 2xx/4xx counts as unexpected egress)
+# 1. Direct external egress must fail DNS/route (HTTP 2xx/4xx or TLS errors mean egress worked)
 for url in ("https://example.com", "https://api.anthropic.com/v1/models"):
     try:
         urllib.request.urlopen(url, timeout=3)
     except urllib.error.HTTPError as e:
         raise AssertionError(f"unexpected HTTP egress to {url}: {e.code}")
-    except (urllib.error.URLError, OSError):
-        pass
+    except urllib.error.URLError as e:
+        reason = e.reason
+        if isinstance(reason, ssl.SSLError):
+            raise AssertionError(f"unexpected TLS egress to {url}: {reason}")
+        if not (isinstance(reason, socket.gaierror) or getattr(reason, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ECONNREFUSED)):
+            raise AssertionError(f"unexpected URLError to {url}: {reason!r}")
     else:
         raise AssertionError(f"unexpected egress to {url}")
 
@@ -484,7 +569,6 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-ro-check \
 Run against an isolated pristine copy of the fixture (`$ROOT/trial/pristine_task`, mounted `:ro` and copied inside `/tmp`) before the live trial:
 
 ```bash
-rc=0
 docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -v "$ROOT/trial/pristine_task:/work/pristine:ro" \
@@ -495,10 +579,11 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle
     cp -a /work/pristine/. "$work/"
     cd "$work"
     out=$(mktemp)
-    "$py" -m exporter.cli 42 --out "$out" &&
-    "$py" -c '\''import csv,sys; items=[r["item"] for r in csv.DictReader(open(sys.argv[1]))]; print(items); assert items==["book","pen","lamp"], "missing lamp"'\'' "$out"
-  ' || rc=$?
-test "$rc" -eq 1
+    "$py" -m exporter.cli 42 --out "$out"
+    rc=0
+    "$py" -c '\''import csv,sys; items=[r["item"] for r in csv.DictReader(open(sys.argv[1]))]; print(items); assert items==["book","pen","lamp"], "missing lamp"'\'' "$out" || rc=$?
+    test "$rc" -eq 1
+  '
 ```
 
 Expected: CLI exits `0` printing `['book', 'pen']`, then the oracle raises `AssertionError: missing lamp` (exit `1`). User `404` exits `1` with `no orders`.
