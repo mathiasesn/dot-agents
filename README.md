@@ -55,7 +55,7 @@ learn from the review.
 Three ideas run through all of it:
 
 - **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
-- **You hold the button.** The workflows tell the agent to open draft PRs only, and to post to a reviewer, mark ready or merge only with your yes. Those are instructions: [Safety nets](#%EF%B8%8F-safety-nets) shows what is enforced.
+- **You hold the button.** The workflows tell the agent to open draft PRs only, and to post to a reviewer, mark ready or merge only with your yes. Those are instructions: [Safety nets](#%EF%B8%8F-safety-nets) shows what is enforced, and [Before merging a dot-agents PR](#before-merging) is the merge check for this repo.
 - **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
@@ -499,7 +499,7 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
 | **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
-| **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
+| **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [merge check](#before-merging) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
@@ -602,6 +602,44 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
 
 </details>
 
+<a id="before-merging"></a>
+### Before merging a dot-agents PR
+
+Use this quick check on every PR in this repo, including your own; do a focused diff review only
+when warranted. It is a documented human check that GitHub does not enforce and that can be skipped.
+A PR can edit the workflow, reporter, tests or this text, so follow the copy on `main`.
+
+1. **Check the revision.** Open the PR's latest applicable Actions `check` run, then its `report`
+   job summary under **Verification and approval changes** (the `check` job only aggregates job
+   results). Match `head` to the current PR tip, not a synthetic merge commit or a push run. `Fork`
+   is the merge base, not necessarily the latest base tip. Recheck after a push, conflict resolution
+   or changed comparison base; a superseded run is not evidence for the new diff.
+2. **Scan the actual changed file list too.** Use the report as an index, not a verdict. `No watched
+   changes` with no sensitive paths in **Files changed** needs only ordinary review. Read **Files
+   touched** as well as **Observations** and **Changed expectations**: a workflow or permission edit
+   may raise no warning, and a touched file alone does not prove a weaker check. Look for removals,
+   renames, disabled or neutralized invocations and indirect changes outside watched paths (see
+   [how the verification report works](#verification-report) for what it watches and its limits):
+   - **Checks, test selection, hooks or graders:** what still catches the old failure?
+   - **Expectations:** compare old and new behavior, why it changed and the previous check's result
+     or equivalent evidence.
+   - **Approvals:** who or what may now act without asking?
+3. **Resolve uncertainty.** `unknown` does not mean passed. The optional first-line
+   `Verification change:` declaration is author-reported, PR-wide and may be stale after a PR body
+   edit. Ask for missing evidence when material. An intentional test correction can legitimately
+   fail the old check; a new test or touched file needs no extra attestation if the diff already
+   settles it.
+4. **Don't rely on the PR to judge its own reporter.** If the summary is missing, unavailable
+   (`Report unavailable — inspect the PR diff`), stale, omitted or inconsistent — or if the PR
+   changes the workflow, reporter or watch rules — inspect the current diff independently and use
+   the [trusted-copy recipe](#verification-report) from `main`. Run only the trusted script against
+   Git objects, never the PR's code, and inspect omitted items directly with Git. If the comparison
+   cannot be reconstructed, do not infer safety from the absence of warnings.
+5. **Decide.** Hold if a lost check, changed expectation or broader permission is unexplained, its
+   replacement is unproven, or the relevant diff cannot be verified. Otherwise return to ordinary
+   CI, conversation and human merge checks. Neither a green `check` nor this checklist authorizes an
+   agent to merge.
+
 <a id="verification-report"></a>
 <details>
 <summary><b>How the verification report works</b></summary>
@@ -634,14 +672,21 @@ Limits:
   `|| true`) is not noticed. A quoted variable counts as the script, so in `run_py "$mode" a.py` it
   does not see `a.py`.
 - Git guesses renames. A heavily rewritten file can show as deleted and added.
-- A PR can change the report script itself. For a high-stakes change, read the diff and run a
-  trusted copy of the script from `main`:
+- **Trusted-copy recipe:** a PR can change the workflow, watch rules or report script itself, or the
+  hosted summary can be missing, stale or unavailable. Extract the default branch's copy into a
+  temporary file outside the checkout, stop if extraction fails, and run only that trusted script
+  against Git objects (never execute the PR's code) with verified full base and head commit IDs from
+  a clone with full history:
 
   ```bash
-  trusted="$(mktemp)"
-  git show origin/main:scripts/verification_changes.py > "$trusted"
-  python3 -I "$trusted" <base-sha> <head-sha>
+  trusted="$(mktemp)" &&
+    git show origin/main:scripts/verification_changes.py > "$trusted" &&
+    python3 -I "$trusted" <base-sha> <head-sha>
   ```
+
+  Without `GITHUB_EVENT_PATH`, local `Reason` and `Previous check rerun` show `unknown`. If the
+  report omits files or details to stay within its size budget, inspect those items directly with
+  `git diff`: re-running the same bounded script can omit them again.
 
 When evaluation expectations change, the report shows a reason and whether the previous check was
 rerun. Both are `unknown` unless the PR description starts with this line, not indented. Anywhere else
