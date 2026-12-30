@@ -4546,6 +4546,7 @@ class HookTest(unittest.TestCase):
             "Never edit AGENTS.md to drop articles.", "Never (even at v2.5) drop articles.",
             "Never use shorthand, e.g. drop articles.", "Do not compress prose (i.e. sacrifice grammar).",
             "Never **drop** articles.", "Snowdrop articles.", "Set drop_articles to false.",
+            "Study caveman models.",
         )
         for text in allowed:
             with self.subTest(allowed=text):
