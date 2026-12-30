@@ -45,7 +45,7 @@ python3 -I ~/.claude/skills/full-review/scripts/contributions.py report --runs "
 
 - Read the **Limits** at the end of the output together with the numbers.
 - **By reviewer model and effort** splits the counts by model and effort; `unknown` means not recorded. It is not a like-for-like comparison:
-  - `live` runs on Opus only for web UI diffs and on Sonnet for the rest, so its rows cover different kinds of change.
+  - `live` runs on Opus only for web UI diffs and live checks that drive a browser, and on Sonnet for the rest, so its rows cover different kinds of change.
   - `opus` and `sonnet` are the names we asked for, not the version that ran. After a model upgrade, report on the old and new run files separately.
   - `codex` shows the agent that relays the findings, not the Codex model that made them.
 - Records live in the scratchpad and expire with it. Nothing finds them or any log automatically.

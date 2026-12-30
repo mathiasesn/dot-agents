@@ -557,8 +557,11 @@ def report(decisions_path, run_paths):
         "- Different outcomes in different modes, such as deferred in ship and applied in fix, each count. Within one mode, or when a mode is missing or unrecognised, they are a conflict.",
         "- A planned skip does not make a run incomplete; each section's panel shows who ran.",
         "- Unique means the sole observed reporter, not that removing that reviewer would cause a miss.",
-        "- Rows by model and effort are not like for like: the live tester uses Opus only for web UI diffs, a name such as opus covers every version behind it, and codex names the agent that relays Codex's findings.",
     ]
+    if "### By reviewer model and effort" in lines:
+        lines.append(
+            "- Rows by model and effort are not like for like: the live tester uses Opus only for web UI diffs and live checks that drive a browser, a name such as opus covers every version behind it, and codex names the agent that relays Codex's findings."
+        )
     print("\n".join(lines))
 
 
