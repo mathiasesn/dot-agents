@@ -17,8 +17,9 @@ const SKILL = A.skillDir
 
 // SKILL.md "Models"
 const SONNET = { model: 'sonnet', effort: 'high' }
-const OPUS = { model: 'opus' }
-const REVIEWER_MODEL = { context: OPUS, 'code-review': SONNET }
+const OPUS = { model: 'opus', effort: 'medium' }
+const REVIEWER_MODEL = { context: OPUS, 'code-review': SONNET, live: A.liveUi === true ? OPUS : SONNET }
+const modelFor = key => REVIEWER_MODEL[key] || SONNET
 // Agents that need no Skill tool run on slim types: general-purpose starts with the whole skill and tool listing
 const WORKER = { agentType: 'review-worker' }
 const CLERK = { agentType: 'review-clerk' }
@@ -62,7 +63,7 @@ const scope = [
 phase('Review')
 const raw = await parallel(A.reviewers.map(r => () =>
   retryOnce(async o => {
-    const out = await run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...(REVIEWER_MODEL[r.key] || SONNET), ...REVIEWER_TYPE[r.key], ...o })
+    const out = await run(r.prompt, { label: `review:${r.key}`, phase: 'Review', ...modelFor(r.key), ...REVIEWER_TYPE[r.key], ...o })
     // Not codex: its REVIEWER FAILED comes from the CLI, and a retry would pay for a second Codex run
     if (r.key === 'context' && /^\s*REVIEWER FAILED/.test(out || '')) { errors[`review:${r.key}`] = out.trim().replace(/^REVIEWER FAILED:?\s*/, ''); return null }
     return out
@@ -220,6 +221,7 @@ log(`${findings.length} merged findings: ${count('main')} main, ${count('preexis
 
 return {
   reviewers: merged.reviewers,
+  reviewerModels: Object.fromEntries(A.reviewers.map(r => [r.key, modelFor(r.key)])),
   proofDir: `${scratchpad}/full-review-verify`,
   verifyFailed, proofCheckFailed: checkFailed, secondLookFailed,
   liveHeader: merged.liveHeader,
