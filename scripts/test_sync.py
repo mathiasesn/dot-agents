@@ -1881,6 +1881,8 @@ class SyncTest(unittest.TestCase):
                     for harness in ("antigravity", "claude", "codex", "pi", "opencode"):
                         self.assertIn(f"[{harness}]", r.stdout)
                     self.assert_skipped(r, denied)
+                    warnings = [x for x in r.stderr.splitlines() if x.startswith(self.DENIED)]
+                    self.assertEqual(len(warnings), len(set(warnings)))
                     self.assert_proposed(r, self.home, *reachable)
                     self.assertNotIn(self.SECRET, r.stdout + r.stderr)
                 self.assertEqual(self.tree(self.home, self.repo), before, "preview wrote")
@@ -2454,8 +2456,8 @@ class SyncTest(unittest.TestCase):
             self.assert_skipped(preview, [pi / "skills"])
             self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
             result = self.sync("--only", "pi", ok=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("PermissionError", result.stderr)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+            self.assertRegex(result.stderr, r"\Aerror: .+: cannot read: .+\n\Z")
 
         locked = self.home / "locked"
         locked.mkdir()
@@ -2493,6 +2495,7 @@ class SyncTest(unittest.TestCase):
         with self.unreadable(old / "skills"):
             preview = self.previewed("--only", "pi,opencode")
             self.assertNotIn(f"relink {pi / 'AGENTS.md'}", preview.stdout)
+            self.assertNotIn("not managed", preview.stdout)
             self.assertIn(f"{self.DENIED}{pi / 'skills' / 'handoff'}: ", preview.stderr)
             self.assert_skipped(preview, [pi / "skills" / "handoff"])
             self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
@@ -2504,11 +2507,14 @@ class SyncTest(unittest.TestCase):
                 before = self.tree(pi)
                 r = self.sync("--only", "pi", ok=False)
                 self.assertEqual(self.tree(pi), before, "stopped after changing Pi files")
-                self.assertNotEqual(r.returncode, 0, r.stdout)
-                self.assertIn("PermissionError", r.stderr)
-                self.assertNotIn("Done.", r.stdout)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                self.assertRegex(r.stderr, r"\Aerror: .+: cannot read: .+\n\Z")
                 self.assertEqual(os.readlink(pi / "AGENTS.md"), str(old / "instructions/AGENTS.md"))
             shutil.rmtree(old / "skills", ignore_errors=True)  # now the skill link really is broken
+        with self.unreadable(old / "instructions"):
+            preview = self.previewed("--only", "pi,opencode")
+            self.assert_skipped(preview, [pi / "AGENTS.md"])
+            self.assert_proposed(preview, self.home, "link .config/opencode/AGENTS.md")
         self.sync("--only", "pi")
         self.assertEqual(os.readlink(pi / "AGENTS.md"), str(self.repo / "instructions/AGENTS.md"))
 
@@ -2522,7 +2528,7 @@ class SyncTest(unittest.TestCase):
             r = self.sync("--only", "pi", ok=False)
             finishes = sys.version_info >= (3, 14)
             self.assertEqual(r.returncode == 0, finishes, r.stderr)
-            self.assertIn("not managed by dot-agents" if finishes else "PermissionError", r.stdout + r.stderr)
+            self.assertIn("not managed by dot-agents" if finishes else "cannot read", r.stdout + r.stderr)
             self.assertEqual(os.readlink(pi / "AGENTS.md"), str(locked / "mine.md"))
 
         shared = self.home / ".config" / "opencode"
