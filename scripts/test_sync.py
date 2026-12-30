@@ -2086,9 +2086,17 @@ class SyncTest(unittest.TestCase):
             preview = self.previewed("--only", "pi", python=python)
             self.assertEqual(preview.stderr, "")
             self.assertIn(f"relink {skill} (was ->", preview.stdout)
+            self.assertIn(f"relink {agents} (was ->", preview.stdout)
+            self.assert_line(self.doctor("--only", "pi", rc=1), "ERROR", "pi", "managed links", "AGENTS.md")
             self.sync("--only", "pi", python=python)
-        self.assertEqual(agents.readlink(), locked / "instructions" / "AGENTS.md")
+        self.assertEqual(agents.readlink(), self.repo / "instructions" / "AGENTS.md")
         self.assertEqual(skill.readlink(), self.repo / "skills" / "handoff")
+        agents.unlink()
+        agents.symlink_to(locked / "mine.md")
+        with self.unreadable(locked):
+            result = self.sync("--only", "pi", python=python)
+        self.assertIn(f"skip {agents} (exists, not managed by dot-agents)", result.stdout)
+        self.assertEqual(agents.readlink(), locked / "mine.md")
 
     def test_read_only_folder_with_one_change_left(self):
         self.sync()
@@ -2137,6 +2145,109 @@ class SyncTest(unittest.TestCase):
                     (error,) = self.refused("--only", "claude")
                 self.assertIn(f"error: {message}", error)
                 self.assertEqual(self.tree(self.home), before)
+
+    def test_every_permission_problem_is_named(self):
+        self.sync("--only", "claude")
+        claude = self.home / ".claude"
+        agents, settings = claude / "AGENTS.md", claude / "settings.json"
+        skills, commands = claude / "skills", claude / "commands"
+        with self.subTest("read-only folder with an unreadable file"):
+            agents.unlink()
+            with self.unreadable(settings), self.unreadable(claude):
+                claude.chmod(0o555)
+                preview = self.previewed("--only", "claude").stderr
+                errors = "\n".join(self.refused("--only", "claude"))
+            for text in (f"cannot inspect {settings}", f"cannot write in {claude}, needed for {agents}"):
+                self.assertIn(f"WARNING: {text}", preview)
+                self.assertIn(f"error: {text}", errors)
+        with self.subTest("two folders that cannot be listed"):
+            with self.unreadable(skills), self.unreadable(commands):
+                skills.chmod(0o333)
+                commands.chmod(0o333)
+                errors = "\n".join(self.refused("--only", "claude"))
+            for folder in (skills, commands):
+                self.assertIn(f"error: cannot inspect {folder}:", errors)
+
+    def test_unusable_backup_folder(self):
+        agents, backups = self.home / ".codex" / "AGENTS.md", self.home / ".dot-agents-backup"
+        agents.parent.mkdir()
+        agents.write_text("mine")
+        for kind, reason, remedy in (
+            ("dangling", "dangling", "fix or remove that link"),
+            ("looping", "looping", "fix or remove that link"),
+            ("file", "not a directory", "move that file"),
+            ("executable", "not a directory", "move that file"),
+        ):
+            with self.subTest(kind):
+                backups.unlink(missing_ok=True)
+                if kind in ("dangling", "looping"):
+                    backups.symlink_to("missing" if kind == "dangling" else backups.name)
+                else:
+                    backups.write_text("mine")
+                    backups.chmod(0o755 if kind == "executable" else 0o644)
+                before = self.tree(self.home)
+                preview = self.previewed("--only", "codex")
+                self.assertIn(f"WARNING: {backups} is {reason}, needed for", preview.stderr)
+                self.assertNotIn(f"{agents}", preview.stdout)
+                (error,) = self.refused("--only", "codex")
+                self.assertIn(f"error: {backups} is {reason}, needed for", error)
+                self.assertIn(f"; {remedy}, then preview and sync", error)
+                self.assertEqual(self.tree(self.home), before)
+
+    def test_backup_to_another_disk(self):
+        shm = Path("/dev/shm")
+        if not os.access(shm, os.W_OK) or shm.stat().st_dev == self.home.stat().st_dev:
+            self.skipTest("no second filesystem")
+        other = tempfile.TemporaryDirectory(dir=shm)
+        self.addCleanup(other.cleanup)
+        env = {"CODEX_HOME": other.name}
+        skill, agents = Path(other.name) / "skills" / "handoff", Path(other.name) / "AGENTS.md"
+        inner = skill / "sub"
+        inner.mkdir(parents=True)
+        (inner / "file").write_text("mine")
+        agents.write_text("mine")
+        for path, mode in ((inner, 0), (inner, 0o555), (inner / "file", 0), (agents, 0)):
+            with self.subTest(path=path.name, mode=oct(mode)):
+                before = self.tree(Path(other.name), self.home)
+                with self.unreadable(path):
+                    path.chmod(mode)
+                    preview = self.previewed("--only", "codex", env=env)
+                    (error,) = self.refused("--only", "codex", env=env)
+                self.assertIn(f"WARNING: cannot move {path} to the backup folder", preview.stderr)
+                self.assertIn(f"error: cannot move {path} to the backup folder", error)
+                self.assertEqual(self.tree(Path(other.name), self.home), before)
+        self.sync("--only", "codex", env=env)
+        self.assertTrue(skill.is_symlink())
+
+    def test_stale_plugin_folder_with_read_only_backups(self):
+        self.sync("--only", "antigravity")
+        stale, backups = self.home / self.AGY / "skills" / "gone", self.home / ".dot-agents-backup"
+        stale.mkdir()
+        backups.mkdir(exist_ok=True)
+        with self.unreadable(backups):
+            backups.chmod(0o555)
+            before = self.tree(self.home)
+            self.assertIn(f"WARNING: cannot write in {backups}",
+                          self.previewed("--only", "antigravity").stderr)
+            self.refused("--only", "antigravity")
+            self.assertEqual(self.tree(self.home), before)
+
+    def test_refusal_for_a_read_only_folder_leaves_git_config(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
+        codex, config = self.home / ".codex", self.repo / ".git" / "config"
+        codex.mkdir()
+        before = config.read_bytes()
+        with self.unreadable(codex):
+            codex.chmod(0o555)
+            self.refused("--only", "codex")
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_unreadable_repo_mcp_json_stops_preview(self):
+        mcp = self.repo / "mcp.json"
+        with self.unreadable(mcp):
+            for args in (("--dry-run",), ()):
+                (error,) = self.refused(*args)
+                self.assertIn(f"error: {mcp}: cannot read: ", error)
 
     def test_config_link_that_only_realpath_can_follow(self):
         settings = self.home / ".claude" / "settings.json"
