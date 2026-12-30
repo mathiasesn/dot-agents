@@ -864,6 +864,11 @@ const dropped = { number: null, bucket: 'dropped', verdict: 'REFUTED', regressio
   const elsewhere = record(input({ caller: 'ship' })).path
   assert.deepEqual(byModel(report([legacy, sonnet, opus, elsewhere])), [null, rows])
   assert.doesNotMatch(report([legacy, elsewhere]), /By reviewer model and effort/)
+
+  // The limit about those rows comes only with them
+  const limit = /^- Rows by model and effort are not like for like/m
+  assert.match(text, limit)
+  for (const none of [report([legacy, elsewhere]), report([], put(''))]) assert.doesNotMatch(none, limit)
 }
 
 // Attempted entries of every state, either field alone, sums over the runs of a row, and the row order
