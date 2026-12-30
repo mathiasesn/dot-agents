@@ -109,4 +109,4 @@ Don't push or open a PR unless the user asks.
 - One metric per run. For two, make the second a limit.
 - Finds the best of what it tried, not the best possible.
 - A shared or busy machine can hide small gains.
-- Advisory: for open-ended scored optimization, prefer Opus 5.6. This skill can't switch the model itself. Revisit with `/retro model-upgrade <previous> <target> skills/hillclimb/SKILL.md` when a new model arrives.
+- Advisory: for open-ended scored optimization, prefer Opus 5.6. This skill can't switch the model itself. Revisit, from the dot-agents checkout, with `/retro model-upgrade <previous> <target> skills/hillclimb/SKILL.md` when a new model arrives.

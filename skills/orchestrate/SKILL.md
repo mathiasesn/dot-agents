@@ -20,7 +20,7 @@ You are an orchestrator agent. You decompose work, delegate to sub-agents, verif
 - `scripts/orch.sh` in this skill's folder. Below, `orch` means `~/.claude/skills/orchestrate/scripts/orch.sh`, run from the task's working tree.
 - Sub-agent types `implementer` and `reviewer`; the `code-review` and `simplify` skills; `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/show-me/SKILL.md`.
 - `~/.claude/TASK-CONTEXT.md` (fetching PR/Jira context) and `~/.claude/REVIEW.md` (context file, review rules).
-- Advisory: for multi-agent runs, prefer Fable 5.2 as the outer model. This skill can't switch the model itself. Revisit with `/retro model-upgrade <previous> <target> skills/orchestrate/SKILL.md` when a new model arrives.
+- Advisory: for multi-agent runs, prefer Fable 5.2 as the outer model. This skill can't switch the model itself. Revisit, from the dot-agents checkout, with `/retro model-upgrade <previous> <target> skills/orchestrate/SKILL.md` when a new model arrives.
 
 ## Keep this thread small
 

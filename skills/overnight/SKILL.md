@@ -103,6 +103,6 @@ Fit it on one screen:
 - The goal is judged from what the conversation shows, not from the files, so checks nobody printed don't count.
 - With usage credits off, a plan limit pauses the run. An open Claude Code session continues by itself after the reset, at most three times, and the wait counts towards the stop time. `claude -p`, background sessions and a reset more than 24 hours away don't continue by themselves: resume as described in Morning.
 - A reboot stops the run, and a sleeping machine pauses it. The commits and the log stay.
-- Advisory: for long unattended runs, prefer Fable 5.2, or Opus 5.6 for open-ended scored optimization loops. This skill can't switch the model itself. Revisit with `/retro model-upgrade <previous> <target> skills/overnight/SKILL.md` when a new model arrives.
+- Advisory: for long unattended runs, prefer Fable 5.2, or Opus 5.6 for open-ended scored optimization loops. This skill can't switch the model itself. Revisit, from the dot-agents checkout, with `/retro model-upgrade <previous> <target> skills/overnight/SKILL.md` when a new model arrives.
 
 Adapted from the overnight guide in [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, see LICENSE).
