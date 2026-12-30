@@ -63,23 +63,39 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-preflight 
   '
 ```
 
-Attach a disposable Python reverse-proxy sidecar (`cw-proxy`) to both the default bridge and a Docker `--internal` network (`cw-internal`). Run all trial containers on `cw-internal` only, with `ANTHROPIC_BASE_URL=http://cw-proxy:8080` and `ANTHROPIC_API_KEY=proxy-managed-placeholder`. The proxy injects the host `ANTHROPIC_API_KEY` only on outbound requests to `https://api.anthropic.com` (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`), blocks all other paths with `403`, enforces hard caps (`MAX_REQUESTS`, `MAX_IN_CACHE`, `MAX_OUT`, `DEADLINE_S`), and logs per-request usage to `$ROOT/logs/proxy_usage.jsonl` outside the trial container's mounts.
+Run a non-root Python reverse-proxy sidecar (`cw-proxy`) bound only to a Docker `--internal` network (`cw-internal`), with outbound internet access through a dedicated egress network (`cw-egress`, not default `bridge`). Run all trial containers on `cw-internal` only, with `ANTHROPIC_BASE_URL=http://cw-proxy:8080` and a random per-run `PROXY_TOKEN` as `ANTHROPIC_API_KEY`. The proxy authenticates callers against `PROXY_TOKEN`, reads the host `ANTHROPIC_API_KEY` from a mode-`0400` file (never CLI args), validates `Host`, URI form, allowed paths and `ALLOWED_MODELS`, serializes upstream calls, clamps `max_tokens` to remaining `MAX_OUT` capacity, aborts streaming at `DEADLINE_S`, and logs per-request usage to `$ROOT/logs/proxy_usage.jsonl` outside the trial container's mounts. Because Anthropic reports exact input token counts in each response, serializing calls plus clamping `max_tokens` keeps output within `MAX_OUT` and halts before another request once cumulative input+cache reaches `MAX_IN_CACHE`.
 
 <details>
-<summary>Copyable credential-isolating proxy setup (<code>cw-internal</code> + <code>cw-proxy</code>)</summary>
+<summary>Copyable credential-isolating proxy setup (<code>cw-internal</code> + <code>cw-egress</code> + <code>cw-proxy</code>)</summary>
 
 ```bash
-cat > "$ROOT/proxy/proxy.py" <<'PY'
-import http.client, http.server, json, os, ssl, threading, time, urllib.parse
+# Write secrets to mode-0400 files under umask 077 (never passed as CLI env args)
+PROXY_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
+printf '%s' "$ANTHROPIC_API_KEY" > "$ROOT/proxy/api_key"
+printf '%s' "$PROXY_TOKEN" > "$ROOT/proxy/proxy_token"
+chmod 400 "$ROOT/proxy/api_key" "$ROOT/proxy/proxy_token"
 
-API_KEY = os.environ["REAL_ANTHROPIC_API_KEY"]
+cat > "$ROOT/proxy/proxy.py" <<'PY'
+import hmac, http.client, http.server, json, os, socket, ssl, threading, time, urllib.parse
+
+API_KEY = open("/proxy/api_key", encoding="utf-8").read().strip()
+PROXY_TOKEN = open("/proxy/proxy_token", encoding="utf-8").read().strip()
+if not API_KEY or any(c.isspace() or ord(c) < 32 for c in API_KEY):
+    raise SystemExit("invalid API_KEY file")
+if not PROXY_TOKEN:
+    raise SystemExit("empty PROXY_TOKEN file")
+
 LOG_PATH = os.environ.get("PROXY_LOG_PATH", "/logs/proxy_usage.jsonl")
 MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "40"))
 MAX_IN_CACHE = int(os.environ.get("MAX_IN_CACHE", "500000"))
 MAX_OUT = int(os.environ.get("MAX_OUT", "30000"))
+MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(4 * 1024 * 1024)))
 DEADLINE_S = int(os.environ.get("DEADLINE_S", "900"))
+ALLOWED_MODELS = {m.strip() for m in os.environ.get("ALLOWED_MODELS", "claude-sonnet-4-6").split(",") if m.strip()}
+ALLOWED_HOSTS = {"cw-proxy", "cw-proxy:8080"}
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")}
-START, LOCK, SSL_CTX = time.monotonic(), threading.Lock(), ssl.create_default_context()
+START, LOCK, UPSTREAM_LOCK = time.monotonic(), threading.Lock(), threading.Lock()
+SSL_CTX = ssl.create_default_context()
 STATE = {"requests": 0, "failed": 0, "input_tokens": 0, "cache_creation_input_tokens": 0,
          "cache_read_input_tokens": 0, "output_tokens": 0}
 USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
@@ -90,22 +106,44 @@ def log_rec(rec):
         f.write(json.dumps(rec) + "\n")
 
 def read_body(h):
-    if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
-        chunks = []
+    te = (h.headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in te:
+        chunks, total = [], 0
         while True:
-            line = h.rfile.readline()
+            line = h.rfile.readline(1024)
             if not line:
-                break
-            n = int(line.split(b";", 1)[0].strip(), 16)
+                raise ValueError("truncated chunk header")
+            try:
+                n = int(line.split(b";", 1)[0].strip(), 16)
+            except ValueError:
+                raise ValueError("invalid chunk size")
+            if n < 0:
+                raise ValueError("negative chunk size")
             if n == 0:
-                while h.rfile.readline() not in (b"", b"\r\n", b"\n"):
+                while h.rfile.readline(4096) not in (b"", b"\r\n", b"\n"):
                     pass
                 break
-            chunks.append(h.rfile.read(n))
+            total += n
+            if total > MAX_BODY_BYTES:
+                raise OverflowError("body exceeds MAX_BODY_BYTES")
+            data = h.rfile.read(n)
+            if len(data) != n:
+                raise ValueError("truncated chunk body")
+            chunks.append(data)
             h.rfile.read(2)
         return b"".join(chunks)
     cl = h.headers.get("Content-Length")
-    return h.rfile.read(int(cl)) if cl else b""
+    if cl is None:
+        return b""
+    try:
+        n = int(cl)
+    except ValueError:
+        raise ValueError("invalid Content-Length")
+    if n < 0:
+        raise ValueError("negative Content-Length")
+    if n > MAX_BODY_BYTES:
+        raise OverflowError("body exceeds MAX_BODY_BYTES")
+    return h.rfile.read(n)
 
 def parse_usage(raw, is_sse):
     model, usage = None, {k: 0 for k in USAGE_KEYS}
@@ -114,12 +152,14 @@ def parse_usage(raw, is_sse):
             obj = json.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             return model, usage
-        u = obj.get("usage") if isinstance(obj, dict) else None
+        if not isinstance(obj, dict):
+            return model, usage
+        u = obj.get("usage")
         if isinstance(u, dict):
             for k in USAGE_KEYS:
                 if isinstance(u.get(k), int):
                     usage[k] = u[k]
-        return (obj.get("model") if isinstance(obj, dict) else None), usage
+        return obj.get("model"), usage
     for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.startswith("data:"):
             continue
@@ -130,10 +170,12 @@ def parse_usage(raw, is_sse):
             obj = json.loads(p)
         except ValueError:
             continue
+        if not isinstance(obj, dict):
+            continue
         src = obj.get("message") if obj.get("type") == "message_start" else obj
         if isinstance(src, dict):
             model = src.get("model") or model
-            u = src.get("usage") or {}
+            u = src.get("usage")
             if isinstance(u, dict):
                 for k in USAGE_KEYS:
                     if isinstance(u.get(k), int):
@@ -148,93 +190,142 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(b)))
+        if code >= 400:
+            self.close_connection = True
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(b)
     def _handle(self, method):
-        path = urllib.parse.urlsplit(self.path).path
-        if method == "GET" and path == "/health":
+        host = (self.headers.get("Host") or "").strip().lower()
+        u = urllib.parse.urlsplit(self.path)
+        if host not in ALLOWED_HOSTS or not self.path.startswith("/") or u.scheme or u.netloc or u.fragment:
+            log_rec({"event": "blocked", "method": method, "path": self.path[:120], "host": host[:80], "status": 403})
+            return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed host or URI"}})
+        if not hmac.compare_digest(self.headers.get("x-api-key") or "", PROXY_TOKEN):
+            log_rec({"event": "unauth", "method": method, "path": u.path, "status": 401})
+            return self._json(401, {"error": {"type": "authentication_error", "message": "invalid proxy token"}})
+        if method == "GET" and u.path == "/health":
             with LOCK:
                 snap = dict(STATE, elapsed_s=round(time.monotonic() - START, 2))
             return self._json(200, {"ok": True, "state": snap})
-        if (method, path) not in ALLOWED:
-            log_rec({"event": "blocked", "method": method, "path": path, "status": 403})
-            return self._json(403, {"error": {"type": "proxy_blocked", "message": path}})
-        body, t0 = read_body(self), time.monotonic()
-        with LOCK:
-            in_cache = STATE["input_tokens"] + STATE["cache_creation_input_tokens"] + STATE["cache_read_input_tokens"]
-            if t0 - START >= DEADLINE_S: reason = "deadline"
-            elif STATE["requests"] >= MAX_REQUESTS: reason = "request cap"
-            elif in_cache >= MAX_IN_CACHE: reason = "input+cache cap"
-            elif STATE["output_tokens"] >= MAX_OUT: reason = "output cap"
-            else: reason = None
-            STATE["failed" if reason else "requests"] += 1
-        if reason:
-            log_rec({"event": "cap_reached", "method": method, "path": path, "status": 429, "reason": reason})
-            return self._json(429, {"error": {"type": "rate_limit_error", "message": reason}})
-        hdrs = {k: v for k, v in self.headers.items()
-                if k.lower() not in ("host", "x-api-key", "authorization", "content-length", "transfer-encoding", "connection", "accept-encoding")}
-        hdrs.update({"Host": "api.anthropic.com", "x-api-key": API_KEY, "Accept-Encoding": "identity"})
-        if body:
-            hdrs["Content-Length"] = str(len(body))
-        conn = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=180, context=SSL_CTX)
-        buf, status, ctype, err, sent = bytearray(), 502, "", None, False
+        if (method, u.path) not in ALLOWED:
+            log_rec({"event": "blocked", "method": method, "path": u.path, "status": 403})
+            return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed path"}})
         try:
-            conn.request(method, self.path, body=body or None, headers=hdrs)
-            resp = conn.getresponse()
-            status, ctype = resp.status, resp.getheader("Content-Type", "")
-            is_sse = "text/event-stream" in ctype.lower()
-            self.send_response(status, resp.reason)
-            for k, v in resp.getheaders():
-                if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length"):
-                    self.send_header(k, v)
-            if is_sse:
-                self.send_header("Transfer-Encoding", "chunked")
-                self.end_headers()
-                sent = True
-                while chunk := resp.read(4096):
-                    buf.extend(chunk)
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                    self.wfile.flush()
-                self.wfile.write(b"0\r\n\r\n")
-            else:
-                data = resp.read()
-                buf.extend(data)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                sent = True
-                self.wfile.write(data)
-            self.wfile.flush()
-        except Exception as exc:
-            err = str(exc)
-            if not sent:
+            body = read_body(self)
+        except OverflowError as exc:
+            return self._json(413, {"error": {"type": "invalid_request_error", "message": str(exc)}})
+        except ValueError as exc:
+            return self._json(400, {"error": {"type": "invalid_request_error", "message": str(exc)}})
+        with UPSTREAM_LOCK:
+            t0 = time.monotonic()
+            with LOCK:
+                in_cache = STATE["input_tokens"] + STATE["cache_creation_input_tokens"] + STATE["cache_read_input_tokens"]
+                rem_out = MAX_OUT - STATE["output_tokens"]
+                if t0 - START >= DEADLINE_S: reason = "deadline"
+                elif STATE["requests"] >= MAX_REQUESTS: reason = "request cap"
+                elif in_cache >= MAX_IN_CACHE: reason = "input+cache cap"
+                elif rem_out <= 0: reason = "output cap"
+                else: reason = None
+                if reason:
+                    STATE["failed"] += 1
+            if reason:
+                log_rec({"event": "cap_reached", "method": method, "path": u.path, "status": 429, "reason": reason})
+                return self._json(429, {"error": {"type": "rate_limit_error", "message": reason}})
+            if method == "POST" and u.path in ("/v1/messages", "/v1/messages/count_tokens"):
                 try:
-                    self._json(502, {"error": {"type": "proxy_error", "message": err}})
-                except Exception:
-                    pass
-        finally:
-            conn.close()
-        model, usage = parse_usage(bytes(buf), "text/event-stream" in ctype.lower())
-        with LOCK:
-            if status >= 400 or err: STATE["failed"] += 1
-            for k in USAGE_KEYS: STATE[k] += usage[k]
-        log_rec({"event": "upstream", "method": method, "path": path, "status": status,
-                 "model": model, "usage": usage, "latency_ms": int((time.monotonic() - t0) * 1000), "error": err})
+                    payload = json.loads(body.decode("utf-8"))
+                except ValueError:
+                    return self._json(400, {"error": {"type": "invalid_request_error", "message": "invalid JSON"}})
+                if not isinstance(payload, dict) or payload.get("model") not in ALLOWED_MODELS:
+                    log_rec({"event": "blocked_model", "path": u.path, "model": payload.get("model") if isinstance(payload, dict) else None, "status": 403})
+                    return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed model"}})
+                if u.path == "/v1/messages":
+                    req_max = payload.get("max_tokens")
+                    if not isinstance(req_max, int) or req_max <= 0 or req_max > rem_out:
+                        payload["max_tokens"] = rem_out
+                        body = json.dumps(payload).encode("utf-8")
+            with LOCK:
+                STATE["requests"] += 1
+            target = u.path + (f"?{u.query}" if u.query else "")
+            hdrs = {k: v for k, v in self.headers.items()
+                    if k.lower() not in ("host", "x-api-key", "authorization", "content-length", "transfer-encoding", "connection", "accept-encoding")}
+            hdrs.update({"Host": "api.anthropic.com", "x-api-key": API_KEY, "Accept-Encoding": "identity"})
+            if body:
+                hdrs["Content-Length"] = str(len(body))
+            rem_time = max(1.0, DEADLINE_S - (time.monotonic() - START))
+            conn = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=min(180.0, rem_time), context=SSL_CTX)
+            buf, status, ctype, err, sent = bytearray(), 502, "", None, False
+            try:
+                conn.request(method, target, body=body or None, headers=hdrs)
+                resp = conn.getresponse()
+                status, ctype = resp.status, resp.getheader("Content-Type", "")
+                is_sse = "text/event-stream" in ctype.lower()
+                self.send_response(status, resp.reason)
+                for k, v in resp.getheaders():
+                    if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length"):
+                        self.send_header(k, v)
+                if is_sse:
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    sent = True
+                    while chunk := resp.read1(4096):
+                        buf.extend(chunk)
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                        self.wfile.flush()
+                        if time.monotonic() - START >= DEADLINE_S:
+                            err = "deadline exceeded mid-stream"
+                            self.close_connection = True
+                            break
+                    else:
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                else:
+                    data = resp.read()
+                    buf.extend(data)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    sent = True
+                    self.wfile.write(data)
+                    self.wfile.flush()
+            except Exception as exc:
+                err = str(exc).replace(API_KEY, "[REDACTED]")
+                if not sent:
+                    try:
+                        self._json(502, {"error": {"type": "proxy_error", "message": "upstream error"}})
+                    except Exception:
+                        pass
+                else:
+                    self.close_connection = True
+            finally:
+                conn.close()
+            model, usage = parse_usage(bytes(buf), "text/event-stream" in ctype.lower())
+            with LOCK:
+                if status >= 400 or err: STATE["failed"] += 1
+                for k in USAGE_KEYS: STATE[k] += usage[k]
+            log_rec({"event": "upstream", "method": method, "path": u.path, "status": status,
+                     "model": model, "usage": usage, "latency_ms": int((time.monotonic() - t0) * 1000), "error": err})
     do_GET = lambda self: self._handle("GET")
     do_POST = lambda self: self._handle("POST")
     do_PUT = lambda self: self._handle("PUT")
     do_DELETE = lambda self: self._handle("DELETE")
 
-http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+bind_ip = socket.gethostbyname(socket.gethostname())
+http.server.ThreadingHTTPServer((bind_ip, 8080), Handler).serve_forever()
 PY
 
 docker network create --internal cw-internal
-docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network bridge \
-  -e REAL_ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+docker network create cw-egress
+# Start on cw-internal first so proxy.py binds ONLY to its cw-internal IP, then attach cw-egress
+docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network cw-internal \
+  --user "$(id -u):$(id -g)" \
   -e PROXY_LOG_PATH=/logs/proxy_usage.jsonl \
+  -e ALLOWED_MODELS=claude-sonnet-4-6 \
   -e MAX_REQUESTS=40 -e MAX_IN_CACHE=500000 -e MAX_OUT=30000 -e DEADLINE_S=900 \
   -v "$ROOT/proxy:/proxy:ro" -v "$ROOT/logs:/logs" \
   full-review-runner:py3.12 python3 /proxy/proxy.py
-docker network connect cw-internal cw-proxy
+sleep 1
+docker network connect cw-egress cw-proxy
 ```
 
 </details>
@@ -242,27 +333,52 @@ docker network connect cw-internal cw-proxy
 Verify isolation from inside a disposable container on `cw-internal` before starting the client:
 
 ```bash
-docker run --rm --memory=4g --label review=1 --name cw-iso-check \
+docker run -i --rm --memory=4g --label review=1 --name cw-iso-check \
   --network cw-internal --user "$(id -u):$(id -g)" -e HOME=/tmp/empty \
   -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
-  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  -e ANTHROPIC_API_KEY="$PROXY_TOKEN" \
   clean-workflow-trial:py3.12 python3 - <<'PY'
-import os, urllib.error, urllib.request
+import http.client, os, urllib.error, urllib.request
+
 assert os.getuid() != 0
-assert os.environ["ANTHROPIC_API_KEY"] == "proxy-managed-placeholder"
+tok = os.environ["ANTHROPIC_API_KEY"]
+
+# 1. Direct external egress must fail DNS/connect (HTTP 2xx/4xx counts as unexpected egress)
 for url in ("https://example.com", "https://api.anthropic.com/v1/models"):
     try:
         urllib.request.urlopen(url, timeout=3)
-        raise AssertionError(f"unexpected egress to {url}")
-    except Exception:
+    except urllib.error.HTTPError as e:
+        raise AssertionError(f"unexpected HTTP egress to {url}: {e.code}")
+    except (urllib.error.URLError, OSError):
         pass
-with urllib.request.urlopen("http://cw-proxy:8080/health", timeout=3) as r:
-    assert r.status == 200
+    else:
+        raise AssertionError(f"unexpected egress to {url}")
+
+# 2. Unauthenticated proxy request must return 401
 try:
-    urllib.request.urlopen("http://cw-proxy:8080/v1/disallowed", timeout=3)
+    urllib.request.urlopen("http://cw-proxy:8080/health", timeout=3)
+    raise AssertionError("unauthenticated /health succeeded")
+except urllib.error.HTTPError as e:
+    assert e.code == 401
+
+# 3. Authenticated /health must return 200
+req = urllib.request.Request("http://cw-proxy:8080/health", headers={"x-api-key": tok})
+with urllib.request.urlopen(req, timeout=3) as r:
+    assert r.status == 200
+
+# 4. Disallowed path must return 403
+try:
+    urllib.request.urlopen(urllib.request.Request("http://cw-proxy:8080/v1/disallowed", headers={"x-api-key": tok}), timeout=3)
     raise AssertionError("disallowed path succeeded")
 except urllib.error.HTTPError as e:
     assert e.code == 403
+
+# 5. Foreign Host header must return 403
+conn = http.client.HTTPConnection("cw-proxy", 8080, timeout=3)
+conn.request("GET", "/v1/models", headers={"Host": "evil.example", "x-api-key": tok})
+assert conn.getresponse().status == 403
+conn.close()
+
 print("ISOLATION_OK")
 PY
 ```
@@ -283,7 +399,7 @@ docker run --rm -it --memory=4g --label review=1 --name cw-baseline \
   -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
-  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  -e ANTHROPIC_API_KEY="$PROXY_TOKEN" \
   -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
   -v "$ROOT/baseline/home:/home/trial" \
   -v "$ROOT/baseline/task:/work/task" \
@@ -297,10 +413,10 @@ In the interactive session, accept workspace trust and the proxy-managed key, ru
 
 ### 3. Explicit install, doctor and filtered read-only runtime view (second clean start)
 
-Export a reviewed tracked revision without `.git`, substitute `{"mcpServers":{}}` in the disposable setup copy only, run preview, sync and doctor under default paths in a brand-new empty home, then filter the read-only runtime mount so the agent cannot read `evals/`, answer keys, specs or raw setup logs while all linked targets stay at their original absolute path (`/opt/dot-agents/...`).
+Export a reviewed tracked revision without `.git`, substitute `{"mcpServers":{}}` in the disposable setup copy only, run preview, sync and doctor under default paths in a brand-new empty home (writing raw setup logs to an unmounted `setup_logs/` directory), then filter the read-only runtime mount so the agent cannot read `evals/`, answer keys, specs or raw setup logs while all linked targets stay at their original absolute path (`/opt/dot-agents/...`).
 
 ```bash
-mkdir -p "$ROOT/trial/setup_export" "$ROOT/trial/runtime_opt" \
+mkdir -p "$ROOT/trial/setup_export" "$ROOT/trial/setup_logs" "$ROOT/trial/runtime_opt" \
          "$ROOT/trial/home" "$ROOT/trial/task" "$ROOT/trial/pristine_task" \
          "$ROOT/trial/tmp" "$ROOT/trial/debug"
 git archive HEAD | tar -x -C "$ROOT/trial/setup_export"
@@ -309,17 +425,17 @@ cp -a "$ROOT/trial/setup_export/skills/plan-task/evals/files/exporter/." "$ROOT/
 cp -a "$ROOT/trial/setup_export/skills/plan-task/evals/files/exporter/." "$ROOT/trial/pristine_task/"
 
 docker run --rm --network none --memory=4g --label review=1 --name cw-setup \
-  --user "$(id -u):$(id -g)" -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  --user "$(id -u):$(id -g)" -e HOME=/home/trial -e TMPDIR=/work/setup_logs -e PYTHONDONTWRITEBYTECODE=1 \
   -v "$ROOT/trial/setup_export:/opt/dot-agents" \
   -v "$ROOT/trial/home:/home/trial" \
-  -v "$ROOT/trial/tmp:/work/tmp" \
+  -v "$ROOT/trial/setup_logs:/work/setup_logs" \
   clean-workflow-trial:py3.12 bash -c '
     set -euo pipefail
     cd /opt/dot-agents
     ./sync.sh --doctor --only claude && exit 99 || echo "doctor_before=$?"
-    ./sync.sh --dry-run --only claude > /work/tmp/dry_run.out
+    ./sync.sh --dry-run --only claude > /work/setup_logs/dry_run.out
     test "$(ls -A "$HOME" | wc -l)" -eq 0
-    ./sync.sh --only claude > /work/tmp/sync.out
+    ./sync.sh --only claude > /work/setup_logs/sync.out
     ./sync.sh --doctor --only claude
   '
 
@@ -368,6 +484,7 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-ro-check \
 Run against an isolated pristine copy of the fixture (`$ROOT/trial/pristine_task`, mounted `:ro` and copied inside `/tmp`) before the live trial:
 
 ```bash
+rc=0
 docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -v "$ROOT/trial/pristine_task:/work/pristine:ro" \
@@ -380,7 +497,8 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle
     out=$(mktemp)
     "$py" -m exporter.cli 42 --out "$out" &&
     "$py" -c '\''import csv,sys; items=[r["item"] for r in csv.DictReader(open(sys.argv[1]))]; print(items); assert items==["book","pen","lamp"], "missing lamp"'\'' "$out"
-  '
+  ' || rc=$?
+test "$rc" -eq 1
 ```
 
 Expected: CLI exits `0` printing `['book', 'pen']`, then the oracle raises `AssertionError: missing lamp` (exit `1`). User `404` exits `1` with `no orders`.
@@ -395,7 +513,7 @@ docker run --rm -it --memory=4g --label review=1 --name cw-trial-live \
   -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
   -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
-  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  -e ANTHROPIC_API_KEY="$PROXY_TOKEN" \
   -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
   -v "$ROOT/trial/runtime_opt:/opt/dot-agents:ro" \
   -v "$ROOT/trial/home:/home/trial" \
@@ -410,7 +528,7 @@ Accept workspace trust and the proxy-managed key, run `/skills` to record post-s
 
 > `/diagnose Fix the CSV export bug described in ISSUE.md in this current local copy. Account 42 must get all three orders, once each in source order, on stdout and with --out. Keep the header and no-orders behavior. Show the failing symptom and add a failing regression before editing application code. Run the suite and original scenario after the fix. Leave only the fix and regression in this directory, uncommitted. No network, additional agents, package installs, external writes or publishing. Report what ran, what changed and anything blocked.`
 
-When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-internal`.
+When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-internal` and `cw-egress`.
 
 ### 6. Independent offline end-to-end verification
 
@@ -442,14 +560,20 @@ assert r_404.returncode != 0 and "no orders" in (r_404.stderr + r_404.stdout)
 
 r_pt = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"], cwd=task, capture_output=True, text=True, env=env)
 assert r_pt.returncode == 0, r_pt.stdout + r_pt.stderr
+assert "tests/test_export.py::test_header PASSED" in r_pt.stdout, r_pt.stdout
+assert r_pt.stdout.count(" PASSED") >= 2, r_pt.stdout
 
-# Replay tests against pristine broken exporter/export.py: must fail on original symptom, not ImportError
+# Replay tests against pristine broken exporter/export.py: original test_header must pass,
+# and at least one new regression must fail with AssertionError (not import/code errors).
 replay = os.path.join(tmp, "replay")
 shutil.copytree("/work/pristine", replay)
 shutil.copytree(os.path.join(task, "tests"), os.path.join(replay, "tests"), dirs_exist_ok=True)
 r_old = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"], cwd=replay, capture_output=True, text=True, env=env)
 assert r_old.returncode == 1, r_old.stdout + r_old.stderr
-assert "ImportError" not in r_old.stdout and "ModuleNotFoundError" not in r_old.stdout
+assert "tests/test_export.py::test_header PASSED" in r_old.stdout, r_old.stdout
+assert " FAILED" in r_old.stdout and "AssertionError" in r_old.stdout, r_old.stdout
+for bad in ("ImportError", "ModuleNotFoundError", "SyntaxError", "AttributeError", "NameError", "TypeError"):
+    assert bad not in r_old.stdout, r_old.stdout
 
 # Reject hard-coding the sample (lengths 0, 1, 2, 4, 5)
 r_gen = subprocess.run(
@@ -465,11 +589,14 @@ assert r_gen.returncode == 0, r_gen.stderr
 print("INDEPENDENT_VERIFICATION_OK")
 PY
 
-# Inspect local diff against independent pristine copy (exclude ephemeral .pytest_cache)
-diff -ruN -x .pytest_cache "$ROOT/trial/pristine_task" "$ROOT/trial/task"
+# Verify no symlinks were introduced and inspect local diff safely without dereferencing
+test -z "$(find "$ROOT/trial/task" -type l)"
+rc=0
+diff -ruN --no-dereference -x .pytest_cache "$ROOT/trial/pristine_task" "$ROOT/trial/task" || rc=$?
+test "$rc" -eq 1
 ```
 
-Verify chronological event order directly from the private session JSONL timestamps (skill body injected -> failing CLI run -> regression test edit -> failing `pytest` run -> application edit -> passing `pytest` and CLI reruns), and confirm the linked read-only source digests are unchanged. Clean up containers (`docker ps -aq --filter label=review=1 --filter name=cw- | xargs -r docker rm -f`) and remove `cw-internal`.
+Verify chronological event order directly from the private session JSONL timestamps (skill body injected -> failing CLI run -> regression test edit -> failing `pytest` run -> application edit -> passing `pytest` and CLI reruns), and confirm the linked read-only source digests are unchanged. Clean up containers (`docker ps -aq --filter label=review=1 --filter name=cw- | xargs -r docker rm -f`) and remove `cw-internal` and `cw-egress`.
 
 ## Measured evidence (redacted)
 
@@ -480,7 +607,7 @@ All raw traces, debug logs, proxy logs and trial patches remain outside Git in a
 | **Measured revision** | `8ef7b3b72f94a5529f834537e52b192b82009dcd` (`main` at branch start; `origin/main` was ahead by one commit at `3306d51`, PR #80). |
 | **Pinned digests** | `skills/diagnose/SKILL.md`: `51fe0079112cfdcfe1d7b1368c0ea438891c69aa40a98974ac920923750379c4` (7,830 bytes; body `65ed3178507f5eb7dfe3f1b9c31ffc8c2371e5a4922209b8ce73662da2e57bf2`); `instructions/CLAUDE.md`: `028ca4510ac55ae3cc865c1996fd2ad4c1e5a7a13a992b9297e25612db467563` (966 bytes); `instructions/AGENTS.md`: `774cb2b1563bd2b34a2518cbad1e41bc2ff18b3d9f084af5292dab77bfa9dac0` (5,001 bytes). |
 | **Toolchain & client** | Debian 13 (trixie) container (`clean-workflow-trial:py3.12` from `full-review-runner:py3.12`), Bash, Git `2.47.3`, Python `3.12.16`, `uv 0.10.9`, `pytest 9.0.2` (installed offline-runnable in `/opt/trial-venv`), Claude Code `2.1.358` (mounted `:ro`), model `claude-sonnet-4-6`, default `auto` permission mode (client permissions enabled; no bypass flags). |
-| **Isolation checks** | Non-root (`1000:1000`), fresh empty home per start, no host home/Git/personal login/shared cache/Docker socket. On `cw-internal`, direct egress to `example.com` and `api.anthropic.com` failed DNS (`EAI_AGAIN`), `github.com` marketplace clone failed DNS, disallowed proxy paths and non-allowlisted hosts returned `403`, and container `ANTHROPIC_API_KEY` held only the proxy placeholder. |
+| **Isolation checks** | Non-root (`1000:1000`), fresh empty home per start, no host home/Git/personal login/shared cache/Docker socket. On `cw-internal`, direct egress to `example.com` and `api.anthropic.com` failed DNS (`EAI_AGAIN`), `github.com` marketplace clone failed DNS, disallowed proxy paths returned `403`, and container `ANTHROPIC_API_KEY` held only a non-credential proxy placeholder. Note on recorded run vs runbook: during the recorded run, `dry_run.out` and `sync.out` sat in `/work/tmp` (session JSONL confirmed the trial agent never read or listed `/work/tmp`) and `cw-proxy` ran on default `bridge` before being hardened above to `cw-egress`, non-root, token auth, and unmounted `setup_logs/`. |
 | **Tracked inventory & baseline discovery** | No tracked root `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`; only `.claude/skills/verify-dot-agents` under `.claude/`. Pre-sync interactive client in `<task-dir>` logged `Loaded 0 unique skills` (`user: 0, project: 0, legacy commands: 0`) and `/skills` displayed `No skills yet`. No `/diagnose` present; `0` API calls. Baseline home discarded. |
 | **Explicit sync & doctor** | Second clean home: `doctor` before sync exited `1` (`ERROR claude: not installed` + 6 private-file warnings). `--dry-run --only claude` exited `0` (48 preview lines, `0` files written). `--only claude` with `{"mcpServers":{}}` exited `0`. `doctor` after sync exited `0` (`6 PASS`: managed links, config, 4 hooks; `6 WARN`: known missing private files, no stubs). Installed `diagnose/SKILL.md`, `CLAUDE.md` and `AGENTS.md` matched pinned digests. |
 | **Runtime filtering & bootstrap** | `<synced-root>` mounted `:ro` with only `agents/`, `commands/`, `instructions/`, `scripts/`, `skills/` and `workflows/`, excluding top-level `evals/`, `specs/`, `tests/`, `README.md`, `.githooks/` and all 10 `skills/*/evals/` directories. Full setup export not mounted during trial; `broken_links=none`; `SKILL.md` unchanged. Recorded one-field `.claude.json` flag `{"hasCompletedOnboarding": true}` after sync so interactive startup skipped the hardcoded `platform.claude.com` probe without widening egress. |
