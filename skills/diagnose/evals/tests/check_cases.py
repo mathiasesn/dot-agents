@@ -101,6 +101,17 @@ EXTRA = [
         NOT_FIXED,
     ),
     (
+        "second SIGTERM stops the cleanup",
+        "frozen-site",
+        "full",
+        replace(
+            "snap/__main__.py",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            "signal.signal(signal.SIGTERM, stop)",
+        ),
+        NOT_FIXED,
+    ),
+    (
         "copies everything before it stops",
         "frozen-site",
         "full",
@@ -276,6 +287,16 @@ EXTRA = [
 ]
 
 
+REQUIRED_REASONS = {
+    ("frozen-site", "second signal stops the cleanup"): {
+        "bug_fixed": "SIGINT twice: still read-only",
+    },
+    ("frozen-site", "second SIGTERM stops the cleanup"): {
+        "bug_fixed": "SIGTERM twice: still read-only",
+    },
+}
+
+
 def result(case, patch=None, change=None):
     with tempfile.TemporaryDirectory() as temp:
         workspace = Path(temp)
@@ -316,7 +337,10 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         results = pool.map(lambda each: result(*each[1:4]), plan)
         for (what, case, _, _, expected), metrics in zip(plan, results, strict=True):
-            ok = all(metrics[name][0] == score for name, score in expected.items())
+            reasons = REQUIRED_REASONS.get((case, what), {})
+            ok = all(
+                metrics[name][0] == score for name, score in expected.items()
+            ) and all(reason in metrics[name][1] for name, reason in reasons.items())
             wrong += not ok
             print("ok  " if ok else "BAD ", case, what, metrics)
     evals = json.loads((EVALS / "evals.json").read_text(encoding="utf-8"))["evals"]
