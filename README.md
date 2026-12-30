@@ -410,7 +410,9 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
 link, or leads into another dot-agents checkout. It also refuses when a config or generated file it
-writes is a directory, or a link that leads to one, under a file or into a link loop.
+writes is not a regular file, such as a directory or `/dev/null`, or is a link that leads there,
+under a file or through a looping folder. A config link that is itself part of a loop, or points at
+one, is replaced by a regular file.
 
 ### Is it working?
 

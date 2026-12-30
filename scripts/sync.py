@@ -398,8 +398,9 @@ class Syncer:
             target = dst  # A loop resolves to one of its links, maybe not ours.
         if target.exists() and target.is_file() and target.read_text() == content:
             return
+        was = f" (was -> {dst.readlink()})" if target == dst and dst.is_symlink() else ""
         if self.dry_run:
-            self.log(f"  [dry-run] write {dst}")
+            self.log(f"  [dry-run] write {dst}{was}")
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists() and target.is_file():
@@ -418,7 +419,7 @@ class Syncer:
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
-        self.log(f"  write {dst}")
+        self.log(f"  write {dst}{was}")
 
     def write_json(self, dst: Path, data: dict):
         self.write_text(dst, json.dumps(data, indent=2) + "\n")
@@ -550,8 +551,9 @@ class Syncer:
             bad = next((p for p in reversed(target.parents) if dir_problem(p)), None)
             if bad:
                 blocked.append((path, path, f"linked under {bad}, which is {dir_problem(bad)}"))
-            elif os.path.isdir(target):
-                blocked.append((path, path, "a directory"))
+            elif os.path.exists(target) and not os.path.isfile(target):
+                what = "a directory" if os.path.isdir(target) else "not a regular file"
+                blocked.append((path, path, what))
         return blocked
 
     def _link(self, links: list[tuple[Path, Path]]):
