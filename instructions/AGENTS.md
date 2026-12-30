@@ -26,6 +26,10 @@ When the next step needs a shell check's result, run short checks in the foregro
 
 Give every wait loop a deadline. On the completion notification, read the result and continue without a user nudge; on failure or timeout, diagnose it or report the blocker. A completed check is never approval to push, post or re-request review by itself.
 
+# Testing and verification
+
+Run the tests for what you changed, once. For code changes, run the full suite once at the end (skip it for docs/copy-only edits or when impractical locally). Don't benchmark, compare old and new, or re-run passing tests unless I or an active skill/workflow asks (e.g. `/hillclimb`, `/orchestrate`, `/ship-spec`, `/full-review`, `REVIEW.md` live tests, or reproducing a review finding). For a hard-to-reproduce bug or a risky change like a migration, check as much as you need to.
+
 # Review findings
 
 Before reporting, fixing or replying to a review finding (your own, a subagent's or a PR comment), verify it against the actual code and reproduce it: run the failing path, write a quick script or test, or show the concrete input that triggers it. Report each finding as reproduced, not reproducible, or unverifiable, with what you ran. Drop or flag findings you could not reproduce. Never act on them as if they were confirmed.

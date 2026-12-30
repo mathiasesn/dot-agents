@@ -1,2 +1,3 @@
 @RTK.md
 Before you review code or launch review subagents (including the built-in /simplify and /code-review), read `~/.claude/REVIEW.md` and follow it.
+Default verification: run the tests for what you changed once, and for code changes run the full suite once at the end (skip it for docs/copy-only edits or when impractical locally). Don't benchmark, compare old and new, or re-run passing tests unless I or an active skill/workflow asks (e.g. `/hillclimb`, `/orchestrate`, `/ship-spec`, `/full-review`, `REVIEW.md` live tests, or reproducing a review finding). For a hard-to-reproduce bug or a risky change like a migration, check as much as you need to.
