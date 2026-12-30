@@ -4332,6 +4332,94 @@ class UiScreenshotHookTest(unittest.TestCase):
         self.assert_allowed(self.ASKS)
         self.assert_blocked(self.ASKS + " --head=feat/card")
 
+    def test_every_ui_file_type_counts(self):
+        for ext in ("vue", "svelte", "astro", "tsx", "jsx", "css", "scss", "sass", "less", "styl", "html", "htm"):
+            self.g("switch", "-q", "-C", "feat/card", "main")
+            self.commit(f"app/page.{ext}")
+            r = self.run_hook(self.ASKS)
+            self.assertEqual(r.returncode, 2, ext)
+            self.assertIn(f"app/page.{ext}", r.stderr)
+        for ext in ("a", "b", "c"):
+            self.commit(f"app/{ext}.css")
+        self.assertIn("and 1 more", self.run_hook(self.ASKS).stderr)
+
+    def test_finds_the_base_and_the_head(self):
+        self.commit("app/Card.vue")
+        self.g("update-ref", "refs/remotes/origin/pushed", "HEAD")
+        for ref in ("master", "HEAD"):
+            self.g("update-ref", "-d", "refs/remotes/origin/main" if ref == "master" else "refs/remotes/origin/master")
+            self.g("update-ref", f"refs/remotes/origin/{ref}", "main")
+            self.assert_blocked(self.ASKS)
+        self.g("switch", "-q", "main")
+        self.assert_blocked(self.ASKS + " --head pushed")
+        self.g("switch", "-q", "-C", "main", "feat/card")
+        self.g("update-ref", "refs/remotes/origin/HEAD", "HEAD")
+        self.g("mv", "app/Card.vue", "app/card.txt")
+        self.g("commit", "-q", "-m", "rename")
+        self.assert_blocked(self.ASKS)
+
+    def test_only_real_calls_count(self):
+        self.commit("app/Card.vue")
+        self.g("branch", "api-only", "main")
+        fill = "gh pr create --fill"
+        self.assert_blocked(
+            f"timeout -k 5 60s {fill}", f"if {fill}; then echo ok; fi", f"{{ {fill}; }}", f"({fill})", f"env A=1 command {fill}",
+            f"GH_TOKEN=$(gh auth token) {fill}", "gh -R acme/shop pr create --fill", "gh pr --repo=acme/shop create --fill",
+            f"bash -lc '{fill}'", f"echo \"`{fill}`\"", f"echo $((1<<2))\n{fill}", f"{fill} -R acme/other; {fill}", f"# don't\n{fill}", f"echo $'it\\'s'; {fill}",
+            f"gh pr create --dry-run --fill && {fill}", f"gh pr create --help; {fill}", f"gh pr create -H api-only -f; {fill}",
+            f"cat > x <<'E'\nit's\nE\n{fill}", f"{fill} 2>&1 | tail -1", f"cat x &>/dev/null; {fill}",
+        )
+        self.assert_allowed(
+            'grep -rnE "foo|gh pr create" .', 'git commit -m "docs: explain the hook (gh pr create)"',
+            "git commit -m 'docs: explain the `gh pr create` hook'", "git commit -m 'docs\n\ngh pr create asks'", "echo gh pr create",
+            "gh pr create-x", "gh pr list; echo create", f"# {fill}", f"cat > x <<'E'\n{fill}\nE", "gh pr create --web", "gh pr create -w",
+            "echo " + '"$(' * 2000 + " gh pr create",
+        )
+
+    def test_only_the_description_counts(self):
+        self.commit("app/Card.vue")
+        body, reason = self.dir / "body.md", "Screenshots: n/a, only types"
+        body.write_text(reason)
+        self.assert_blocked(
+            "gh pr create --title 'docs: screenshot n/a rule' --body x", f"git commit -m '{reason}' && {self.ASKS}",
+            f"git commit -F - <<'E' && gh pr create -t t -F {self.dir}/none.md\n{reason}\nE",
+            f"echo '![a](https://example.com/a.png)' && {self.ASKS}", self.CREATE + f"x --title --attach -m '{reason}'",
+        )
+        self.assert_allowed(
+            f"gh pr create -dF {body}", f"gh pr create -t t -F - <<'E'\n{reason}\nE", f"echo '{reason}' | gh pr create -t t -F -",
+            f"cat <<'E' | gh pr create -t t -F -\n{reason}\nE", f"gh pr create -t t -F - <<< '{reason}'",
+            f"B=$(mktemp -d)/b.md; cat > \"$B\" <<'E'\n{reason}\nE\ngh pr create -t t -F \"$B\"",
+            f"printf 'Adds a card.\\n{reason}\\n' > new.md && gh pr create -t t -F new.md",
+            f"BODY=\"$(cat <<'E'\nIt's.\n{reason}\nE\n)\"; gh pr create -t t -b \"$BODY\"",
+            f"export BODY='{reason}'; gh pr create -t t --body \"$BODY\"",
+        )
+        for cmd in (self.CREATE + f'"$(cat {body})"', f"B=$(cat {body}); " + self.CREATE + '"$B"', "gh pr create --fill",
+                    f"cat {body} | gh pr create -t t -F -"):
+            with self.subTest(cmd=cmd):
+                r = self.run_hook(cmd)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("The hook couldn't read", r.stderr)
+
+    def test_the_reason_is_on_the_same_line(self):
+        self.commit("app/Card.vue")
+        self.assert_blocked(*(self.CREATE + shlex.quote(body) for body in (
+            "Screenshots: n/a\n\nDeploy: none", "Screenshots: n/a\n\n**Merge danger:** two-way", "- Screenshots: NOT DONE\n- Tests: pass")))
+        self.assert_allowed(*(self.CREATE + shlex.quote(body) for body in (
+            "Screenshots: n/a — only types", "**Screenshots**: NOT DONE — needs a paid API", "Screenshots: `n/a`, `types.ts` only",
+            "## Screenshots\n\n- n/a: only types", '<video src="https://example.com/a.mp4"></video>')))
+
+    def test_a_subshell_keeps_its_directory(self):
+        self.commit("app/Card.vue")
+        (self.repo / "body.md").write_text("Screenshots: n/a, only types")
+        self.assert_allowed("(cd app && ls) && gh pr create -t t -F body.md", "x=$(cd app && ls); gh pr create -t t -F body.md")
+        self.assert_blocked(f"(cd {self.dir} && ls); {self.ASKS}", f"(cd app && {self.ASKS})")
+
+    def test_slow_git_does_not_block(self):
+        hook = "import subprocess as s, sys, ui_screenshot_hook as h\ndef slow(*a, **k): raise s.TimeoutExpired('git', 10)\ns.run = slow\nsys.exit(h.main())"
+        r = subprocess.run([sys.executable, "-B", "-c", hook], cwd=REPO / "scripts", env=clean_env(), capture_output=True, text=True, check=False,
+                           input=json.dumps({"cwd": str(self.repo), "tool_input": {"command": self.ASKS}}))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_unknown_change_warns_and_bad_input_passes(self):
         self.commit("app/Card.vue")
         self.assert_blocked(self.ASKS + " -R acme/shop")
