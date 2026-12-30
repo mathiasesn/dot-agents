@@ -15,6 +15,7 @@ The fields for SKILL.md's **Record the run** ("Step 2" and **Reviewers** are tha
   - Launched: `state` is its `status` (`ok`, `note`, `failed`); in the fallback, judge the reply the same way. No result for it: `launched`.
   - Left out: `"state": "skipped"` and a `reason`: `small-diff`, `untrusted-pr`, `fix-round`, `replayed-start`, `not-installed`, `not-logged-in`, `caller-left-out` or `other`.
   - `duration_s`, `cost_usd`: only when you observed them for that reviewer alone; never split a total or estimate.
+  - `model`, `effort` (`low`, `medium`, `high`, `xhigh` or `max`): launched reviewers only, copied from the workflow's `reviewerModels` (in the fallback, from what you passed to the Agent call). Never guess them; leave them out when you don't know.
 - `verify_failed`, `proof_check_failed`, `second_look_failed`: the workflow's `verifyFailed`, `proofCheckFailed`, `secondLookFailed` (fallback: true where **Reviewers** shows that ✗).
 - `semgrep`: from `semgrepFailed`: `failed` when it names an error, `skipped` when it says Semgrep was skipped or `security` was left out, `ok` when `security` finished and it is empty, else `unknown`. Suppressed Semgrep hits are not findings here.
 - `findings`: every merged finding, dropped ones included. `id`: its `n` (fallback: its verifier number). `number`: its number in the report, `null` for dropped. `raised_by`: its `raisedBy` as reviewer keys (any other name: `unknown`). `severity`, `bucket`, `verdict`, `regression`: the final values (`regression` is `unknown` if you have none, `verdict` is `UNVERIFIED` when the verifier failed).
@@ -23,8 +24,8 @@ An example with synthetic values:
 
 ```json
 {"caller": "standalone", "phase": "initial", "route": "small-other",
- "reviewers": {"ocr": {"state": "skipped", "reason": "small-diff"}, "code-review": {"state": "ok"}, "security": {"state": "failed"},
-   "context": {"state": "ok", "duration_s": 12.5}, "live": {"state": "note"}, "codex": {"state": "skipped", "reason": "not-logged-in"}},
+ "reviewers": {"ocr": {"state": "skipped", "reason": "small-diff"}, "code-review": {"state": "ok", "model": "sonnet", "effort": "high"}, "security": {"state": "failed", "model": "sonnet", "effort": "high"},
+   "context": {"state": "ok", "model": "opus", "effort": "medium", "duration_s": 12.5}, "live": {"state": "note", "model": "sonnet", "effort": "high"}, "codex": {"state": "skipped", "reason": "not-logged-in"}},
  "verify_failed": false, "proof_check_failed": false, "second_look_failed": false, "semgrep": "unknown",
  "findings": [
    {"id": 2, "number": 1, "raised_by": ["code-review", "context"], "severity": "high", "bucket": "main", "verdict": "PROVEN", "regression": "yes"},
@@ -43,5 +44,6 @@ python3 -I ~/.claude/skills/full-review/scripts/contributions.py report --runs "
 ```
 
 - Read the **Limits** at the end of the output together with the numbers.
+- **By reviewer model and effort** compares models; `unknown` means not recorded.
 - Records live in the scratchpad and expire with it. Nothing finds them or any log automatically.
 - Running it on a real decision log, or sharing its output, needs the user's permission.

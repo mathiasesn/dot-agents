@@ -17,8 +17,9 @@ const pipeline = (items, ...stages) => Promise.all(items.map(async (it, i) => { 
 // installed = false: the review-* agent types do not exist on this machine.
 // early(label, tries) answers before the built-in reviewer replies; undefined falls through.
 async function runWf(handler, args = baseArgs, installed = true, early = () => undefined) {
-  const types = [], calls = [], tries = {}, prompts = {}
+  const types = [], calls = [], tries = {}, prompts = {}, pins = []
   const agent = async (prompt, o) => {
+    pins.push({ label: o.label, agentType: o.agentType, model: o.model, effort: o.effort })
     if (!installed && o.agentType !== 'general-purpose') throw new Error(`agent({agentType}): agent type '${o.agentType}' not found. Available agents: general-purpose`)
     calls.push(o.label)
     tries[o.label] = (tries[o.label] || 0) + 1
@@ -36,7 +37,7 @@ async function runWf(handler, args = baseArgs, installed = true, early = () => u
   const out = await body(agent, parallel, pipeline, () => {}, () => {}, args)
   // Checked here, not in agent(): the workflow catches and retries anything agent() throws
   for (const [label, got, want] of types) assert.equal(got, want, `${label}: slim type first, general-purpose on retry`)
-  return { out, calls, tries, prompts, by: Object.fromEntries(out.findings.map(f => [f.n, f])) }
+  return { out, calls, tries, prompts, pins, by: Object.fromEntries(out.findings.map(f => [f.n, f])) }
 }
 const unexpected = l => { throw new Error('unexpected ' + l) }
 
@@ -257,6 +258,35 @@ for (const [recovers, want] of [[true, 'NO FINDINGS'], [false, 'REVIEWER FAILED:
 await assert.rejects(runWf(l => (l === 'merge' ? null : unexpected(l))), /merge agent failed twice/)
 await assert.rejects(runWf(unexpected, {}), /missing args/)
 await assert.rejects(runWf(unexpected, { ...baseArgs, skillDir: undefined }), /missing args skillDir/)
+
+// Model and effort by role. Only the boolean true moves the live tester to Opus
+const OPUS = { model: 'opus', effort: 'medium' }, SONNET = { model: 'sonnet', effort: 'high' }
+for (const [extra, live] of [[{}, SONNET], [{ liveUi: false }, SONNET], [{ liveUi: 'yes' }, SONNET], [{ liveUi: 1 }, SONNET], [{ liveUi: 'true' }, SONNET], [{ liveUi: true }, OPUS]]) {
+  const want = { 'review:ocr': SONNET, 'review:code-review': SONNET, 'review:security': SONNET, 'review:live': live, 'review:context': OPUS, 'review:codex': SONNET,
+    merge: OPUS, 'verify:1': SONNET, 'second-look:1': OPUS, 'proof-check:1': SONNET }
+  // Every call fails once, so the general-purpose retry is checked; then again without the review-* types
+  for (const [installed, early] of [[true, (l, t) => { if (t === 1) throw new Error('529 overloaded') }], [false]]) {
+    const { out, pins } = await runWf(l => {
+      if (l === 'merge') return merged([F('high', 'a.py', true)])
+      if (l === 'verify:1') return res([1, 'UNVERIFIED', 'x'])
+      if (l === 'second-look:1') return res([1, 'PROVEN', 'p', '/p.sh', true, 'yes'])
+      if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+      unexpected(l)
+    }, { ...baseArgs, ...extra }, installed, early)
+    const pin = (label, p) => `${JSON.stringify(extra)} ${label} ${p?.model}/${p?.effort}`
+    for (const p of pins) assert.equal(pin(p.label, p), pin(p.label, want[p.label]))
+    assert.deepEqual([...new Set(pins.map(p => p.label))].sort(), Object.keys(want).sort())
+    assert.deepEqual(out.reviewerModels, { ocr: SONNET, 'code-review': SONNET, security: SONNET, live, context: OPUS, codex: SONNET }, `reviewerModels ${JSON.stringify(extra)}`)
+  }
+}
+
+// reviewerModels is what was dispatched: only the launched reviewers, whatever the merger claims
+{
+  const claim = { model: 'haiku', effort: 'low' }
+  const { out } = await runWf(l => (l === 'merge' ? { ...merged([]), ...claim, reviewers: ['context', 'ocr'].map(key => ({ key, status: 'ok', ...claim })), reviewerModels: { context: claim, ocr: claim } } : unexpected(l)),
+    { ...baseArgs, liveUi: true, reviewers: ['context', 'live'].map(key => ({ key, prompt: key })) })
+  assert.deepEqual(out.reviewerModels, { context: OPUS, live: OPUS })
+}
 
 // ---- scripts/contributions.py, run as a subprocess on synthetic input only
 const CLI = fileURLToPath(new URL('../scripts/contributions.py', import.meta.url))
@@ -765,5 +795,120 @@ const decision = (refs, verdict, over = {}) => ({ sources: ['context'], severity
   assert.equal(cli(['report', '--decisions', put(''), '--decisions', put('')]).status, 2, 'a second log is refused, not dropped')
   assert.equal(cli(['record', '--dir', dir()], JSON.stringify(input({ reviewers: { ...states(), [CANARY]: { state: 'ok' } } }))).status, 1, 'unknown reviewer key')
   summary(report([run.path], jsonl([true, 1.5, '1'].map(number => decision([{ run_id: run.id, number }], 'applied')))), { 'Unresolved references': 3 })
+}
+
+// Optional model and effort per reviewer: validated on the way in and again from a stored file
+{
+  const on = entry => input({ reviewers: states({ context: entry }) })
+  const stores = entry => assert.deepEqual(record(on(entry)).data.reviewers.context, entry)
+  for (const state of ['ok', 'note', 'failed', 'launched']) stores({ state, model: 'claude-opus-5-6', effort: 'medium' })
+  for (const model of ['opus', 'sonnet', 'a.b_c-1', 'a'.repeat(64)]) stores({ state: 'ok', model })
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) stores({ state: 'ok', effort })
+
+  const bad = dir()
+  for (const [field, value, state = 'ok'] of [
+    ...['Opus', CANARY, 'claude opus', '', 'a'.repeat(65), 'opus\n', null, 1, ['opus']].map(v => ['model', v]),
+    ...['Medium', CANARY, 'minimal', '', 'high\n', null, 1, ['high']].map(v => ['effort', v]),
+    ['model', 'opus', 'skipped'], ['effort', 'medium', 'skipped'],
+  ]) {
+    const r = cli(['record', '--dir', bad], JSON.stringify(on({ state, [field]: value })))
+    const label = `${state} ${field} ${JSON.stringify(value)}`
+    assert.equal(r.status, 1, `${label}: ${r.stdout}`)
+    assert.match(r.stderr, new RegExp(`invalid field: ${field}$`, 'm'), label)
+    assert.deepEqual(readdirSync(bad), [], label)
+  }
+
+  const { data } = record(on({ state: 'ok' }))
+  const stored = entry => put(JSON.stringify({ ...data, reviewers: { ...data.reviewers, context: entry } }))
+  const broken = [{ state: 'ok', model: 'Opus' }, { state: 'ok', model: CANARY }, { state: 'ok', model: null }, { state: 'ok', effort: 'extreme' },
+    ...['skipped', 'unobserved'].flatMap(state => [{ state, model: 'opus' }, { state, effort: 'medium' }])]
+  for (const entry of broken) summary(report([stored(entry)]), { Runs: 0, 'Malformed records': 1 }, JSON.stringify(entry))
+}
+
+// The by-model table of each cohort, in report order (null: no table), rows as "cell|cell|..."
+const BY_MODEL = ['Reviewer', 'Model', 'Effort', 'Attempted', 'Completed', 'Reported', 'Verified', 'Unique verified', 'Refuted', 'Runtime (s)', 'Cost (USD)']
+const byModel = text => blocks(text).filter(b => /^## (Primary|Later round|Unknown phase) /.test(b)).map(b => {
+  const [before, after] = b.split('\n### By reviewer model and effort\n')
+  if (after === undefined) return null
+  assert.match(before, /^### Unique verified by severity$/m, 'the table comes after the existing ones')
+  const rows = tables(after)[0]
+  assert.deepEqual(Object.keys(rows[0]), BY_MODEL)
+  return rows.map(r => Object.values(r).join('|'))
+})
+const skip = { state: 'skipped', reason: 'other' }
+const only = over => ({ ...Object.fromEntries(SIX.map(k => [k, skip])), ...over })
+const dropped = { number: null, bucket: 'dropped', verdict: 'REFUTED', regression: 'unknown' }
+
+// One legacy run and two live testers on different models in one cohort: each row counts only its own runs
+{
+  const run = (context, live, findings) => record(input({ reviewers: only({ context: { state: 'ok', ...context }, live: { state: 'ok', ...live } }), findings })).path
+  const by = (id, ...raised_by) => finding(id, { raised_by })
+  const no = id => finding(id, { ...dropped, raised_by: ['live'] })
+  const legacy = run({}, { duration_s: 100, cost_usd: 4 }, [by(1, 'live')])
+  const sonnet = run(OPUS, { ...SONNET, duration_s: 10, cost_usd: 0.25 }, [by(1, 'live', 'context'), no(2), no(3)])
+  const opus = run(OPUS, { ...OPUS, duration_s: 30.5, cost_usd: 1.5 }, [by(1, 'live'), by(2, 'live'), by(3, 'live'), by(4, 'live', 'context'), no(5)])
+  const rows = [
+    'context|opus|medium|2|2|2|2|0|0|unknown (0/2)|unknown (0/2)',
+    'context|unknown|unknown|1|1|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'live|opus|medium|1|1|5|4|3|1|30.5 (1/1)|1.5 (1/1)',
+    'live|sonnet|high|1|1|3|1|0|2|10 (1/1)|0.25 (1/1)',
+    'live|unknown|unknown|1|1|1|1|1|0|100 (1/1)|4 (1/1)',
+  ]
+  const text = report([legacy, sonnet, opus])
+  assert.deepEqual(byModel(text), [rows])
+  const [c] = cohorts(text)
+  assert.equal(c.runs, 3)
+  counts(c.reviewer('live'), { Attempted: 3, Reported: 9, 'Unique verified': 4, Refuted: 3 }) // the existing table still counts all three
+
+  // A cohort where nothing records either field has no table, beside one that has it
+  const elsewhere = record(input({ caller: 'ship' })).path
+  assert.deepEqual(byModel(report([legacy, sonnet, opus, elsewhere])), [null, rows])
+  assert.doesNotMatch(report([legacy, elsewhere]), /By reviewer model and effort/)
+}
+
+// Attempted entries of every state, either field alone, sums over the runs of a row, and the row order
+{
+  const run = (ocr, live, findings = []) => record(input({ verify_failed: true, reviewers: only({ ocr: { state: 'ok', ...ocr }, live }), findings })).path
+  const paths = [
+    run({}, { state: 'ok', ...OPUS, duration_s: 12.5 }, [finding(1, { raised_by: ['live'] }), finding(2, { raised_by: ['live', 'ocr'] })]),
+    run({ model: 'sonnet' }, { state: 'note', ...OPUS }, [finding(1, { ...dropped, raised_by: ['live'] })]),
+    run({ model: 'claude-opus-5-6' }, { state: 'failed', model: 'opus', effort: 'low', duration_s: 3 }, [finding(1, { raised_by: ['live'] })]),
+    run({ effort: 'high' }, { state: 'launched', model: 'opus' }),
+  ]
+  assert.deepEqual(byModel(report(paths)), [[
+    'ocr|claude-opus-5-6|unknown|1|1|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'ocr|sonnet|unknown|1|1|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'ocr|unknown|high|1|1|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'ocr|unknown|unknown|1|1|1|1|0|0|unknown (0/1)|unknown (0/1)',
+    'live|opus|low|1|0|0|0|0|0|3 (1/1)|unknown (0/1)',
+    'live|opus|medium|2|2|3|2|1|1|12.5 (1/2)|unknown (0/2)',
+    'live|opus|unknown|1|0|0|0|0|0|unknown (0/1)|unknown (0/1)',
+  ]])
+  // One field on one reviewer is enough for the table
+  for (const one of [{ model: 'opus' }, { effort: 'low' }]) {
+    assert.equal(byModel(report([record(input({ reviewers: states({ ocr: { state: 'ok', ...one } }) })).path]))[0]?.length, 6, JSON.stringify(one))
+  }
+}
+
+// End to end: the workflow's reviewerModels mapped into the record comes out in the report
+{
+  const { out } = await runWf(l => {
+    if (l === 'merge') return { ...merged([F('medium', 'a.py', true, ['live']), F('medium', 'b.py', true, ['context'])]),
+      reviewers: [{ key: 'context', status: 'ok' }, { key: 'code-review', status: 'ok' }, { key: 'security', status: 'failed' }, { key: 'live', status: 'ok' }] }
+    if (l === 'verify:1') return res([1, 'PROVEN', 'p', '/p/1.sh', true, 'yes'], [2, 'REFUTED', 'nope'])
+    if (l === 'proof-check:1') return res([1, 'UPHELD', 'ok'])
+    unexpected(l)
+  }, { ...baseArgs, liveUi: true, reviewers: ['context', 'code-review', 'security', 'live'].map(key => ({ key, prompt: key })) }, true, l => {
+    if (l === 'review:security') throw new Error('boom')
+    if (l === 'review:live') return 'NO FINDINGS'
+  })
+  const findings = out.findings.map(f => ({ ...f, id: f.n, number: f.bucket === 'dropped' ? null : f.n, raised_by: f.raisedBy }))
+  const launched = Object.fromEntries(out.reviewers.map(r => [r.key, { state: r.status, ...out.reviewerModels[r.key] }]))
+  assert.deepEqual(byModel(report([record(input({ reviewers: only(launched), findings })).path])), [[
+    'code-review|sonnet|high|1|1|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'security|sonnet|high|1|0|0|0|0|0|unknown (0/1)|unknown (0/1)',
+    'context|opus|medium|1|1|1|0|0|1|unknown (0/1)|unknown (0/1)',
+    'live|opus|medium|1|1|1|1|1|0|unknown (0/1)|unknown (0/1)',
+  ]])
 }
 console.log('OK')
