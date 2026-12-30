@@ -241,6 +241,12 @@ def check(rec, what, expected, actual):
     rec["observations"].append({"check": what, "expected": expected, "actual": actual, "ok": expected == actual})
 
 
+def detail(rec, what):
+    values = [json.dumps(next(o[k] for o in rec["observations"] if o["check"] == what and not o["ok"]))
+              for k in ("expected", "actual")]
+    return " (expected {}, got {})".format(*(v if len(v) <= 500 else v[:500] + "... cut" for v in values))
+
+
 def failed(rec):
     return [o["check"] for o in rec["observations"] if not o["ok"]]
 
@@ -800,6 +806,7 @@ def main():
     verdicts = {i: verdict(i) for i in IDS}
     code = 1 if broken else 2 if blocked or set(verdicts.values()) != {"works"} else 0
     overall = ["works", "broken", "blocked, not tested"][code]
+    leaks = []
     if run_dir:
         report = {
             "verdict": overall, "exit": code, "blocked": blocked, "source": SOURCE, "features": verdicts,
@@ -822,7 +829,7 @@ def main():
         print(f"{ident:10} {result}")
     for rec in STEPS:
         for what in failed(rec):
-            print(f"FAIL {label_of(rec)}: {what}")
+            print(f"FAIL {label_of(rec)}: {what}{'' if leaks else detail(rec, what)}")
     warned = dict.fromkeys(label_of(r) for r in STEPS if r.get("lines", {}).get("warning"))
     if warned:
         print(f"WARNING ./sync.sh printed warnings, see Evidence in SKILL.md: {', '.join(warned)}")
