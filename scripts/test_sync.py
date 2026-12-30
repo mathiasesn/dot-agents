@@ -4483,6 +4483,9 @@ class HookTest(unittest.TestCase):
     def test_check_skillevaluator(self):
         for folder in ("scripts", "commands", "agents", "instructions", "workflows"):
             (self.repo / folder).mkdir()
+        workflows = self.repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        shutil.copy2(REPO / ".github" / "workflows" / "check.yml", workflows)
         shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
         (self.repo / "README.md").write_text("# Demo\n")
         (self.repo / "instructions/AGENTS.md").write_text("See ~/.claude/skills/visible/SKILL.md\n")
@@ -4546,6 +4549,13 @@ class HookTest(unittest.TestCase):
         for first, rc in (("fix: a thing", 0), ("on internal-host-3", 1)):
             msg.write_text(f"{first}\n{scissors}\n-internal-host-3\n")
             self.assertEqual(self.hook("commit-msg", str(msg)), rc)
+
+
+
+def load_tests(_loader, classes, _pattern):
+    """SHARD=2/4 runs every fourth test, starting with the second. Default: all."""
+    part, parts = map(int, os.environ.get("SHARD", "1/1").split("/"))
+    return unittest.TestSuite([test for tests in classes for test in tests][part - 1::parts])
 
 
 if __name__ == "__main__":
