@@ -59,7 +59,7 @@ Use existing evidence only where explicitly linked.
   - [PR #82](https://github.com/mathiasesn/dot-agents/pull/82) added `model` and `effort` fields on launched reviewers (`validate`, `cohort_lines`). Record them when supplied, otherwise `unknown`. Remember the script's own caveat: model/effort rows are not like-for-like (`live` runs Opus only on web UI / browser checks and Sonnet otherwise; labels like `opus` and `sonnet` cover every underlying version; `codex` names the relay agent).
   - `load_runs` counts identical repeated `run_id` files once (`Replayed runs`) and excludes conflicting copies (`Conflicts`).
   - `resolve` and `decision_lines` link known references **only** on `(run_id, number)`. Never guess links from titles, dates, file paths, or a nearby PR number.
-  - Never search private files or run `contributions.py` on a real decision log without the user's explicit permission.
+  - Do not search private files or run `contributions.py` on a real decision log for this study; use only redacted summaries explicitly supplied by the user.
 - **Do not run `skills/learn-from-prs/scripts/dump.sh`.** It dumps personal PR discussion text without sufficient decision or commit lineage.
 
 ## Matching and comparison rules
@@ -144,13 +144,15 @@ Allowed values: `source` ∈ `incoming | self_review`; `optional_label` ∈ `non
 | Category | Old | New | Mixed / unknown / customized | Notes |
 | --- | --- | --- | --- | --- |
 | Supplied redacted PRs | | | | |
-| No initial actionable feedback | | | | |
 | Excluded from primary (wrong policy class) | | | | |
-| Separate strata (internal-only, small-nit-only, exceptions, no-opportunity) | | | | |
+| No initial actionable feedback | | | | |
+| Separate strata (internal-only, overlap, small-nit-only, exceptions, no-opportunity) | | | | |
 | Primary-eligible PRs (merged) | | | | |
 | Primary-eligible PRs (open at cutoff / closed-unmerged) | | | | |
 | Matched 1:1 complete pairs (merged) | | | | |
-| Unmatched primary-eligible PRs | | | | |
+| Unmatched primary-eligible PRs (merged) | | | | |
+
+Reconciliation rule (mutually exclusive): assign each supplied PR to the first matching bucket — (1) wrong policy class (`mixed`/`unknown`/`customized`), (2) no initial actionable feedback, (3) separate strata (`internal_only`, `overlap`, `small_nit_only`, `exception_only`, `no_opportunity`), (4) primary-eligible non-merged (`open` or `closed_unmerged`), (5) primary-eligible `merged` — so those five buckets sum identically to `Supplied redacted PRs`, and `Primary-eligible PRs (merged)` splits cleanly into `Matched 1:1 complete pairs (merged)` + `Unmatched primary-eligible PRs (merged)`.
 
 ### 5. Five-outcome summary and recommendation
 
@@ -165,7 +167,7 @@ Allowed values: `source` ∈ `incoming | self_review`; `optional_label` ∈ `non
 | Follow-up findings: affected / assessable low-value fixes | | | | |
 
 - **Open PRs at cutoff / closed-unmerged PRs (reported separately):**
-- **Separate strata summary (internal low/nit, overlap, small nits, exceptions):**
+- **Separate strata summary (internal low/nit, overlap, small nits, exceptions, no-opportunity):**
 - **Recommendation:** `retain default` / `investigate narrower default` / `insufficient evidence` — one-line rationale and limitations.
 
 ## Worked synthetic comparison (fictional example)
@@ -223,7 +225,7 @@ Constant/empty columns (`project_key: proj-demo`, `review_route`, `reviewer_mode
 | **Duplicate feedback** | Ignore duplicate deliveries and duplicate threads. Multiple comments awaiting one author response count as **one** incoming batch; multiple threads pointing to one root cause count as **one** cause. |
 | **Missing head after rewrite** | If a force-push or rebase leaves reviewed heads unrecoverable or commit ordering ambiguous, record `commits_after_review = unknown`. Do not reconstruct counts from author timestamps alone. |
 | **Mixed policy** | If a PR ran rounds under both `97b53e6^` and `97b53e6`, label `policy = mixed`. Exclude it from the primary `old` vs `new` comparison and keep it visible in the reconciliation table. |
-| **Declined fix** | Under `old`, a user declining an asked optional item stays in the `old` primary arm as normal. Under `new`, keep the PR in the `new` arm (intention-to-treat) and mark `policy_deviation = yes`. |
+| **Declined fix** | Keep the PR in its policy arm (intention-to-treat). Under `old`, declining an asked optional item (`eligible_old` ∈ {`ask_recommend_fix`, `ask_recommend_defer`, `ask`}) stays in the `old` arm (primary arm when primary-eligible) as normal (`policy_deviation = no`), while declining an `eligible_old = auto_fix` item (e.g., a small true nit) sets `policy_deviation = yes`. Under `new`, mark `policy_deviation = yes` **only** when the declined item had `eligible_new = auto_fix`; declining or deferring an item that hit an **ask** exception or one of the three deferral reasons (`eligible_new` ∈ {`ask`, `ask_recommend_defer`}) follows `new` (`policy_deviation = no`). |
 | **Open PR at cutoff** | Record `endpoint_status = open` and age at cutoff separately. Exclude from merged time-to-merge and merged paired comparisons (partial exposure is not a completed outcome). |
 | **Closed-unmerged PR** | Record `endpoint_status = closed_unmerged` and duration to closure separately. Exclude from merged comparisons. |
 | **Skipped self-review** | A skipped self-review (e.g., wording-only row in step 3.2 or unexecuted check) does **not** imply zero defects. Recording `0` follow-up defects requires observed follow-up coverage; otherwise record missing coverage / `unknown`. |
