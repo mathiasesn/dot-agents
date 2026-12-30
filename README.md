@@ -411,8 +411,9 @@ Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<tim
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
 link, or leads into another dot-agents checkout. It also refuses when a config or generated file it
 writes is not a regular file, such as a directory or `/dev/null`, or is a link that leads there,
-under a file or through a looping folder. A config link that is itself part of a loop, or points at
-one, is replaced by a regular file.
+under a file or through a looping folder. The same goes for a locked or read-only folder that it would
+have to read or write in; one that is already up to date is fine. A config link that is itself part of
+a loop, or points at one, is replaced by a regular file.
 
 ### Is it working?
 
