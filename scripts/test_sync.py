@@ -372,6 +372,24 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "antigravity")
         self.assertEqual(json.loads(config.read_text()), {"entries": [{"path": "~/mine"}]})
 
+    def test_old_link_target_that_is_not_utf8(self):
+        name = os.fsdecode(b"caf\xe9")
+        settings = self.home / ".claude" / "settings.json"
+        skill = self.home / ".claude" / "skills" / "handoff"
+        skill.parent.mkdir(parents=True)
+        try:
+            (settings.parent / name).symlink_to(settings.name)
+        except OSError:
+            self.skipTest("this disk refuses names that are not UTF-8")
+        settings.symlink_to(name)
+        skill.symlink_to(name)
+        env = {"PYTHONIOENCODING": "utf-8:strict"}
+        for args in (("--dry-run",), ()):
+            out = self.sync(*args, "--only", "claude", env=env).stdout
+            self.assertIn(f"write {settings} (was -> caf?)", out)
+            self.assertIn(f"{skill} (was -> caf?)", out)
+            self.assertIn("Done.", out)
+
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
         codex.mkdir()
