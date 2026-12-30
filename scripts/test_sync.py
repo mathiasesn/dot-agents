@@ -4487,6 +4487,9 @@ class HookTest(unittest.TestCase):
         workflows.mkdir(parents=True)
         shutil.copy2(REPO / ".github" / "workflows" / "check.yml", workflows)
         shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
+        orch = "skills/orchestrate/scripts/orch.sh"
+        (self.repo / orch).parent.mkdir(parents=True)
+        shutil.copy2(REPO / orch, self.repo / orch)
         (self.repo / "README.md").write_text("# Demo\n")
         (self.repo / "instructions/AGENTS.md").write_text("See ~/.claude/skills/visible/SKILL.md\n")
         for name in (".hidden", "visible", ".fixtures/nested"):
