@@ -599,6 +599,20 @@ class Syncer:
             and any(Path(os.readlink(dst)) == root / src.relative_to(REPO) for root in old_roots)
         )
 
+    def check_pi_links(self):
+        """Stop a real sync before any harness writes when it can't tell if the Pi checkout moved."""
+        try:
+            for links in self.dir_links("pi").values():
+                for dst, _ in links:
+                    self._can_inspect(dst)
+            old_roots = self.pi_old_roots(set())
+            for dst, src in self.file_links("pi"):
+                if self.pi_relocated(dst, src, old_roots):
+                    raise_denied(dst)
+        except PermissionError as e:
+            print(f"error: {e.filename}: cannot read: {e}", file=sys.stderr)
+            raise SystemExit(1) from None
+
     @staticmethod
     def harness_mcp(harness: str, servers: dict) -> dict:
         if harness == "antigravity":
@@ -911,10 +925,6 @@ class Syncer:
         pdir = self.pi_dir()
         denied: set[Path] = set()
         old_roots = self.pi_old_roots(denied)
-        if not self.dry_run:
-            for dst, src in self.file_links("pi"):
-                if self.pi_relocated(dst, src, old_roots):
-                    raise_denied(dst)
         for d, links in self.dir_links("pi").items():
             self._link([(dst, src) for dst, src in links if dst not in denied])
             self._prune_links(d)
@@ -925,7 +935,9 @@ class Syncer:
             if self.pi_relocated(dst, src, old_roots):
                 self.ensure_symlink(dst, src)
             elif dst.exists() or dst.is_symlink():
-                if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
+                if denied and self._is_broken_link(dst):
+                    self.log(f"  skip {dst} (cannot tell whether dot-agents manages it: old checkout is locked)")
+                elif not (dst.is_symlink() and Path(os.readlink(dst)) == src):
                     self.log(f"  skip {dst} (exists, not managed by dot-agents)")
             else:
                 self.ensure_symlink(dst, src)
@@ -1596,6 +1608,8 @@ def main():
         print(line, file=sys.stderr)
     if blocked and not args.dry_run:
         raise SystemExit(1)
+    if "pi" in targets and not args.dry_run:
+        syncer.check_pi_links()
 
     if not args.dry_run and (REPO / ".git").exists():
         setup_git()

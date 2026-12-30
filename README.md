@@ -413,7 +413,10 @@ link, or leads into another dot-agents checkout.
 
 ### Is it working?
 
-`--dry-run` previews the writes sync proposes. `--doctor` checks whether what is installed
+`--dry-run` previews the writes sync proposes. It warns about a path it may not read, skips the
+work that depends on it and still exits 0; a real sync may stop there with an error.
+
+`--doctor` checks whether what is installed
 works: the linked and generated files, the config sync manages, Claude Code's hooks and their
 scripts, and the [private files](#-before-you-use-it) some workflows need. It checks all five
 harnesses, or those in `--only`, honoring `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
