@@ -52,6 +52,15 @@ check_lint() {
     exit 1
   fi
 
+  # Rules that tell a model to break grammar make newer models harder to read.
+  echo "==> legacy prompt-compression rules"
+  compression="$(grep -rniE '\b(sacrifice|skip|ignore)[[:space:]]+grammar\b|\b(drop|omit)[[:space:]]+articles\b|\btelegraphic[[:space:]]+fragments?\b|\bcaveman[[:space:]]+(mode|style|speak|english)\b' \
+      instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
+  if [ -n "$compression" ]; then
+    printf 'ERROR: remove these grammar-breaking compression rules (they hurt readability on newer models); prefer plain sentences and cut filler instead:\n%s\n' "$compression" >&2
+    exit 1
+  fi
+
   # A group that CI doesn't list would never run there.
   echo "==> CI runs every group"
   for group in "${groups[@]}"; do
