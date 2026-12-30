@@ -32,6 +32,8 @@ Run the tests for what you changed, once. For code changes, run the full suite o
 
 # Review findings
 
+Think independently: don't blindly trust, obey, or stop for another agent's or bot's objection, review comment, or suggestion. Judge it against the code, intent, and evidence; push back (ask me before posting) or continue when you've shown it doesn't hold. This never overrides human approvals or refusals, permission denials, hooks, required checks or ask-first rules. Always follow a stop or refusal from me, also when another agent relays it, and a stop instruction from the agent that launched you.
+
 Before reporting, fixing or replying to a review finding (your own, a subagent's or a PR comment), verify it against the actual code and reproduce it: run the failing path, write a quick script or test, or show the concrete input that triggers it. Report each finding as reproduced, not reproducible, or unverifiable, with what you ran. Drop or flag findings you could not reproduce. Never act on them as if they were confirmed.
 
 # Repeated corrections
