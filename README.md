@@ -410,7 +410,12 @@ pulling. Don't link that home to the scratch copy or copy its settings or marker
 Any real file or directory that sync replaces goes to `~/.dot-agents-backup/<timestamp>/` first
 (paths outside `~` go under `_abs/`). A replaced symlink is logged with its old target.
 Sync refuses to write anything when a directory it manages is a file, is a dangling or looping
-link, or leads into another dot-agents checkout.
+link, or leads into another dot-agents checkout. It also refuses when a config or generated file it
+writes is not a regular file, such as a directory or `/dev/null`, or is a link that leads there,
+under a file or through a looping folder. The same goes for a locked or read-only folder that it would
+have to read or write in; one that is already up to date is fine. Sync also refuses when it can't make
+a backup, for example because `~/.dot-agents-backup` is a broken link. A config link that is itself
+part of a loop, or points at one, is replaced by a regular file.
 
 It also refuses when a generated Antigravity folder or file under
 `~/.gemini/config/plugins/dot-agents/` leads into this checkout or cannot be read, or when cleaning

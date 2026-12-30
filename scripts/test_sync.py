@@ -66,6 +66,21 @@ def fake_git(directory, option, code):
     git.chmod(0o755)
 
 
+def python_3_9(test):
+    python = shutil.which("python3.9")
+    try:
+        if python and subprocess.run([python, "-V"], capture_output=True, check=False).returncode:
+            python = None  # A pyenv shim for a version that is not active.
+    except OSError:
+        python = None
+    if not python and shutil.which("uv"):
+        python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
+                                capture_output=True, text=True, check=False).stdout.strip()
+    if not python:
+        test.skipTest("no Python 3.9")
+    return python
+
+
 class SyncTest(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp())
@@ -81,14 +96,14 @@ class SyncTest(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
-    def sync(self, *args, env=None, ok=True, cwd=None, script=None, timeout=None):
+    def sync(self, *args, env=None, ok=True, cwd=None, script=None, timeout=None, python=None):
         e = {k: v for k, v in os.environ.items()
              if not k.startswith("GIT_")
              and k not in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")}
         e.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         e.update(env or {})
         r = subprocess.run(
-            [sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
+            [python or sys.executable, str(script or self.repo / "scripts" / "sync.py"), *args],
             env=e, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout,
         )
         if ok:
@@ -290,11 +305,92 @@ class SyncTest(unittest.TestCase):
     def test_preview_continues_past_looped_parent(self):
         codex = self.home / ".codex"
         codex.mkdir()
-        (codex / "skills").symlink_to("skills")
+        skills = codex / "skills"
+        skills.symlink_to("skills")
         result = self.sync("--dry-run", "--only", "codex")
-        self.assertIn(str(codex / "AGENTS.md"), result.stdout)
+        self.assertIn(f"WARNING: {skills} is looping;", result.stderr)
+        self.assertNotIn(f"{skills}/", result.stdout)
+        self.assertIn(f"[dry-run] link {codex / 'AGENTS.md'} ->", result.stdout)
         self.assertIn("Done.", result.stdout)
-        self.assertEqual((codex / "skills").readlink(), Path("skills"))
+        self.assertEqual(skills.readlink(), Path("skills"))
+
+    def test_looping_links_do_not_stop_older_python(self):
+        python = python_3_9(self)  # Path.resolve raises on a link loop before 3.13
+        settings = self.home / ".claude" / "settings.json"
+        skill = self.home / ".codex" / "skills" / "mine"
+        plugins = self.home / ".gemini" / "config" / "skills.json"
+        for p in (settings, skill, plugins):
+            p.parent.mkdir(parents=True)
+        settings.symlink_to(settings.name)
+        skill.symlink_to(skill.name)
+        entries = json.dumps({"entries": [{"path": str(skill)}, {"path": "~no-such-user/x"}]})
+        plugins.write_text(entries)
+        for harness, listed in (("claude", settings), ("codex", self.home / ".codex" / "AGENTS.md"),
+                                ("antigravity", self.home / self.AGY / "plugin.json")):
+            with self.subTest(harness):
+                preview = self.sync("--dry-run", "--only", harness, python=python)
+                self.assertIn(f"{listed}", preview.stdout)
+                self.assertIn("Done.", preview.stdout)
+                self.sync("--only", harness, python=python)
+                self.assertTrue(listed.is_file())
+        self.assertFalse(settings.is_symlink())
+        self.assertEqual(skill.readlink(), Path(skill.name))
+        self.assertEqual(plugins.read_text(), entries)
+
+    def test_config_write_follows_link_but_not_into_a_loop(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        dots = self.home / "dots"
+        dots.mkdir()
+        mine = dots / "settings.json"
+        mine.write_text('{"mine": 1}')
+        settings.symlink_to(mine)
+        self.sync("--only", "claude")
+        self.assertEqual(settings.readlink(), mine)
+        self.assertEqual(json.loads(mine.read_text())["mine"], 1)
+        self.assertIn("hooks", json.loads(mine.read_text()))
+
+        settings.unlink()
+        settings.symlink_to(dots / "new" / "settings.json")
+        self.sync("--only", "claude")
+        self.assertTrue(settings.is_symlink())
+        self.assertIn("hooks", json.loads((dots / "new" / "settings.json").read_text()))
+
+        settings.unlink()
+        settings.symlink_to(dots / "a")
+        (dots / "a").symlink_to("b")
+        (dots / "b").symlink_to("a")
+        for args, line in ((("--dry-run",), "[dry-run] write"), ((), "write")):
+            self.assertIn(f"  {line} {settings} (was -> {dots / 'a'})\n",
+                          self.sync(*args, "--only", "claude").stdout)
+        self.assertEqual((dots / "a").readlink(), Path("b"))
+        self.assertFalse(settings.is_symlink())
+        self.assertIn("hooks", json.loads(settings.read_text()))
+
+    def test_skills_json_entries_expand_home(self):
+        config = self.home / ".gemini" / "config" / "skills.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"entries": [{"path": "~/mine"}, {"path": str(self.home / "mine")}]}))
+        self.sync("--only", "antigravity")
+        self.assertEqual(json.loads(config.read_text()), {"entries": [{"path": "~/mine"}]})
+
+    def test_old_link_target_that_is_not_utf8(self):
+        name = os.fsdecode(b"caf\xe9")
+        settings = self.home / ".claude" / "settings.json"
+        skill = self.home / ".claude" / "skills" / "handoff"
+        skill.parent.mkdir(parents=True)
+        try:
+            (settings.parent / name).symlink_to(settings.name)
+        except OSError:
+            self.skipTest("this disk refuses names that are not UTF-8")
+        settings.symlink_to(name)
+        skill.symlink_to(name)
+        env = {"PYTHONIOENCODING": "utf-8:strict"}
+        for args in (("--dry-run",), ()):
+            out = self.sync(*args, "--only", "claude", env=env).stdout
+            self.assertIn(f"write {settings} (was -> caf?)", out)
+            self.assertIn(f"{skill} (was -> caf?)", out)
+            self.assertIn("Done.", out)
 
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
@@ -1908,8 +2004,7 @@ class SyncTest(unittest.TestCase):
 
                     preview = self.previewed(*only)
                     self.assertIn(f"WARNING: {link} is {reason}", preview.stderr)
-                    if kind == "other":
-                        self.assertNotIn(f"{link}/", preview.stdout)
+                    self.assertNotIn(f"{link}/", preview.stdout)
                     errors = self.refused(*only)
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn(f"{link} is {reason}", errors[0])
@@ -1956,8 +2051,9 @@ class SyncTest(unittest.TestCase):
                     before = self.tree(self.home, self.repo)
                     self.assertEqual(self.refused(*only), [
                         f"error: {there} is {reason}; {remedy}, then preview and sync"])
-                    self.assertIn(f"WARNING: {there} is {reason}; {remedy},",
-                                  self.previewed(*only).stderr)
+                    preview = self.previewed(*only)
+                    self.assertIn(f"WARNING: {there} is {reason}; {remedy},", preview.stderr)
+                    self.assertNotIn(f"{there}/", preview.stdout)
                     lines = self.found(self.doctor(*only, rc=1), "ERROR", harness, "managed links")
                     self.assertEqual(len([x for x in lines if f"— {reason}: " in x]), 1, lines)
                     self.assert_line(lines, "ERROR", harness,
@@ -1970,6 +2066,295 @@ class SyncTest(unittest.TestCase):
             self.assertIn(f"{blocker} is not a directory; fix or remove that override", error)
             self.assert_line(self.doctor("--only", "codex", env=env, rc=1), "ERROR", "codex",
                              "not a directory: $CODEX_HOME; fix or remove that override first")
+
+    def test_unwritable_config_targets(self):
+        for harness, path, sibling in (
+            ("claude", ".claude/settings.json", ".claude/AGENTS.md"),
+            ("claude", ".claude.json", ".claude/AGENTS.md"),
+            ("pi", ".pi/agent/mcp.json", ".pi/agent/AGENTS.md"),
+            ("opencode", ".config/opencode/opencode.json", ".config/opencode/AGENTS.md"),
+            *(("antigravity", f"{self.AGY}/{p}", ".agents/skills/handoff") for p in (
+                "plugin.json", "mcp_config.json", "rules/AGENTS.md", "skills/ship-spec/SKILL.md",
+                "agents/implementer.md")),
+        ):
+            for kind in ("under file", "looping folder", "linked directory", "directory", "device"):
+                with self.subTest(path=path, kind=kind):
+                    self.fresh_home()
+                    config = self.home / path
+                    config.parent.mkdir(parents=True, exist_ok=True)
+                    other = self.home / "other"
+                    reason, remedy = "a directory", "fix or remove that link"
+                    if kind == "under file":
+                        other.write_text("mine")
+                        config.symlink_to(other / "x.json")
+                        reason = f"linked under {other}, which is not a directory"
+                    elif kind == "looping folder":
+                        other.symlink_to("other")
+                        config.symlink_to(other / "x.json")
+                        reason = f"linked under {other}, which is looping"
+                    elif kind == "device":
+                        config.symlink_to(os.devnull)
+                        reason = "not a regular file"
+                    elif kind == "linked directory":
+                        other.mkdir()
+                        config.symlink_to(other)
+                    else:
+                        config.mkdir()
+                        remedy = "move that directory"
+                    line = f"{config} is {reason}; {remedy}, then preview and sync"
+                    before = self.tree(self.home, self.repo)
+                    preview = self.previewed("--only", harness)
+                    self.assertEqual(preview.stderr.splitlines(), [f"  WARNING: {line}"])
+                    self.assertNotIn(f"write {config}\n", preview.stdout)
+                    self.assertIn(f"link {self.home / sibling} ->", preview.stdout)
+                    self.assertEqual(self.refused("--only", harness), [f"error: {line}"])
+                    self.assertEqual(self.tree(self.home, self.repo), before)
+
+    def test_locked_and_read_only_folders(self):
+        self.sync()
+        installed = self.home
+        plugin = f"{self.AGY}/skills"
+        for harness, folder, gone, listed in (
+            ("claude", ".claude", "AGENTS.md", None),
+            ("claude", ".claude/skills", "handoff", ".claude/AGENTS.md"),
+            ("codex", ".codex", "AGENTS.md", None),
+            ("pi", ".pi/agent", "mcp.json", None),
+            ("pi", ".pi/agent/skills", "handoff", ".pi/agent/AGENTS.md"),
+            ("opencode", ".config/opencode", "opencode.json", None),
+            ("antigravity", self.AGY, "plugin.json", ".agents/skills/handoff"),
+            ("antigravity", plugin, None, ".agents/skills/handoff"),
+            ("antigravity", f"{self.AGY}/agents", None, ".agents/skills/handoff"),
+        ):
+            for mode in (0, 0o400, 0o555):
+                with self.subTest(folder=folder, mode=oct(mode)):
+                    self.fresh_home()
+                    shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
+                    locked = self.home / folder
+                    if gone:
+                        (locked / gone).unlink()
+                    else:
+                        (locked / "old").mkdir()
+                    if listed:
+                        (self.home / listed).unlink()
+                    with self.unreadable(locked):
+                        locked.chmod(mode)
+                        preview = self.previewed("--only", f"{harness},codex")
+                        errors = self.refused("--only", f"{harness},codex")
+                    message, remedy = f"cannot inspect {locked}", "fix the permissions"
+                    if mode == 0o555:
+                        message = f"cannot write in {locked}"
+                    elif harness == "antigravity":
+                        message, remedy = f"{locked} is inaccessible", "fix the permissions on the way there"
+                    self.assertIn(f"WARNING: {message}", preview.stderr)
+                    self.assertNotIn(f"{locked}/", preview.stdout)
+                    if listed:
+                        self.assertIn(f"link {self.home / listed} ->", preview.stdout)
+                        self.assertFalse((self.home / listed).is_symlink())
+                    self.assertIn(f"error: {message}", errors[0])
+                    self.assertIn(f"; {remedy}, then preview and sync", errors[0])
+
+    def test_read_only_folder_that_is_up_to_date(self):
+        self.sync()
+        folders = [self.home / p for p in (".claude", ".codex", ".pi/agent", self.AGY)]
+        for folder in folders:
+            folder.chmod(0o555)
+        try:
+            self.assertEqual(self.previewed().stderr, "")
+            self.sync()
+        finally:
+            for folder in folders:
+                folder.chmod(0o755)
+
+    def test_pi_link_into_a_locked_folder(self):
+        python = python_3_9(self)  # Path.exists raises on a locked folder before 3.14
+        locked, pi = self.home / "locked", self.home / ".pi" / "agent"
+        locked.mkdir()
+        (pi / "skills").mkdir(parents=True)
+        agents, skill = pi / "AGENTS.md", pi / "skills" / "handoff"
+        agents.symlink_to(locked / "instructions" / "AGENTS.md")
+        skill.symlink_to(locked / "skills" / "handoff")
+        with self.unreadable(locked):
+            preview = self.previewed("--only", "pi", python=python)
+            self.assertEqual(preview.stderr, "")
+            self.assertIn(f"relink {skill} (was ->", preview.stdout)
+            self.assertIn(f"relink {agents} (was ->", preview.stdout)
+            self.assert_line(self.doctor("--only", "pi", rc=1), "ERROR", "pi", "managed links", "AGENTS.md")
+            self.sync("--only", "pi", python=python)
+        self.assertEqual(agents.readlink(), self.repo / "instructions" / "AGENTS.md")
+        self.assertEqual(skill.readlink(), self.repo / "skills" / "handoff")
+        agents.unlink()
+        agents.symlink_to(locked / "mine.md")
+        with self.unreadable(locked):
+            result = self.sync("--only", "pi", python=python)
+        self.assertIn(f"skip {agents} (exists, not managed by dot-agents)", result.stdout)
+        self.assertEqual(agents.readlink(), locked / "mine.md")
+
+    def test_read_only_folder_with_one_change_left(self):
+        self.sync()
+        skills, backups = self.home / ".codex" / "skills", self.home / ".dot-agents-backup"
+        stale, config = skills / "gone", self.home / ".claude.json"
+        stale.symlink_to(self.repo / "skills" / "gone")
+        config.write_text("{}")
+        backups.mkdir(exist_ok=True)
+        for harness, folder, path in (("codex", skills, stale), ("claude", backups, config)):
+            with self.subTest(harness):
+                folder.chmod(0o555)
+                try:
+                    if os.access(folder, os.W_OK):
+                        self.skipTest("chmod does not restrict this process")
+                    preview = self.previewed("--only", harness)
+                    self.assertIn(f"WARNING: cannot write in {folder}, needed for", preview.stderr)
+                    self.assertNotIn(f"{path}", preview.stdout)
+                    (error,) = self.refused("--only", harness)
+                    self.assertIn(f"cannot write in {folder}, needed for", error)
+                finally:
+                    folder.chmod(0o755)
+                self.assertTrue(os.path.lexists(path))
+
+    def test_unwritable_link_target_and_backups(self):
+        claude = self.home / ".claude"
+        dots, backups = self.home / "dots", self.home / ".dot-agents-backup"
+        skill = claude / "skills" / "handoff"
+        for folder in (claude, dots, backups, skill):
+            folder.mkdir(parents=True)
+        config = dots / "settings.json"
+        config.write_text('{"mine": 1}')
+        (claude / "settings.json").symlink_to(config)
+        for path, mode, message in (
+            (dots, 0, f"cannot inspect {claude / 'settings.json'}"),
+            (dots, 0o555, f"cannot write in {dots}, needed for {config}"),
+            (config, 0, f"cannot inspect {claude / 'settings.json'}"),
+            (backups, 0, f"cannot write in {backups}, needed for"),
+            (backups, 0o555, f"cannot write in {backups}, needed for"),
+            (skill, 0o555, f"cannot write in {skill}, needed for {skill}"),
+        ):
+            with self.subTest(path=path, mode=oct(mode)):
+                before = self.tree(self.home)
+                with self.unreadable(path):
+                    path.chmod(mode)
+                    self.assertIn(f"WARNING: {message}", self.previewed("--only", "claude").stderr)
+                    (error,) = self.refused("--only", "claude")
+                self.assertIn(f"error: {message}", error)
+                self.assertEqual(self.tree(self.home), before)
+
+    def test_every_permission_problem_is_named(self):
+        self.sync("--only", "claude")
+        claude = self.home / ".claude"
+        agents, settings = claude / "AGENTS.md", claude / "settings.json"
+        skills, commands = claude / "skills", claude / "commands"
+        with self.subTest("read-only folder with an unreadable file"):
+            agents.unlink()
+            with self.unreadable(settings), self.unreadable(claude):
+                claude.chmod(0o555)
+                preview = self.previewed("--only", "claude").stderr
+                errors = "\n".join(self.refused("--only", "claude"))
+            for text in (f"cannot inspect {settings}", f"cannot write in {claude}, needed for {agents}"):
+                self.assertIn(f"WARNING: {text}", preview)
+                self.assertIn(f"error: {text}", errors)
+        with self.subTest("two folders that cannot be listed"):
+            with self.unreadable(skills), self.unreadable(commands):
+                skills.chmod(0o333)
+                commands.chmod(0o333)
+                errors = "\n".join(self.refused("--only", "claude"))
+            for folder in (skills, commands):
+                self.assertIn(f"error: cannot inspect {folder}:", errors)
+
+    def test_unusable_backup_folder(self):
+        agents, backups = self.home / ".codex" / "AGENTS.md", self.home / ".dot-agents-backup"
+        agents.parent.mkdir()
+        agents.write_text("mine")
+        for kind, reason, remedy in (
+            ("dangling", "dangling", "fix or remove that link"),
+            ("looping", "looping", "fix or remove that link"),
+            ("file", "not a directory", "move that file"),
+            ("executable", "not a directory", "move that file"),
+        ):
+            with self.subTest(kind):
+                backups.unlink(missing_ok=True)
+                if kind in ("dangling", "looping"):
+                    backups.symlink_to("missing" if kind == "dangling" else backups.name)
+                else:
+                    backups.write_text("mine")
+                    backups.chmod(0o755 if kind == "executable" else 0o644)
+                before = self.tree(self.home)
+                preview = self.previewed("--only", "codex")
+                self.assertIn(f"WARNING: {backups} is {reason}, needed for", preview.stderr)
+                self.assertNotIn(f"{agents}", preview.stdout)
+                (error,) = self.refused("--only", "codex")
+                self.assertIn(f"error: {backups} is {reason}, needed for", error)
+                self.assertIn(f"; {remedy}, then preview and sync", error)
+                self.assertEqual(self.tree(self.home), before)
+
+    def test_backup_to_another_disk(self):
+        shm = Path("/dev/shm")
+        if not os.access(shm, os.W_OK) or shm.stat().st_dev == self.home.stat().st_dev:
+            self.skipTest("no second filesystem")
+        other = tempfile.TemporaryDirectory(dir=shm)
+        self.addCleanup(other.cleanup)
+        env = {"CODEX_HOME": other.name}
+        skill, agents = Path(other.name) / "skills" / "handoff", Path(other.name) / "AGENTS.md"
+        inner = skill / "sub"
+        inner.mkdir(parents=True)
+        (inner / "file").write_text("mine")
+        agents.write_text("mine")
+        for path, mode in ((inner, 0), (inner, 0o555), (inner / "file", 0), (agents, 0)):
+            with self.subTest(path=path.name, mode=oct(mode)):
+                before = self.tree(Path(other.name), self.home)
+                with self.unreadable(path):
+                    path.chmod(mode)
+                    preview = self.previewed("--only", "codex", env=env)
+                    (error,) = self.refused("--only", "codex", env=env)
+                self.assertIn(f"WARNING: cannot move {path} to the backup folder", preview.stderr)
+                self.assertIn(f"error: cannot move {path} to the backup folder", error)
+                self.assertEqual(self.tree(Path(other.name), self.home), before)
+        self.sync("--only", "codex", env=env)
+        self.assertTrue(skill.is_symlink())
+
+    def test_stale_plugin_folder_with_read_only_backups(self):
+        self.sync("--only", "antigravity")
+        stale, backups = self.home / self.AGY / "skills" / "gone", self.home / ".dot-agents-backup"
+        stale.mkdir()
+        backups.mkdir(exist_ok=True)
+        with self.unreadable(backups):
+            backups.chmod(0o555)
+            before = self.tree(self.home)
+            self.assertIn(f"WARNING: cannot write in {backups}",
+                          self.previewed("--only", "antigravity").stderr)
+            self.refused("--only", "antigravity")
+            self.assertEqual(self.tree(self.home), before)
+
+    def test_refusal_for_a_read_only_folder_leaves_git_config(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
+        codex, config = self.home / ".codex", self.repo / ".git" / "config"
+        codex.mkdir()
+        before = config.read_bytes()
+        with self.unreadable(codex):
+            codex.chmod(0o555)
+            self.refused("--only", "codex")
+        self.assertEqual(config.read_bytes(), before)
+
+    def test_unreadable_repo_mcp_json_stops_preview(self):
+        mcp = self.repo / "mcp.json"
+        with self.unreadable(mcp):
+            for args in (("--dry-run",), ()):
+                (error,) = self.refused(*args)
+                self.assertIn(f"error: {mcp}: cannot read: ", error)
+
+    def test_config_link_that_only_realpath_can_follow(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        other = self.home / "other.json"
+        other.write_text('{"mine": 1}')
+        (settings.parent / "loop").symlink_to("loop")
+        for through in ("loop", "missing"):
+            with self.subTest(through):
+                settings.unlink(missing_ok=True)
+                settings.symlink_to(f"{through}/../../other.json")
+                result = self.sync("--only", "claude")
+                self.assertIn(f"write {settings} (was -> {through}/../../other.json)", result.stdout)
+                self.assertFalse(settings.is_symlink())
+                self.assertIn("hooks", json.loads(settings.read_text()))
+                self.assertEqual(other.read_text(), '{"mine": 1}')
 
     def test_blocked_directory_stops_every_harness(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
@@ -3545,12 +3930,7 @@ class GitIdentityHookTest(unittest.TestCase):
                 self.assert_push_rejected(bare, bad, f"HEAD:refs/heads/{case}", cwd=cwd)
 
     def test_pre_push_on_python_3_9(self):
-        python = shutil.which("python3.9")
-        if not python and shutil.which("uv"):
-            python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
-                                    capture_output=True, text=True, check=False).stdout.strip()
-        if not python:
-            self.skipTest("no Python 3.9")
+        python = python_3_9(self)
         self.fixture()
         (self.dir / "bin").mkdir()
         (self.dir / "bin" / "python3").symlink_to(python)

@@ -74,7 +74,7 @@ No harness client is run: a link does not mean a client loaded the skill.
 
 - The default config paths, used when `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` or `DOT_AGENTS_BLOCKLIST` is unset: the helper always sets all four (`SyncTest` covers the defaults).
 - `./sync.sh --only`, with or without `--dry-run`.
-- `./sync.sh --doctor`, and the refusal when a managed directory is a file, a broken link or part of another checkout, or when a generated Antigravity folder or file leads into this one or a folder of live links, cannot be read or holds another checkout (tests only: `test_doctor_*`, `test_file_where_a_directory_belongs`, `test_blocked_*`, `test_antigravity_plugin_*`).
+- `./sync.sh --doctor`, and the refusal when a managed directory is a file, a broken link or part of another checkout, when a generated Antigravity folder or file leads into this one or a folder of live links, cannot be read or holds another checkout, when a file it writes is not a regular file, or when a folder it needs is locked or read-only (tests only: `test_doctor_*`, `test_file_where_a_directory_belongs`, `test_blocked_*`, `test_antigravity_plugin_*`, `test_unwritable_*`, `test_locked_and_read_only_folders`, `test_read_only_folder_*`, `test_every_permission_problem_is_named`, `test_unusable_backup_folder`, `test_backup_to_another_disk`).
 - Running `./sync.sh` from a linked Git worktree, where the blocklist mirror goes into the shared Git directory: the scratch repo is a plain one.
 - The description and tool mapping of generated Antigravity skills and agents, and the other fields of `plugin.json`.
 - Backup and replacement of real files already at a destination (tests only).

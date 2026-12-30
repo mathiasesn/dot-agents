@@ -228,6 +228,17 @@ def broken_link(path: Path) -> str | None:
     return None
 
 
+def unmovable(path: Path) -> Path | None:
+    """The first thing under path that a move to another disk, a copy and a delete, can't handle."""
+    if path.is_symlink():
+        return None
+    if not path.is_dir():
+        return None if os.access(path, os.R_OK) else path
+    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        return path
+    return next((bad for p in path.iterdir() if (bad := unmovable(p))), None)
+
+
 def dir_problem(path: Path) -> str | None:
     if os.path.exists(path) and not os.path.isdir(path):
         return "not a directory"
@@ -278,9 +289,12 @@ def is_checkout(root: Path) -> bool:
 
 
 class Syncer:
-    def __init__(self, dry_run: bool = False):
+    def __init__(self, dry_run: bool = False, quiet: bool = False):
         self.dry_run = dry_run
-        self.foreign: list[Path] = []
+        self.quiet = quiet
+        self.warned: set[str] = set()
+        self.problems: dict[tuple[str, Path], str] = {}
+        self.skip_dirs: list[Path] = []
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
         self.backed_up = 0
@@ -288,7 +302,47 @@ class Syncer:
 
     def log(self, msg: str):
         self.actions.append(msg)
-        print(msg)
+        if not self.quiet:
+            print(printable(msg))
+
+    def warn(self, msg: str):
+        if not self.quiet and msg not in self.warned:
+            print(f"  WARNING: {msg}", file=sys.stderr)
+        self.warned.add(msg)
+
+    def _cannot_inspect(self, path: Path, e: OSError):
+        """In preview, warn and record what stops a real sync; a real sync stops here."""
+        if not self.dry_run:
+            raise e
+        self.warn(f"cannot inspect {path}: {e}")
+        # One error for a locked folder, not one for everything in it.
+        where = path if os.access(path.parent, os.X_OK) else path.parent
+        self.problems.setdefault(
+            ("inspect", where), f"cannot inspect {path}: {type(e).__name__}: {e}; fix the permissions")
+
+    def _can_write(self, dst: Path, backup: Path | None = None) -> bool:
+        """Whether a real sync could create or replace dst, after a backup; preview warns when not."""
+        needed = [(next(p for p in path.parents if os.path.lexists(p)), path)
+                  for path in (dst, backup) if path]
+        moved = needed[1][0] if backup else None
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            needed.append((dst, dst))  # Moving a folder also writes in it.
+        found = []
+        for folder, path in needed:
+            if reason := dir_problem(folder):
+                fix = "fix or remove that link" if folder.is_symlink() else "move that file"
+                found.append((folder, f"{folder} is {reason}, needed for {path}", fix))
+            elif not os.access(folder, os.W_OK | os.X_OK):
+                found.append((folder, f"cannot write in {folder}, needed for {path}", "fix the permissions"))
+        if not found and moved and os.path.lexists(dst) and dst.lstat().st_dev != moved.stat().st_dev:
+            if bad := unmovable(dst):
+                found.append((bad, f"cannot move {bad} to the backup folder on another disk",
+                              "fix the permissions"))
+        for where, text, fix in found:
+            if ("write", where) not in self.problems:
+                self.warn(text)
+                self.problems["write", where] = f"{text}; {fix}"
+        return not found
 
     def _backup_path(self, dst: Path) -> Path:
         # Mirror the full path for destinations outside HOME so same-named files
@@ -318,9 +372,7 @@ class Syncer:
         try:
             path.stat() if follow_symlinks else path.lstat()
         except (PermissionError, NotADirectoryError) as e:
-            if not self.dry_run:
-                raise
-            print(f"  WARNING: cannot inspect {path}: {e}", file=sys.stderr)
+            self._cannot_inspect(path, e)
             return False
         except OSError as e:
             if e.errno not in (errno.ENOENT, errno.ELOOP):
@@ -329,28 +381,36 @@ class Syncer:
 
     @staticmethod
     def is_stale(link: Path) -> bool:
-        target = link.resolve()
+        target = Path(os.path.realpath(link))
         return target.is_relative_to(REPO) and not target.exists()
 
-    def _prune_links(self, d: Path):
-        if under(d, self.foreign) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
-            return
+    def _entries(self, d: Path) -> list[Path]:
+        if under(d, self.skip_dirs) or not self._can_inspect(d, follow_symlinks=True) or not d.is_dir():
+            return []
         try:
-            entries = list(d.iterdir())
+            return [p for p in list(d.iterdir()) if self._can_inspect(p)]
         except PermissionError as e:
-            if not self.dry_run:
-                raise
-            print(f"  WARNING: cannot inspect {d}: {e}", file=sys.stderr)
-            return
-        for p in entries:
-            if not self._can_inspect(p) or not p.is_symlink():
-                continue
-            if self.is_stale(p):
-                if self.dry_run:
-                    self.log(f"  [dry-run] unlink stale {p}")
-                else:
-                    p.unlink()
-                    self.log(f"  unlink stale {p}")
+            self._cannot_inspect(d, e)
+            return []
+
+    def _unlink_stale(self, p: Path):
+        if not self.dry_run:
+            p.unlink()
+            self.log(f"  unlink stale {p}")
+        elif self._can_write(p):
+            self.log(f"  [dry-run] unlink stale {p}")
+
+    def _remove_stale(self, p: Path):
+        if not self.dry_run:
+            self._backup(p)
+            self.log(f"  remove stale {p}")
+        elif self._can_write(p, self._backup_path(p)):
+            self.log(f"  [dry-run] remove stale {p}")
+
+    def _prune_links(self, d: Path):
+        for p in self._entries(d):
+            if p.is_symlink() and self.is_stale(p):
+                self._unlink_stale(p)
 
     @staticmethod
     def same_entry(dst: Path, src: Path) -> bool:
@@ -371,10 +431,13 @@ class Syncer:
             return False
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if under(dst, self.foreign) or not self._can_inspect(dst):
+        if under(dst, self.skip_dirs) or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
+            return
+        replaced = self._backup_path(dst) if old is None and dst.exists() else None
+        if self.dry_run and not self._can_write(dst, replaced):
             return
         if old is not None:
             if self.dry_run:
@@ -382,7 +445,7 @@ class Syncer:
                 return
             dst.unlink()
             self.log(f"  unlink {dst} (was -> {old})")
-        elif dst.exists():
+        elif replaced:
             self._backup(dst)
         if self.dry_run:
             self.log(f"  [dry-run] link {dst} -> {src}")
@@ -392,16 +455,27 @@ class Syncer:
         self.log(f"  link {dst} -> {src}")
 
     def write_text(self, dst: Path, content: str):
-        if under(dst, self.foreign):
+        if under(dst, self.skip_dirs) or not self._can_inspect(dst, follow_symlinks=True):
             return
-        target = dst.resolve() if dst.is_symlink() else dst
-        if target.exists() and target.is_file() and target.read_text() == content:
+        target = Path(os.path.realpath(dst)) if dst.is_symlink() else dst
+        broken = broken_link(dst)
+        if broken == "looping" or (broken and os.path.lexists(target)):
+            target = dst  # realpath reads "loop/../file" as "file"; opening the link does not.
+        exists = target.is_file()
+        try:
+            if exists and dst.read_text() == content:
+                return
+        except PermissionError as e:
+            self._cannot_inspect(dst, e)
             return
+        was = f" (was -> {dst.readlink()})" if target == dst and dst.is_symlink() else ""
         if self.dry_run:
-            self.log(f"  [dry-run] write {dst}")
+            if not self._can_write(target, self._backup_path(target) if exists else None):
+                return
+            self.log(f"  [dry-run] write {dst}{was}")
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() and target.is_file():
+        if exists:
             self._backup_copy(target)
         mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
         fd, tmp_name = tempfile.mkstemp(
@@ -417,17 +491,25 @@ class Syncer:
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
-        self.log(f"  write {dst}")
+        self.log(f"  write {dst}{was}")
 
     def write_json(self, dst: Path, data: dict):
         self.write_text(dst, json.dumps(data, indent=2) + "\n")
 
     def load_json(self, path: Path) -> dict:
-        if not path.is_file():
-            return {}
         try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                return {}
             data = json.loads(path.read_text())
+        except PermissionError as e:
+            if path == REPO / "mcp.json":
+                print(f"error: {path}: cannot read: {e}", file=sys.stderr)
+                raise SystemExit(1) from None
+            self._cannot_inspect(path, e)
+            return {}
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            if getattr(e, "errno", None) in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                return {}
             print(f"error: {path}: invalid JSON: {e}", file=sys.stderr)
             raise SystemExit(1) from None
         if not isinstance(data, dict):
@@ -657,16 +739,32 @@ class Syncer:
         commands = [f"skills/{cmd.stem}/SKILL.md" for cmd in self.list_md("commands")]
         return ["plugin.json", "mcp_config.json", "rules/AGENTS.md", *commands, *agents], unreadable
 
+    def written_files(self, harness: str) -> list[Path]:
+        if harness != "antigravity":
+            return self.json_configs(harness)
+        return [self.agy_plugin_dir() / item for item in self.agy_files()[0]]
+
+    def blocked_files(self, harness: str, dirs: list[Path]) -> list[tuple[Path, Path, str]]:
+        blocked = []
+        for path in self.written_files(harness):
+            if under(path, dirs):
+                continue
+            target = Path(os.path.realpath(path))
+            bad = next((p for p in reversed(target.parents) if dir_problem(p)), None)
+            if bad:
+                blocked.append((path, path, f"linked under {bad}, which is {dir_problem(bad)}"))
+            elif os.path.exists(target) and not os.path.isfile(target):
+                what = "a directory" if os.path.isdir(target) else "not a regular file"
+                blocked.append((path, path, what))
+        return blocked
+
     def _link(self, links: list[tuple[Path, Path]]):
         for dst, src in links:
             self.ensure_symlink(dst, src)
 
     def _is_broken_link(self, link: Path) -> bool:
-        # Before 3.14 these Path methods raise on an unreadable directory: a real sync stops
-        # on that, preview and doctor carry on and report it.
-        if self.dry_run:
-            return os.path.islink(link) and not os.path.exists(link)
-        return link.is_symlink() and not link.exists()
+        # Counts a link into a locked folder too; Path.exists would raise on it before Python 3.14.
+        return os.path.islink(link) and not os.path.exists(link)
 
     def pi_old_roots(self) -> set[Path]:
         roots = set()
@@ -798,24 +896,23 @@ class Syncer:
             self._prune_links(d)
 
         skills_json_path = cfg_dir / "skills.json"
-        if not under(skills_json_path, self.foreign) and skills_json_path.is_file():
-            skills_cfg = self.load_json(skills_json_path)
-            entries = skills_cfg.get("entries")
-            if isinstance(entries, list):
-                repo_skills = str((REPO / "skills").resolve())
-                cleaned = []
-                seen = set()
-                for entry in entries:
-                    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                        continue
-                    key = str(Path(entry["path"]).expanduser().resolve())
-                    if key == repo_skills or key in seen:
-                        continue
-                    seen.add(key)
-                    cleaned.append(entry)
-                if skills_cfg.get("entries") != cleaned:
-                    skills_cfg["entries"] = cleaned
-                    self.write_json(skills_json_path, skills_cfg)
+        skills_cfg = {} if under(skills_json_path, self.skip_dirs) else self.load_json(skills_json_path)
+        entries = skills_cfg.get("entries")
+        if isinstance(entries, list):
+            repo_skills = str((REPO / "skills").resolve())
+            cleaned = []
+            seen = set()
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                    continue
+                key = os.path.realpath(os.path.expanduser(entry["path"]))
+                if key == repo_skills or key in seen:
+                    continue
+                seen.add(key)
+                cleaned.append(entry)
+            if skills_cfg.get("entries") != cleaned:
+                skills_cfg["entries"] = cleaned
+                self.write_json(skills_json_path, skills_cfg)
 
         # 1b. Generated plugin ~/.gemini/config/plugins/dot-agents/
         plugin_dir = self.agy_plugin_dir()
@@ -847,10 +944,7 @@ class Syncer:
             + "\n"
         )
         if len(combined_rule.encode("utf-8")) > 24000:
-            print(
-                f"  WARNING: rules/AGENTS.md is {len(combined_rule.encode('utf-8'))} bytes (> 24 KB cap)",
-                file=sys.stderr,
-            )
+            self.warn(f"rules/AGENTS.md is {len(combined_rule.encode('utf-8'))} bytes (> 24 KB cap)")
         self.write_text(plugin_dir / "rules" / "AGENTS.md", combined_rule)
 
         # 1e. Commands -> plugin skills/<cmd>/SKILL.md
@@ -872,20 +966,12 @@ class Syncer:
             self.write_text(cmd_skills_dir / cmd_name / "SKILL.md", skill_md)
 
         # Clean up removed commands (or legacy symlinks) from plugin skills/
-        if not under(cmd_skills_dir, self.foreign) and cmd_skills_dir.is_dir():
-            for existing in cmd_skills_dir.iterdir():
-                if existing.name not in expected_cmds:
-                    if existing.is_symlink():
-                        if self.dry_run:
-                            self.log(f"  [dry-run] unlink stale {existing}")
-                        else:
-                            existing.unlink()
-                            self.log(f"  unlink stale {existing}")
-                    elif self.dry_run:
-                        self.log(f"  [dry-run] remove stale {existing}")
-                    else:
-                        self._backup(existing)
-                        self.log(f"  remove stale {existing}")
+        for existing in self._entries(cmd_skills_dir):
+            if existing.name not in expected_cmds:
+                if existing.is_symlink():
+                    self._unlink_stale(existing)
+                else:
+                    self._remove_stale(existing)
 
         # 1f. Subagents -> plugin agents/<name>.md
         agents_dir = plugin_dir / "agents"
@@ -893,10 +979,7 @@ class Syncer:
         for ag_path in self.list_md("agents"):
             ag_name, usable, fm, body = self.agy_agent(ag_path)
             if not usable:
-                print(
-                    f"  WARNING: skipping agent {ag_path.name}: invalid name {ag_name!r}",
-                    file=sys.stderr,
-                )
+                self.warn(f"skipping agent {ag_path.name}: invalid name {ag_name!r}")
                 continue
             expected_agents.add(f"{ag_name}.md")
             desc = fm.get("description") or f"{ag_name} subagent."
@@ -923,14 +1006,9 @@ class Syncer:
             )
             self.write_text(agents_dir / f"{ag_name}.md", ag_md)
 
-        if not under(agents_dir, self.foreign) and agents_dir.is_dir():
-            for existing in agents_dir.iterdir():
-                if existing.name not in expected_agents:
-                    if self.dry_run:
-                        self.log(f"  [dry-run] remove stale {existing}")
-                    else:
-                        self._backup(existing)
-                        self.log(f"  remove stale {existing}")
+        for existing in self._entries(agents_dir):
+            if existing.name not in expected_agents:
+                self._remove_stale(existing)
 
     # ------------------------------------------------------------------
     # 2. Claude Code
@@ -1006,7 +1084,7 @@ class Syncer:
         for dst, src in self.file_links("pi"):
             if self.pi_relocated(dst, src, old_roots):
                 self.ensure_symlink(dst, src)
-            elif dst.exists() or dst.is_symlink():
+            elif os.path.lexists(dst):
                 if not (dst.is_symlink() and Path(os.readlink(dst)) == src):
                     self.log(f"  skip {dst} (exists, not managed by dot-agents)")
             else:
@@ -1646,10 +1724,14 @@ def main():
     if args.doctor:
         sys.exit(Doctor().run(list(dict.fromkeys(targets))))
 
-    syncer = Syncer(dry_run=args.dry_run)
+    syncer = Syncer(dry_run=True, quiet=not args.dry_run)
     # In the fixed order Antigravity writes before the others add links it could write through.
     targets = [h for h in ALL_HARNESSES if h in targets]
-    blocked = [(h, *found) for h in targets for found in syncer.blocked_dirs(h)]
+    blocked = []
+    for h in targets:
+        dirs = syncer.blocked_dirs(h)
+        files = syncer.blocked_files(h, [d for d, _, _ in dirs])
+        blocked += [(h, *found) for found in dirs + files]
     locked = [d for _, d, _, reason in blocked if reason == "inaccessible"]
     # Validate every JSON config up front so a bad file aborts before any write.
     syncer.load_json(REPO / "mcp.json")
@@ -1666,13 +1748,25 @@ def main():
     if blocked and not args.dry_run:
         raise SystemExit(1)
 
-    if not args.dry_run and (REPO / ".git").exists():
+    # A silent preview finds what would stop a real sync before anything is written.
+    for h in targets:
+        syncer.skip_dirs = [d for owner, d, _, reason in blocked
+                            if owner == h and reason != "not a directory"]
+        getattr(syncer, f"sync_{h}")()
+    if args.dry_run:
+        print("Done.")
+        return
+    for problem in dict.fromkeys(syncer.problems.values()):
+        print(f"error: {problem}, then preview and sync", file=sys.stderr)
+    if syncer.problems:
+        raise SystemExit(1)
+
+    if (REPO / ".git").exists():
         setup_git()
 
+    syncer = Syncer()
     try:
         for h in targets:
-            syncer.foreign = [d for owner, d, _, reason in blocked
-                              if owner == h and reason.endswith(("checkout", "inaccessible", "unreadable"))]
             getattr(syncer, f"sync_{h}")()
     finally:
         if syncer.backed_up:
