@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Reviews or live-tests a change on behalf of the orchestrator. Use for /orchestrate's live-check step.
+description: Reviews or live-tests a change on behalf of the orchestrator. Use for /orchestrate's live-check step; the caller passes model opus and effort medium when the check drives a web UI or browser.
 model: sonnet
 effort: high
 ---

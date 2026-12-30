@@ -1,6 +1,6 @@
 # Round reviewer
 
-One fresh agent reviews the fixes of a review round before they are pushed. Launch it with `subagent_type: review-worker` (`general-purpose` if it is missing) and `model: "opus"`. The prompt is: read this file and follow the block below, plus the field values.
+One fresh agent reviews the fixes of a review round before they are pushed. Launch it with `subagent_type: review-worker` (`general-purpose` if it is missing) and `model: "opus"`, `effort: "medium"`. The prompt is: read this file and follow the block below, plus the field values.
 
 ```
 You review the fixes an author made in answer to review comments, before they are pushed. You did not write them: look for what the author missed. The next review round usually comes from holes in these fixes.
