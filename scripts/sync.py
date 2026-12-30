@@ -334,7 +334,6 @@ class Syncer:
             raise_denied(path)
         except PermissionError as e:
             self._warn_or_raise(path, e)
-            self.denied.add(path)
             return True
         return False
 
@@ -392,7 +391,7 @@ class Syncer:
             return False
 
     def ensure_symlink(self, dst: Path, src: Path):
-        if under(dst, self.foreign) or dst in self.denied or not self._can_inspect(dst):
+        if under(dst, self.foreign) or not self._can_inspect(dst):
             return
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
@@ -576,7 +575,7 @@ class Syncer:
             return os.path.islink(link) and not os.path.exists(link)
         return link.is_symlink() and not link.exists()
 
-    def pi_old_roots(self, *, check_denied: bool = False) -> set[Path]:
+    def pi_old_roots(self, denied: set[Path] | None = None) -> set[Path]:
         roots = set()
         for sk in self.list_skills():
             link = self.pi_dir() / "skills" / sk.name
@@ -587,7 +586,8 @@ class Syncer:
                     and target.name == sk.name
                     and target.parent.name == "skills"
                 )
-                if check_denied and (old_shape or self.dry_run) and self._denied(link):
+                if old_shape and denied is not None and self._denied(link):
+                    denied.add(link)
                     continue
                 if old_shape:
                     roots.add(target.parent.parent)
@@ -909,13 +909,14 @@ class Syncer:
     def sync_pi(self):
         self.log("[pi]")
         pdir = self.pi_dir()
-        old_roots = self.pi_old_roots(check_denied=True)
+        denied: set[Path] = set()
+        old_roots = self.pi_old_roots(denied)
         if not self.dry_run:
             for dst, src in self.file_links("pi"):
                 if self.pi_relocated(dst, src, old_roots):
                     raise_denied(dst)
         for d, links in self.dir_links("pi").items():
-            self._link(links)
+            self._link([(dst, src) for dst, src in links if dst not in denied])
             self._prune_links(d)
         # Keep AGENTS.md and prompts links for fresh machines too.
         for dst, src in self.file_links("pi"):
