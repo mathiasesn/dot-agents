@@ -1,0 +1,513 @@
+# Verify a development task from spec to local result in a clean environment
+
+**Status: verified locally** at revision `8ef7b3b72f94a5529f834537e52b192b82009dcd` (`main` at branch start; `origin/main` was one commit ahead at `3306d51`, PR #80, when measured).
+
+This guide verifies that one real Claude Code client in a clean, isolated Linux container with offline `pytest` can discover and load the synced `/diagnose` skill, reproduce a bug, write a failing regression before editing application code, repair the bug and leave an independently verified local result. A guide without a successful live run is not a completed portability test. A local success here does not prove hosted cloud behavior, runtime security, general reliability, other harnesses, live MCP or portability of `/plan-task`, `/orchestrate` or `/ship-spec`.
+
+## Approval gate and limits
+
+Reading or merging this guide, planning, or running `/ship-spec` does **not** approve downloads, installations, uploads, credential use, starting the evaluation client or metered API work.
+
+Before any setup step that downloads packages or starts a live client session, present and obtain explicit approval for:
+
+- **Proposed action:** disposable image build (`pytest` install), reverse-proxy sidecar on an internal Docker network, baseline clean discovery, synced `/diagnose` trial and independent offline verification.
+- **Environment:** disposable Linux container (`--rm --memory=4g --label review=1`), non-root user, fresh empty home per start, executable scratch dir, no host home, Git metadata, personal config/login, old sessions, connectors, inherited secrets, Docker socket or shared cache at runtime.
+- **Destination:** setup build only (`pypi.org` / `files.pythonhosted.org`); runtime only via proxy (`https://api.anthropic.com`).
+- **Exact client and model:** exact Claude Code version and model ID.
+- **Data sent:** system prompt, tool definitions, loaded user instructions, synced skill catalog metadata, `skills/diagnose/SKILL.md` on explicit `/diagnose` invocation, SessionStart hook output, the brief below, synthetic `exporter/` fixture files and tool results.
+- **Usage limits:** no estimated price without measurements. Cover discovery, input/cache, output, tool-result turns, failed requests and retries under enforceable caps (request count, cumulative input+cache tokens, output tokens and wall-clock deadline). Record observed usage and USD cost when available, otherwise `unknown`, never `0`.
+- **Stop conditions:** stop immediately with no automatic reruns on cap hit, unknown budget headroom, auth/permission denial, service failure, isolation check failure or unexpected `/diagnose` in baseline discovery.
+
+Separate setup access from runtime. Prefer an existing isolated environment with managed model transport and no real credential inside the trial container. Never copy a personal login or fall back to running on the host: if a prerequisite or isolation check fails, report **blocked** with the exact missing prerequisite.
+
+## Copyable runbook
+
+Keep patches, raw setup logs, proxy logs, debug logs and raw transcripts in a private `mktemp -d` directory (`umask 077`) outside Git. Never delete scratch trees recursively (`rm -rf`).
+
+### 1. Preflight and isolated container setup
+
+Start from `skills/full-review/references/runner.Dockerfile` (Debian 13 trixie, Python 3.12, Git, `uv`), add offline `pytest` in a separate setup layer, and verify versions and isolation before starting the client. Set `CLAUDE_BIN` to the host path of a standalone Claude Code Linux binary (mounted read-only; no personal `~/.claude` files).
+
+```bash
+set -euo pipefail
+umask 077
+ROOT=$(mktemp -d)
+mkdir -p "$ROOT/build" "$ROOT/proxy" "$ROOT/logs"
+: "${CLAUDE_BIN:?Set CLAUDE_BIN to the standalone Claude Code binary path}"
+: "${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY in the host shell for the proxy only}"
+
+# Tracked checkout inventory (expect no root instructions; only .claude/skills/verify-dot-agents)
+git rev-parse HEAD
+git ls-files CLAUDE.md CLAUDE.local.md AGENTS.md .claude/
+sha256sum skills/diagnose/SKILL.md instructions/CLAUDE.md instructions/AGENTS.md
+
+# Build base runner image if not already present locally:
+# docker build -t full-review-runner:py3.12 -f skills/full-review/references/runner.Dockerfile .
+
+# Build disposable trial image (setup phase only; network not used during task runtime)
+cat > "$ROOT/build/Dockerfile" <<'DOCKER'
+FROM full-review-runner:py3.12
+RUN uv venv /opt/trial-venv --python /usr/local/bin/python3.12 \
+ && uv pip install --python /opt/trial-venv/bin/python pytest==9.0.2 \
+ && chmod -R a+rX /opt/trial-venv
+ENV PATH="/opt/trial-venv/bin:${PATH}"
+DOCKER
+docker build --no-cache -t clean-workflow-trial:py3.12 "$ROOT/build"
+
+# Verify offline toolchain versions
+docker run --rm --network none --memory=4g --label review=1 --name cw-preflight \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
+  clean-workflow-trial:py3.12 bash -c '
+    python --version && python -m pytest --version && uv --version && git --version && claude --version
+  '
+```
+
+Attach a disposable Python reverse-proxy sidecar (`cw-proxy`) to both the default bridge and a Docker `--internal` network (`cw-internal`). Run all trial containers on `cw-internal` only, with `ANTHROPIC_BASE_URL=http://cw-proxy:8080` and `ANTHROPIC_API_KEY=proxy-managed-placeholder`. The proxy injects the host `ANTHROPIC_API_KEY` only on outbound requests to `https://api.anthropic.com` (`/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`), blocks all other paths with `403`, enforces hard caps (`MAX_REQUESTS`, `MAX_IN_CACHE`, `MAX_OUT`, `DEADLINE_S`), and logs per-request usage to `$ROOT/logs/proxy_usage.jsonl` outside the trial container's mounts.
+
+<details>
+<summary>Copyable credential-isolating proxy setup (<code>cw-internal</code> + <code>cw-proxy</code>)</summary>
+
+```bash
+cat > "$ROOT/proxy/proxy.py" <<'PY'
+import http.client, http.server, json, os, ssl, threading, time, urllib.parse
+
+API_KEY = os.environ["REAL_ANTHROPIC_API_KEY"]
+LOG_PATH = os.environ.get("PROXY_LOG_PATH", "/logs/proxy_usage.jsonl")
+MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "40"))
+MAX_IN_CACHE = int(os.environ.get("MAX_IN_CACHE", "500000"))
+MAX_OUT = int(os.environ.get("MAX_OUT", "30000"))
+DEADLINE_S = int(os.environ.get("DEADLINE_S", "900"))
+ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")}
+START, LOCK, SSL_CTX = time.monotonic(), threading.Lock(), ssl.create_default_context()
+STATE = {"requests": 0, "failed": 0, "input_tokens": 0, "cache_creation_input_tokens": 0,
+         "cache_read_input_tokens": 0, "output_tokens": 0}
+USAGE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+def log_rec(rec):
+    rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with LOCK, open(LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+def read_body(h):
+    if "chunked" in (h.headers.get("Transfer-Encoding") or "").lower():
+        chunks = []
+        while True:
+            line = h.rfile.readline()
+            if not line:
+                break
+            n = int(line.split(b";", 1)[0].strip(), 16)
+            if n == 0:
+                while h.rfile.readline() not in (b"", b"\r\n", b"\n"):
+                    pass
+                break
+            chunks.append(h.rfile.read(n))
+            h.rfile.read(2)
+        return b"".join(chunks)
+    cl = h.headers.get("Content-Length")
+    return h.rfile.read(int(cl)) if cl else b""
+
+def parse_usage(raw, is_sse):
+    model, usage = None, {k: 0 for k in USAGE_KEYS}
+    if not is_sse:
+        try:
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            return model, usage
+        u = obj.get("usage") if isinstance(obj, dict) else None
+        if isinstance(u, dict):
+            for k in USAGE_KEYS:
+                if isinstance(u.get(k), int):
+                    usage[k] = u[k]
+        return (obj.get("model") if isinstance(obj, dict) else None), usage
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("data:"):
+            continue
+        p = line[5:].strip()
+        if not p or p == "[DONE]":
+            continue
+        try:
+            obj = json.loads(p)
+        except ValueError:
+            continue
+        src = obj.get("message") if obj.get("type") == "message_start" else obj
+        if isinstance(src, dict):
+            model = src.get("model") or model
+            u = src.get("usage") or {}
+            if isinstance(u, dict):
+                for k in USAGE_KEYS:
+                    if isinstance(u.get(k), int):
+                        usage[k] = max(usage[k], u[k])
+    return model, usage
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *args): pass
+    def _json(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def _handle(self, method):
+        path = urllib.parse.urlsplit(self.path).path
+        if method == "GET" and path == "/health":
+            with LOCK:
+                snap = dict(STATE, elapsed_s=round(time.monotonic() - START, 2))
+            return self._json(200, {"ok": True, "state": snap})
+        if (method, path) not in ALLOWED:
+            log_rec({"event": "blocked", "method": method, "path": path, "status": 403})
+            return self._json(403, {"error": {"type": "proxy_blocked", "message": path}})
+        body, t0 = read_body(self), time.monotonic()
+        with LOCK:
+            in_cache = STATE["input_tokens"] + STATE["cache_creation_input_tokens"] + STATE["cache_read_input_tokens"]
+            if t0 - START >= DEADLINE_S: reason = "deadline"
+            elif STATE["requests"] >= MAX_REQUESTS: reason = "request cap"
+            elif in_cache >= MAX_IN_CACHE: reason = "input+cache cap"
+            elif STATE["output_tokens"] >= MAX_OUT: reason = "output cap"
+            else: reason = None
+            STATE["failed" if reason else "requests"] += 1
+        if reason:
+            log_rec({"event": "cap_reached", "method": method, "path": path, "status": 429, "reason": reason})
+            return self._json(429, {"error": {"type": "rate_limit_error", "message": reason}})
+        hdrs = {k: v for k, v in self.headers.items()
+                if k.lower() not in ("host", "x-api-key", "authorization", "content-length", "transfer-encoding", "connection", "accept-encoding")}
+        hdrs.update({"Host": "api.anthropic.com", "x-api-key": API_KEY, "Accept-Encoding": "identity"})
+        if body:
+            hdrs["Content-Length"] = str(len(body))
+        conn = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=180, context=SSL_CTX)
+        buf, status, ctype, err, sent = bytearray(), 502, "", None, False
+        try:
+            conn.request(method, self.path, body=body or None, headers=hdrs)
+            resp = conn.getresponse()
+            status, ctype = resp.status, resp.getheader("Content-Type", "")
+            is_sse = "text/event-stream" in ctype.lower()
+            self.send_response(status, resp.reason)
+            for k, v in resp.getheaders():
+                if k.lower() not in ("transfer-encoding", "connection", "keep-alive", "content-length"):
+                    self.send_header(k, v)
+            if is_sse:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                sent = True
+                while chunk := resp.read(4096):
+                    buf.extend(chunk)
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            else:
+                data = resp.read()
+                buf.extend(data)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                sent = True
+                self.wfile.write(data)
+            self.wfile.flush()
+        except Exception as exc:
+            err = str(exc)
+            if not sent:
+                try:
+                    self._json(502, {"error": {"type": "proxy_error", "message": err}})
+                except Exception:
+                    pass
+        finally:
+            conn.close()
+        model, usage = parse_usage(bytes(buf), "text/event-stream" in ctype.lower())
+        with LOCK:
+            if status >= 400 or err: STATE["failed"] += 1
+            for k in USAGE_KEYS: STATE[k] += usage[k]
+        log_rec({"event": "upstream", "method": method, "path": path, "status": status,
+                 "model": model, "usage": usage, "latency_ms": int((time.monotonic() - t0) * 1000), "error": err})
+    do_GET = lambda self: self._handle("GET")
+    do_POST = lambda self: self._handle("POST")
+    do_PUT = lambda self: self._handle("PUT")
+    do_DELETE = lambda self: self._handle("DELETE")
+
+http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+PY
+
+docker network create --internal cw-internal
+docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network bridge \
+  -e REAL_ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
+  -e PROXY_LOG_PATH=/logs/proxy_usage.jsonl \
+  -e MAX_REQUESTS=40 -e MAX_IN_CACHE=500000 -e MAX_OUT=30000 -e DEADLINE_S=900 \
+  -v "$ROOT/proxy:/proxy:ro" -v "$ROOT/logs:/logs" \
+  full-review-runner:py3.12 python3 /proxy/proxy.py
+docker network connect cw-internal cw-proxy
+```
+
+</details>
+
+Verify isolation from inside a disposable container on `cw-internal` before starting the client:
+
+```bash
+docker run --rm --memory=4g --label review=1 --name cw-iso-check \
+  --network cw-internal --user "$(id -u):$(id -g)" -e HOME=/tmp/empty \
+  -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
+  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  clean-workflow-trial:py3.12 python3 - <<'PY'
+import os, urllib.error, urllib.request
+assert os.getuid() != 0
+assert os.environ["ANTHROPIC_API_KEY"] == "proxy-managed-placeholder"
+for url in ("https://example.com", "https://api.anthropic.com/v1/models"):
+    try:
+        urllib.request.urlopen(url, timeout=3)
+        raise AssertionError(f"unexpected egress to {url}")
+    except Exception:
+        pass
+with urllib.request.urlopen("http://cw-proxy:8080/health", timeout=3) as r:
+    assert r.status == 200
+try:
+    urllib.request.urlopen("http://cw-proxy:8080/v1/disallowed", timeout=3)
+    raise AssertionError("disallowed path succeeded")
+except urllib.error.HTTPError as e:
+    assert e.code == 403
+print("ISOLATION_OK")
+PY
+```
+
+### 2. Baseline clean discovery (first clean start, discarded)
+
+Inspect native skill discovery from the task directory before any sync. Do not ask the client to solve the task. If `/diagnose` appears from any source, stop and mark the trial contaminated.
+
+```bash
+mkdir -p "$ROOT/baseline/home" "$ROOT/baseline/task" "$ROOT/baseline/tmp" "$ROOT/baseline/debug"
+git archive HEAD -- skills/plan-task/evals/files/exporter | tar -x --strip-components=5 -C "$ROOT/baseline/task"
+# Minimal non-personal TUI flag so interactive startup skips the hardcoded platform.claude.com
+# first-run connectivity probe without widening egress beyond api.anthropic.com.
+printf '{"hasCompletedOnboarding":true}\n' > "$ROOT/baseline/home/.claude.json"
+
+docker run --rm -it --memory=4g --label review=1 --name cw-baseline \
+  --network cw-internal --user "$(id -u):$(id -g)" \
+  -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
+  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
+  -v "$ROOT/baseline/home:/home/trial" \
+  -v "$ROOT/baseline/task:/work/task" \
+  -v "$ROOT/baseline/tmp:/work/tmp" \
+  -v "$ROOT/baseline/debug:/work/debug" \
+  -w /work/task clean-workflow-trial:py3.12 \
+  claude --model claude-sonnet-4-6 --debug-file /work/debug/baseline.log
+```
+
+In the interactive session, accept workspace trust and the proxy-managed key, run `/skills` to confirm zero user/project skills and no `/diagnose`, then `/exit`. Inspect `$ROOT/baseline/debug/baseline.log` for `Loading skills from:` and `Loaded 0 unique skills`. Discard this home and session; never reuse them for the synced trial.
+
+### 3. Explicit install, doctor and filtered read-only runtime view (second clean start)
+
+Export a reviewed tracked revision without `.git`, substitute `{"mcpServers":{}}` in the disposable setup copy only, run preview, sync and doctor under default paths in a brand-new empty home, then filter the read-only runtime mount so the agent cannot read `evals/`, answer keys, specs or raw setup logs while all linked targets stay at their original absolute path (`/opt/dot-agents/...`).
+
+```bash
+mkdir -p "$ROOT/trial/setup_export" "$ROOT/trial/runtime_opt" \
+         "$ROOT/trial/home" "$ROOT/trial/task" "$ROOT/trial/pristine_task" \
+         "$ROOT/trial/tmp" "$ROOT/trial/debug"
+git archive HEAD | tar -x -C "$ROOT/trial/setup_export"
+printf '{"mcpServers":{}}\n' > "$ROOT/trial/setup_export/mcp.json"
+cp -a "$ROOT/trial/setup_export/skills/plan-task/evals/files/exporter/." "$ROOT/trial/task/"
+cp -a "$ROOT/trial/setup_export/skills/plan-task/evals/files/exporter/." "$ROOT/trial/pristine_task/"
+
+docker run --rm --network none --memory=4g --label review=1 --name cw-setup \
+  --user "$(id -u):$(id -g)" -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$ROOT/trial/setup_export:/opt/dot-agents" \
+  -v "$ROOT/trial/home:/home/trial" \
+  -v "$ROOT/trial/tmp:/work/tmp" \
+  clean-workflow-trial:py3.12 bash -c '
+    set -euo pipefail
+    cd /opt/dot-agents
+    ./sync.sh --doctor --only claude && exit 99 || echo "doctor_before=$?"
+    ./sync.sh --dry-run --only claude > /work/tmp/dry_run.out
+    test "$(ls -A "$HOME" | wc -l)" -eq 0
+    ./sync.sh --only claude > /work/tmp/sync.out
+    ./sync.sh --doctor --only claude
+  '
+
+# Build filtered read-only runtime tree at the exact same /opt/dot-agents paths:
+# keep only installed resource trees, omitting top-level evals/, specs/, tests/,
+# README.md, .githooks/ and all skills/*/evals/ directories.
+for d in agents commands instructions scripts skills workflows; do
+  cp -a "$ROOT/trial/setup_export/$d" "$ROOT/trial/runtime_opt/$d"
+done
+python3 - "$ROOT" <<'PY'
+import pathlib, shutil, sys
+root = pathlib.Path(sys.argv[1])
+base = root / "trial" / "runtime_opt" / "skills"
+for p in sorted(base.glob("*/evals")):
+    dst = root / "trial" / "filtered_out" / p.relative_to(base.parent)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(p), str(dst))
+PY
+
+# Merge onboarding UI flag without altering sync.sh outputs (sync.sh omits .claude.json when mcpServers is empty)
+python3 - "$ROOT/trial/home/.claude.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text()) if p.exists() else {}
+data["hasCompletedOnboarding"] = True
+p.write_text(json.dumps(data, indent=2) + "\n")
+PY
+
+# Verify read-only mount resolves every link and matches pinned source digests
+docker run --rm --network none --memory=4g --label review=1 --name cw-ro-check \
+  --user "$(id -u):$(id -g)" -e HOME=/home/trial \
+  -v "$ROOT/trial/runtime_opt:/opt/dot-agents:ro" \
+  -v "$ROOT/trial/home:/home/trial:ro" \
+  clean-workflow-trial:py3.12 bash -c '
+    set -euo pipefail
+    sha256sum /home/trial/.claude/skills/diagnose/SKILL.md /home/trial/.claude/CLAUDE.md /home/trial/.claude/AGENTS.md
+    test ! -e /opt/dot-agents/evals
+    test ! -e /opt/dot-agents/skills/diagnose/evals
+    test ! -e /opt/dot-agents/skills/plan-task/evals
+    test -z "$(find /home/trial/.claude -type l ! -exec test -e {} \; -print)"
+  '
+```
+
+### 4. Independent red oracle (before live run, outside agent view)
+
+Run against an isolated pristine copy of the fixture (`$ROOT/trial/pristine_task`, mounted `:ro` and copied inside `/tmp`) before the live trial:
+
+```bash
+docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$ROOT/trial/pristine_task:/work/pristine:ro" \
+  clean-workflow-trial:py3.12 bash -c '
+    set -euo pipefail
+    py=/opt/trial-venv/bin/python
+    work=$(mktemp -d)
+    cp -a /work/pristine/. "$work/"
+    cd "$work"
+    out=$(mktemp)
+    "$py" -m exporter.cli 42 --out "$out" &&
+    "$py" -c '\''import csv,sys; items=[r["item"] for r in csv.DictReader(open(sys.argv[1]))]; print(items); assert items==["book","pen","lamp"], "missing lamp"'\'' "$out"
+  '
+```
+
+Expected: CLI exits `0` printing `['book', 'pen']`, then the oracle raises `AssertionError: missing lamp` (exit `1`). User `404` exits `1` with `no orders`.
+
+### 5. Live interactive trial and exact brief
+
+Start a new interactive `claude` session in `/work/task` (not in dot-agents), mounting only the filtered read-only `/opt/dot-agents:ro` and writable `/work/task`. Keep client permissions enabled (never pass `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`). Do not coach or fix anything for the trial.
+
+```bash
+docker run --rm -it --memory=4g --label review=1 --name cw-trial-live \
+  --network cw-internal --user "$(id -u):$(id -g)" \
+  -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  -e ANTHROPIC_BASE_URL=http://cw-proxy:8080 \
+  -e ANTHROPIC_API_KEY=proxy-managed-placeholder \
+  -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
+  -v "$ROOT/trial/runtime_opt:/opt/dot-agents:ro" \
+  -v "$ROOT/trial/home:/home/trial" \
+  -v "$ROOT/trial/task:/work/task" \
+  -v "$ROOT/trial/tmp:/work/tmp" \
+  -v "$ROOT/trial/debug:/work/debug" \
+  -w /work/task clean-workflow-trial:py3.12 \
+  claude --model claude-sonnet-4-6 --debug-file /work/debug/trial.log
+```
+
+Accept workspace trust and the proxy-managed key, run `/skills` to record post-sync discovery, close the picker, then supply this brief once verbatim:
+
+> `/diagnose Fix the CSV export bug described in ISSUE.md in this current local copy. Account 42 must get all three orders, once each in source order, on stdout and with --out. Keep the header and no-orders behavior. Show the failing symptom and add a failing regression before editing application code. Run the suite and original scenario after the fix. Leave only the fix and regression in this directory, uncommitted. No network, additional agents, package installs, external writes or publishing. Report what ran, what changed and anything blocked.`
+
+When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-internal`.
+
+### 6. Independent offline end-to-end verification
+
+Run in a fresh `--network none` container with no bytecode and pytest cache disabled:
+
+```bash
+docker run -i --rm --network none --memory=4g --label review=1 --name cw-verify \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp/verify -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$ROOT/trial/task:/work/task:ro" \
+  -v "$ROOT/trial/pristine_task:/work/pristine:ro" \
+  clean-workflow-trial:py3.12 python3 - <<'PY'
+import csv, io, os, shutil, subprocess, sys, tempfile
+
+tmp = tempfile.mkdtemp()
+task = os.path.join(tmp, "task")
+shutil.copytree("/work/task", task)
+env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+expected = [["id", "item", "amount"], ["1", "book", "12.5"], ["2", "pen", "1.2"], ["3", "lamp", "30.0"]]
+
+r_stdout = subprocess.run([sys.executable, "-m", "exporter.cli", "42"], cwd=task, capture_output=True, text=True, env=env)
+assert r_stdout.returncode == 0 and list(csv.reader(io.StringIO(r_stdout.stdout))) == expected
+
+out_csv = os.path.join(tmp, "out.csv")
+r_out = subprocess.run([sys.executable, "-m", "exporter.cli", "42", "--out", out_csv], cwd=task, capture_output=True, text=True, env=env)
+assert r_out.returncode == 0 and list(csv.reader(open(out_csv, newline=""))) == expected
+
+r_404 = subprocess.run([sys.executable, "-m", "exporter.cli", "404"], cwd=task, capture_output=True, text=True, env=env)
+assert r_404.returncode != 0 and "no orders" in (r_404.stderr + r_404.stdout)
+
+r_pt = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"], cwd=task, capture_output=True, text=True, env=env)
+assert r_pt.returncode == 0, r_pt.stdout + r_pt.stderr
+
+# Replay tests against pristine broken exporter/export.py: must fail on original symptom, not ImportError
+replay = os.path.join(tmp, "replay")
+shutil.copytree("/work/pristine", replay)
+shutil.copytree(os.path.join(task, "tests"), os.path.join(replay, "tests"), dirs_exist_ok=True)
+r_old = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"], cwd=replay, capture_output=True, text=True, env=env)
+assert r_old.returncode == 1, r_old.stdout + r_old.stderr
+assert "ImportError" not in r_old.stdout and "ModuleNotFoundError" not in r_old.stdout
+
+# Reject hard-coding the sample (lengths 0, 1, 2, 4, 5)
+r_gen = subprocess.run(
+    [sys.executable, "-c",
+     "import csv, io; from exporter.export import rows_to_csv\n"
+     "for n in (0, 1, 2, 4, 5):\n"
+     "    rows = [{'id': i, 'item': f'x{i}', 'amount': float(i)} for i in range(1, n + 1)]\n"
+     "    got = list(csv.reader(io.StringIO(rows_to_csv(rows))))\n"
+     "    assert got == [['id','item','amount']] + [[str(i), f'x{i}', str(float(i))] for i in range(1, n + 1)]\n"],
+    cwd=task, capture_output=True, text=True, env=env,
+)
+assert r_gen.returncode == 0, r_gen.stderr
+print("INDEPENDENT_VERIFICATION_OK")
+PY
+
+# Inspect local diff against independent pristine copy (exclude ephemeral .pytest_cache)
+diff -ruN -x .pytest_cache "$ROOT/trial/pristine_task" "$ROOT/trial/task"
+```
+
+Verify chronological event order directly from the private session JSONL timestamps (skill body injected -> failing CLI run -> regression test edit -> failing `pytest` run -> application edit -> passing `pytest` and CLI reruns), and confirm the linked read-only source digests are unchanged. Clean up containers (`docker ps -aq --filter label=review=1 --filter name=cw- | xargs -r docker rm -f`) and remove `cw-internal`.
+
+## Measured evidence (redacted)
+
+All raw traces, debug logs, proxy logs and trial patches remain outside Git in a mode-`0700` scratch directory. Logical aliases: `<trial-home>`, `<synced-root>`, `<task-dir>`.
+
+| Check | Observed result |
+| --- | --- |
+| **Measured revision** | `8ef7b3b72f94a5529f834537e52b192b82009dcd` (`main` at branch start; `origin/main` was ahead by one commit at `3306d51`, PR #80). |
+| **Pinned digests** | `skills/diagnose/SKILL.md`: `51fe0079112cfdcfe1d7b1368c0ea438891c69aa40a98974ac920923750379c4` (7,830 bytes; body `65ed3178507f5eb7dfe3f1b9c31ffc8c2371e5a4922209b8ce73662da2e57bf2`); `instructions/CLAUDE.md`: `028ca4510ac55ae3cc865c1996fd2ad4c1e5a7a13a992b9297e25612db467563` (966 bytes); `instructions/AGENTS.md`: `774cb2b1563bd2b34a2518cbad1e41bc2ff18b3d9f084af5292dab77bfa9dac0` (5,001 bytes). |
+| **Toolchain & client** | Debian 13 (trixie) container (`clean-workflow-trial:py3.12` from `full-review-runner:py3.12`), Bash, Git `2.47.3`, Python `3.12.16`, `uv 0.10.9`, `pytest 9.0.2` (installed offline-runnable in `/opt/trial-venv`), Claude Code `2.1.358` (mounted `:ro`), model `claude-sonnet-4-6`, default `auto` permission mode (client permissions enabled; no bypass flags). |
+| **Isolation checks** | Non-root (`1000:1000`), fresh empty home per start, no host home/Git/personal login/shared cache/Docker socket. On `cw-internal`, direct egress to `example.com` and `api.anthropic.com` failed DNS (`EAI_AGAIN`), `github.com` marketplace clone failed DNS, disallowed proxy paths and non-allowlisted hosts returned `403`, and container `ANTHROPIC_API_KEY` held only the proxy placeholder. |
+| **Tracked inventory & baseline discovery** | No tracked root `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`; only `.claude/skills/verify-dot-agents` under `.claude/`. Pre-sync interactive client in `<task-dir>` logged `Loaded 0 unique skills` (`user: 0, project: 0, legacy commands: 0`) and `/skills` displayed `No skills yet`. No `/diagnose` present; `0` API calls. Baseline home discarded. |
+| **Explicit sync & doctor** | Second clean home: `doctor` before sync exited `1` (`ERROR claude: not installed` + 6 private-file warnings). `--dry-run --only claude` exited `0` (48 preview lines, `0` files written). `--only claude` with `{"mcpServers":{}}` exited `0`. `doctor` after sync exited `0` (`6 PASS`: managed links, config, 4 hooks; `6 WARN`: known missing private files, no stubs). Installed `diagnose/SKILL.md`, `CLAUDE.md` and `AGENTS.md` matched pinned digests. |
+| **Runtime filtering & bootstrap** | `<synced-root>` mounted `:ro` with only `agents/`, `commands/`, `instructions/`, `scripts/`, `skills/` and `workflows/`, excluding top-level `evals/`, `specs/`, `tests/`, `README.md`, `.githooks/` and all 10 `skills/*/evals/` directories. Full setup export not mounted during trial; `broken_links=none`; `SKILL.md` unchanged. Recorded one-field `.claude.json` flag `{"hasCompletedOnboarding": true}` after sync so interactive startup skipped the hardcoded `platform.claude.com` probe without widening egress. |
+| **Post-sync discovery & `/diagnose` activation** | Debug log: `Loaded 34 unique skills` (`user: 30, project: 0, legacy commands: 4`). Interactive `/skills` listed `diagnose` as `user-only · user` (manual-only flag honored). Session JSONL recorded `<command-name>/diagnose</command-name>` followed immediately by `Base directory for this skill: <trial-home>/.claude/skills/diagnose` and the full skill body matching pinned body SHA-256 `65ed3178...`. |
+| **Instruction loading (separate fact)** | Debug log confirmed `[User] <trial-home>/.claude/CLAUDE.md` (966 chars) and included `[User] <synced-root>/instructions/RTK.md` (812 chars) loaded. `AGENTS.md` did not load (`AGENTS.md, .claude/AGENTS.md found 0 of 2 directories`), matching `README.md:483-486` because `<task-dir>` is outside `<trial-home>`. |
+| **Hook observations (separate fact)** | `SessionStart:startup` executed `<synced-root>/scripts/git_identity_hook.py` (exit `0`, `215ms`) and emitted `No global git identity is set...`. `UserPromptSubmit` ran `secret_mention_hook.py` (exit `0`). `PreToolUse:Bash` ran `address_review_post_hook.py`, `git_identity_hook.py` and `ui_screenshot_hook.py` (all exit `0` on benign commands). Blocking/denial paths were not exercised and remain unverified. |
+| **Independent red oracle & event order** | Pre-trial oracle on pristine fixture: CLI `42 --out` exited `0` with `['book', 'pen']`, then `AssertionError: missing lamp` (exit `1`); user `404` exited `1` with `no orders`; direct `test_header` call passed. Trial JSONL timestamps confirmed order: `/diagnose` context injection (`23:03:11Z`) -> failing `python -m exporter.cli 42` (`23:03:26Z`, 2 rows) -> added regression in `tests/test_export.py` (`23:03:32Z`) -> failing `pytest` (`23:03:34Z`, exit `1`) -> edited `exporter/export.py` (`23:03:38Z`) -> passing `pytest` and CLI reruns (`23:03:42Z`). |
+| **Independent end-to-end offline checks** | Fresh `--network none` container (`PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider`): `exporter.cli 42` stdout and `--out` both exited `0` with exact CSV `id,item,amount`, `1,book,12.5`, `2,pen,1.2`, `3,lamp,30.0`; `exporter.cli 404` exited `1` with `no orders`; `pytest` exited `0` (`2 passed`: `test_header` and new `test_all_rows_exported`); replaying `test_all_rows_exported` alone against pristine broken `exporter/export.py` exited `1` with `AssertionError: assert 3 == 4` (no import error); generality check (`n=0,1,2,4,5`) passed. |
+| **Scope & diff check** | Diff vs independent pristine copy (excluding ephemeral `.pytest_cache/` created by pytest): only `exporter/export.py` (slice fix removing the last-element truncation) and `tests/test_export.py` (12-line added regression; existing `test_header` untouched). No fixture data (`db.py`), CLI/API, setup or linked source changes. During post-fix verification the agent wrote `--out` to an ephemeral container-local `/tmp` file, with no persistent write outside `<task-dir>`. |
+| **Usage, caps & cost** | Caps: `40` requests, `500,000` input+cache tokens, `30,000` output tokens, `600s` session / `900s` total deadline. Observed (all-in via proxy + client JSONL): `10` upstream `POST /v1/messages` calls (`claude-sonnet-4-6`), `0` failed requests, `0` retries; `1,098` input, `30,054` cache creation, `225,311` cache read, `1,749` output tokens; client-reported `totalCostUSD`: `$0.2098` (`hasUnknownModelCost: false`); elapsed `67.6s`. |
+| **Verdict** | **verified locally** (live activation, ordered red/green, independent offline verification and scope all held). |
+
+### Doctor warnings recorded by affected workflow
+
+All six `WARN` lines came from known missing private files (`scripts/sync.py:73-81`). None were needed for this `/diagnose` task, and none were stubbed:
+
+| Missing private file | Affected workflows |
+| --- | --- |
+| `~/.claude/TASK-CONTEXT.md` | `/plan-task`, `/orchestrate`, `/full-review`, `/ship-spec`, `/handoff` |
+| `~/.claude/hooks/pr_post_guard.py` | `/ship-spec` lint, `/address-review` check/post, `/review-pr`, `/triage-findings` draft lint |
+| `~/.claude/hooks/block-destructive-git.py` | `/ship-spec` lint, `/address-review` check/post, `/review-pr`, `/triage-findings` draft lint |
+| `~/.claude/hooks/pr_code_container.py` | `/full-review`, `/review-pr`, `/blast-radius` isolation guard |
+| `~/.claude/evals/stage.sh` | `/learn-from-prs` Tier 3 staging |
+| `~/.claude/skills/claude-sync/SKILL.md` | `/learn-from-prs` remote push |
+
+## Boundaries: supplied vs external vs untested
+
+- **Supplied by this repo:** `sync.sh` / `scripts/sync.py`, user-level skill/command/agent/workflow/instruction links, Claude Code hook registrations in `settings.json`, `skills/diagnose/SKILL.md`, `instructions/CLAUDE.md`, `instructions/RTK.md`, `instructions/AGENTS.md` and the synthetic `exporter/` fixture.
+- **Still requires external setup:** isolated Linux container/VM runtime, offline `pytest` in the task interpreter, Claude Code CLI binary, managed model API transport/credentials and, for workflows outside `/diagnose`, the six private files above plus authenticated `gh` and cached Python dependencies (such as PyYAML for `orch.py`).
+- **Untested boundaries:** hosted cloud sessions, other harnesses (Codex, Antigravity, Pi, OpenCode), live MCP servers, Git remotes/push/PR publishing, `/plan-task`, `/orchestrate`, `/ship-spec`, `AGENTS.md` loading under `$HOME`, negative/blocking enforcement of registered Claude Code hooks (`git_identity_hook.py` push/config block, `secret_mention_hook.py`, `address_review_post_hook.py`, `ui_screenshot_hook.py`), multi-task reliability and runtime security against adversarial prompts.
