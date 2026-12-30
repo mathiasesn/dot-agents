@@ -3374,6 +3374,10 @@ def main():
     controls = [("good", case, None, set(), None) for case in GOOD]
     controls += [(*fine, set(), None) for fine in FINE]
     controls += [(*bad, None)[:5] for bad in BAD]
+    everything = controls
+    # SHARD=2/2 plays every second control, starting with the second. Default: all.
+    part, parts = map(int, os.environ.get("SHARD", "1/1").split("/"))
+    controls = controls[part - 1 :: parts]
     with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as pool:
         results = list(pool.map(lambda c: play(c[1], c[2], c[4]), controls))
     wrong = 0
@@ -3384,13 +3388,16 @@ def main():
         wrong += not ok
         detail = "" if ok else f" expected {sorted(expected)} {problem}"
         print("ok " if ok else "BAD", f"{case}: {what}: {sorted(got)}{detail}")
-    checks = check_ids(controls) + check_scripts() + check_rules() + check_precision()
-    checks += check_refusals() + check_stage_guards() + check_stage()
+    checks = []
+    if part == 1:
+        checks += check_ids(everything) + check_scripts() + check_rules()
+        checks += check_precision() + check_refusals()
+        checks += check_stage_guards() + check_stage()
     for line in checks:
         wrong += 1
         print("BAD", line)
     print(
-        f"fixture/grader checks: {len(controls)} controls and {len(REPORT_ROWS)} report texts, {wrong} wrong."
+        f"fixture/grader checks: {len(controls)} of {len(everything)} controls and {len(REPORT_ROWS) if part == 1 else 0} report texts, {wrong} wrong."
         " Agent behavior is unverified."
     )
     sys.exit(bool(wrong))

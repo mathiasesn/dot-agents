@@ -495,16 +495,18 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips a check when `ruff`, `shellcheck`, `skillevaluator` or `node` isn't installed; without `uv` it skips only the `orchestrate` tests | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
 | **Git identity hook** | Session start, and each Bash command | Session start: **removes** a placeholder repo-level identity, **warns** without a global email. Bash: **blocks** recognized repo-level `user.name`/`user.email` writes, and a recognized `git push` (also via `cd`/`-C`) of unpushed commits with another author's email. Without a global email it skips the author check. Doesn't check commits | Claude Code, any repo | [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 4 |
 | **Push identity check** | `git push` (`pre-push`) | **Blocks** the whole push when an unpublished commit has another author email than your global `user.email`, or when that is unset and the push has unpublished commits. Not authentication, and doesn't see API writes or server-side merges | Git hooks, dot-agents only, from any program that runs them | [`pre-push`](.githooks/pre-push), [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 5 |
-| **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
+| **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks that | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
+| **UI screenshot hook** | `gh pr create` | **Blocks** when the PR changes UI files (`.vue`, `.tsx`, `.css`, `.html` and the like, tests and fixtures aside) and its description has no attached or linked image, and no `Screenshots: n/a, <reason>` or `Screenshots: NOT DONE, <reason>`. **Warns** when it can't tell which files changed. Checks that an image is there, not what it shows. Doesn't see later edits, API calls, PRs opened in the browser, or a call inside a script file or `eval`. Attaching needs `gh` 2.99 or newer | Claude Code, any repo | [`ui_screenshot_hook.py`](scripts/ui_screenshot_hook.py) · check 9 |
 | **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
 | **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
-Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
-fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
-one. It does not show that a model follows `/ship-spec`; see
+Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
+`./scripts/check.sh lint sync`. CI runs each group on its own machine. The ship-spec groups check
+the eval's fixture and grader with a scripted agent: the grader accepts a good record and rejects
+each broken one. It does not show that a model follows `/ship-spec`; see
 [evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 **Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
@@ -547,6 +549,8 @@ repository rule.
 8. For how sync sets the hooks up: `SyncTest.test_hooks_wired_once`,
    `SyncTest.test_missing_hook_script_blocks_nothing` (a missing script is skipped) and
    `SyncTest.test_preserve_git_hooks` (your own Git hooks are kept).
+9. `UiScreenshotHookTest.test_ui_change_needs_a_screenshot_or_a_reason` and
+   `UiScreenshotHookTest.test_only_real_calls_count`.
 
 The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run them from the repo root, in an empty
 environment with a temporary home. One command takes several names:
@@ -605,8 +609,8 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
 <details>
 <summary><b>How the verification report works</b></summary>
 
-On a PR, open the `check` run in Actions and read the job summary, under **Verification and
-approval changes**. To get the same report locally, pass two full commit IDs from a clone with
+On a PR, open the `check` workflow run in Actions and read the summary of its `report` job, under
+**Verification and approval changes**. To get the same report locally, pass two full commit IDs from a clone with
 full history:
 
 ```bash

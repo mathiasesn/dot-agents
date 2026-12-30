@@ -22,10 +22,17 @@ fi
 # when it is there rather than whatever python3 the host has.
 # In a linked worktree git sets GIT_DIR, which would point a test's own git calls at this repo.
 # A subshell, because the hook's git calls still need GIT_INDEX_FILE.
-run_py() (
+without_git_env() (
   while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
-  if command -v uv >/dev/null; then uv run -q --no-project --python '>=3.11' python "$@"; else python3 "$@"; fi
+  "$@"
 )
+run_py() {
+  if command -v uv >/dev/null; then
+    without_git_env uv run -q --no-project --python '>=3.11' python "$@"
+  else
+    without_git_env python3 "$@"
+  fi
+}
 staged_all=$(git diff --cached --name-only)
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 check() {  # check <path regex> <test file>
@@ -51,7 +58,12 @@ if grep -qE '^skills/orchestrate/scripts/' <<<"$staged_all"; then
   fi
 fi
 # address_review_post_hook.py uses round.py's draft parser and approval token (round.py imports snapshot.py).
-check '^(scripts/|sync\.sh|\.githooks/|skills/(address-review|review-pr)/scripts/)' scripts/test_sync.py
+# check.sh runs its tests in parallel parts.
+if grep -qE '^(scripts/|sync\.sh|\.githooks/|skills/(address-review|review-pr)/scripts/)' <<<"$staged_all" &&
+  ! without_git_env ./scripts/check.sh sync >/dev/null; then
+  echo "ERROR: scripts/test_sync.py failed" >&2
+  exit 1
+fi
 if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/(scripts|tests)/)' <<<"$staged_all"; then
   if ! command -v node >/dev/null; then
     echo "WARNING: node not found on PATH; skipping skills/full-review/tests/fanout-harness.mjs" >&2
