@@ -502,9 +502,10 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
-Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
-fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
-one. It does not show that a model follows `/ship-spec`; see
+Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
+`./scripts/check.sh lint sync`. CI runs each group on its own machine. The ship-spec groups check
+the eval's fixture and grader with a scripted agent: the grader accepts a good record and rejects
+each broken one. It does not show that a model follows `/ship-spec`; see
 [evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 **Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
@@ -605,8 +606,8 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
 <details>
 <summary><b>How the verification report works</b></summary>
 
-On a PR, open the `check` run in Actions and read the job summary, under **Verification and
-approval changes**. To get the same report locally, pass two full commit IDs from a clone with
+On a PR, open the `check` workflow run in Actions and read the summary of its `report` job, under
+**Verification and approval changes**. To get the same report locally, pass two full commit IDs from a clone with
 full history:
 
 ```bash
