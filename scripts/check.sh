@@ -54,12 +54,12 @@ check_lint() {
 
   echo "==> legacy prompt-compression rules"
   markdown_gap='[*_]*\s+[*_]*'
-  directive="(?:sacrific(?:e|es|ing)${markdown_gap}grammar|(?:drop|omit)(?:s|ping|ting)?:?$markdown_gap(?:(?:the|all)$markdown_gap)*articles|telegraphic$markdown_gap(?:fragments?|style)|like${markdown_gap}a${markdown_gap}caveman|caveman[*_]*[\s-]+[*_]*(?:mode|style|speak|english))(?![a-z0-9])"
+  directive="(?:sacrific(?:e|es|ing)${markdown_gap}grammar|(?:drop|omit)(?:s|ping|ting)?[*_]*:?$markdown_gap(?:(?:the|all)$markdown_gap)*articles|telegraphic$markdown_gap(?:fragments?|style)|like${markdown_gap}a${markdown_gap}caveman|caveman[*_]*[\s-]+[*_]*(?:mode|style|speak|english))(?!_?[a-z0-9])"
   negation="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])"
-  dot_inside_word='\.(?=\w)(?!(?-i:[A-Z][a-z]))'
-  dot_after_abbreviation="(?<=e\.g|i\.e)\.(?!$markdown_gap(?-i:[A-Z]))"
+  dot_inside_word="\.(?=\w)(?![*_]*(?=(?-i:[A-Z]))$directive)"
+  dot_after_abbreviation="(?<=e\.g|i\.e)\.(?!$markdown_gap(?=(?-i:[A-Z]))$directive)"
   rest_of_sentence="(?:[^.;:!?]|$dot_inside_word|$dot_after_abbreviation)*"
-  compression="$(grep -arniP "$negation$rest_of_sentence$directive(*SKIP)(*FAIL)|(?<![a-z0-9])$directive" \
+  compression="$(grep -arniP "$negation$rest_of_sentence$directive(*SKIP)(*FAIL)|(?<![a-z0-9])(?<![a-z0-9]_)$directive" \
       instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
   if [ -n "$compression" ]; then
     printf 'ERROR: remove these grammar-breaking compression rules (they hurt readability on newer models); prefer plain sentences and cut filler instead:\n%s\n' "$compression" >&2

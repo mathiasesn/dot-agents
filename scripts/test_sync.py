@@ -4514,7 +4514,7 @@ class HookTest(unittest.TestCase):
             "A telegraphic fragment.", "Use caveman style.", "Now drop articles.", "Piano drop articles.",
             "Do not pad: drop articles.", "No filler! Drop articles.", "Why not? Drop articles.",
             "Never write i.e. or e.g. Drop articles.", "Never pad.Drop articles.",
-            "**Drop** articles.", "**Drop:** articles, filler.", "Drop **all** articles.", "_Drop articles._",
+            "**Drop** articles.", "**Drop:** articles, filler.", "**Drop**: articles, filler.", "Drop **all** articles.", "_Drop articles._",
             "__Sacrifice grammar__ for brevity.", "Use _caveman mode_.",
         )
         for text in banned:
@@ -4546,7 +4546,8 @@ class HookTest(unittest.TestCase):
             "Never edit AGENTS.md to drop articles.", "Never (even at v2.5) drop articles.",
             "Never use shorthand, e.g. drop articles.", "Do not compress prose (i.e. sacrifice grammar).",
             "Never **drop** articles.", "Snowdrop articles.", "Set drop_articles to false.",
-            "Study caveman models.",
+            "Study caveman models.", "Never let a model, e.g. Claude, drop articles.",
+            "Never edit System.Text to drop articles.", "Run DROP articles_table.", "foo_drop articles is a flag.",
         )
         for text in allowed:
             with self.subTest(allowed=text):
