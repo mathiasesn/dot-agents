@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -25,7 +26,7 @@ ZERO = "0" * 40
 ME, OTHER = "me@example.invalid", "other@example.invalid"
 HOOK_WARNING = "WARNING: preserving existing Git hooks; dot-agents hooks not activated"
 MISMATCH = "ERROR: pre-push: outgoing author differs from global user.email"
-HOOK_FILES = (".githooks/pre-push", "scripts/git_identity_hook.py")
+HOOK_FILES = (".githooks/pre-push", ".githooks/patterns.sh", "scripts/git_identity_hook.py")
 
 
 def clean_env(**extra):
@@ -747,17 +748,63 @@ class SyncTest(unittest.TestCase):
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
 
     def test_hooks_wired_once(self):
-        settings = self.home / ".claude" / "settings.json"
-        settings.parent.mkdir(parents=True)
-        settings.write_text('{"model": "x"}')
-        self.sync("--only", "claude")
-        self.sync("--only", "claude")
-        data = json.loads(settings.read_text())
-        self.assertEqual(data["model"], "x")
-        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
-        self.assertTrue(all(e["matcher"] == "Bash" for e in data["hooks"]["PreToolUse"]))
-        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        shutil.copy2(REPO / "sync.sh", self.repo / "sync.sh")
+        suite_stub = self.repo / "scripts" / "check.sh"
+
+        def guarded(script):
+            path = shlex.quote(str(self.repo.resolve() / "scripts" / script))
+            return {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
+
+        managed = [
+            ("SessionStart", None, guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("address_review_post_hook.py")),
+            ("UserPromptSubmit", None, guarded("secret_mention_hook.py")),
+        ]
+        for name in ("fresh", "seeded"):
+            home = self.home / name
+            ran = home / "ran"
+            ran.mkdir(parents=True)
+
+            def touch(marker, ran=ran):
+                return f"touch {shlex.quote(str(ran / marker))}"
+
+            suite_stub.write_text(f"#!/bin/sh\n{touch('suite')}\n")
+            suite_stub.chmod(0o755)
+            settings = home / ".claude" / "settings.json"
+            unrelated, stop = {}, None
+            if name == "seeded":
+                unrelated = {"model": "x", "permissions": {"allow": ["Read(./docs/**)"]}}
+                stop = [
+                    {"hooks": [
+                        {"type": "command", "command": touch("stop-z"), "timeout": 7, "if": "Bash(git *)"},
+                        {"type": "command", "command": touch("stop-y")},
+                    ]},
+                    {"hooks": [{"type": "command", "command": touch("stop-a")}]},
+                ]
+                settings.parent.mkdir()
+                settings.write_text(json.dumps({**unrelated, "hooks": {"Stop": stop}}))
+            env = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "PATH": os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))}
+            for run in (1, 2):
+                with self.subTest(home=name, sync=run):
+                    r = subprocess.run(["./sync.sh", "--only", "claude"], cwd=self.repo, env=env,
+                                       capture_output=True, text=True, check=False, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual([p.name for p in ran.iterdir()], [], "sync ran the suite or a user hook")
+                    data = json.loads(settings.read_text())
+                    hooks = data.pop("hooks")
+                    self.assertEqual(data, unrelated)
+                    if stop is None:
+                        self.assertNotIn("Stop", hooks)
+                    else:
+                        self.assertEqual(hooks.pop("Stop"), stop)
+                    self.assertEqual({event: len(groups) for event, groups in hooks.items()},
+                                     {"SessionStart": 1, "PreToolUse": 2, "UserPromptSubmit": 1})
+                    self.assertCountEqual(
+                        [(event, group.get("matcher"), h)
+                         for event, groups in hooks.items() for group in groups for h in group["hooks"]],
+                        managed)
 
     def test_missing_hook_script_blocks_nothing(self):
         settings = self.home / ".claude" / "settings.json"
@@ -779,6 +826,30 @@ class SyncTest(unittest.TestCase):
     def test_secret_mention_hook(self):
         (self.home / ".env").write_text("K=v")
         (self.home / "innocent.txt").symlink_to(self.home / ".env")
+        (self.home / "dotfiles").mkdir()
+        (self.home / ".kube").symlink_to(self.home / "dotfiles")
+        (self.home / "dotfiles" / "linked.yaml").symlink_to(self.home / "real.yaml")
+        (self.home / "lib_rsa").mkdir()
+        begin, putty = "-----" + "BEGIN", "PuTTY-User-Key-File-" + "3:"  # split, or the secret guard blocks this file
+        body, end = "A" * 64 + "\n", "-----END PRIVATE KEY-----\n"
+        pem, sample = f"{begin} PRIVATE KEY-----\n{body}{end}", f"{begin} PRIVATE KEY-----\n...\n{end}"
+        legacy = f"{begin} RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: x\r\n\r\n{body}"
+        for name in ("work_ed25519", "bitbucket-rsa", "test_rsa", "plain"):
+            (self.home / name).write_text(f"{begin} OPENSSH PRIVATE KEY-----\n{body}")
+        for name, text in (("bag", f"Bag Attributes\n    x: 1\n{begin} PRIVATE KEY-----\n{body}"), ("putty", f"{putty} ecdsa-sha2-nistp256\nComment: x\n{body}"),
+                           ("bundle", "certificate\n" * 1000 + f"{begin} PRIVATE KEY-----\n{body}"),
+                           ("legacy", legacy), ("gcp.json", json.dumps({"private_key": pem})), ("legacy.json", json.dumps({"k": legacy})),
+                           ("indented.yaml", "key: |\n  " + pem.replace("\n", "\n  ")), ("quoted", f'KEY="{pem}"'),
+                           ("spaces", pem.replace("KEY-----\n", "KEY-----   \n", 1)),
+                           ("pgp", f"{begin} PGP PRIVATE KEY BLOCK-----\n" + "Comment: x\n" * 9 + f"\n{body}"),
+                           ("short.md", sample.replace("...", "yourkeyhere")), ("path.md", sample + "src/" * 20),
+                           ("far.py", f'KEY = "{begin} PRIVATE KEY"\n' + "x = 1\n" * 500 + body),
+                           ("far2.py", f"{begin} PRIVATE KEY-----\n" + "x = 1\n" * 500 + body),
+                           ("bom", f"\N{ZERO WIDTH NO-BREAK SPACE}{begin} RSA PRIVATE KEY-----\n{body}"),
+                           ("a#b", f"{begin} PRIVATE KEY-----\n{body}"),
+                           ("doc.md", f"```\n{begin} PRIVATE KEY-----\n...\n```\n")):
+            (self.home / name).write_text(text, encoding="utf-8")
+        (self.home / "parser.py").write_text(f'KEY = "{begin} PRIVATE KEY-----"\n')
         blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
                    '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
                    "what is in @.env?", "@.env!", "see @.bashrc!", '@.env"', "@~/.bashrc>",
@@ -786,12 +857,28 @@ class SyncTest(unittest.TestCase):
                    "@.zprofile", "@.bash_aliases", "@~/.kube/config", "@.docker/config.json",
                    "@~/.aws/config", "@~/.aws/credentials", "@~/.netrc", "@.git-credentials",
                    "@id_rsa", "@~/.ssh/github_ed25519", "@key.pem", "@secrets.yaml",
-                   "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt")
+                   "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt",
+                   "@.env#L1-20", "@.env#5", "@innocent.txt#L1", "@~/.ssh/work#L1-2", "@.env-prod", "@.env_local",
+                   "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
+                   "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
+                   "@app/.kube/config-prod", "@work_ed25519", "@bitbucket-rsa", "@~/test_rsa", "@plain#L1",
+                   "@.kube/linked.yaml", "@bag", "@putty", "@bom", "@bundle", "@legacy",
+                   "@gcp.json", "@legacy.json", "@indented.yaml", "@quoted", "@spaces", "@pgp", "@a#b#L1", "@c#proj/.env#L1-20", "@.env#a#b",
+                   "@app/.kube/config2", "@app/.kube/config-mapbox", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
+                   "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
-                   "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts")
+                   "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts",
+                   "@.env.example#L1-5", "@.env-example", "@~/.ssh/config", "@~/.ssh/config.d/work",
+                   "@~/.ssh/known_hosts.old", "@~/.ssh/keys/work.pub", "@src/app.py#L1-20", "@~/.kube/cache/x",
+                   "@README.md#environment", "@src/primary_key.py", "@.environment",
+                   "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa",
+                   "@app/.kube/configmap.yaml", "@app/.kube/config-map.yml", "@app/.kube/config_maps", "@app/.kube/config-map2.yaml",
+                   "@app/.kube/configure.sh", "@app/.kube/configMapGenerator.yaml", "@doc.md", "@short.md", "@path.md", "@far.py", "@far2.py", "@lib_rsa", "@parser.py", "@src/generate_rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
+                               env={**os.environ, "HOME": str(self.home)},
                                capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, rc, prompt)
         for raw in ('{"prompt": null}', '{"prompt": 123}', ""):
@@ -2704,7 +2791,9 @@ class GitIdentityHookTest(unittest.TestCase):
         (self.dir / "pp-gitconfig").write_text("[user]\n\tname = Me\n" + line)
 
     def fixture(self, name="pp", files=HOOK_FILES, init=()):
-        self.env = clean_env(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "pp-gitconfig"))
+        (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n")
+        self.env = clean_env(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "pp-gitconfig"),
+                             DOT_AGENTS_BLOCKLIST=str(self.dir / "pp-blocklist"))
         self.set_global(ME)
         self.work = self.dir / name
         self.g("init", "-q", "-b", "main", *init, str(self.work), cwd=self.dir)
@@ -2718,8 +2807,8 @@ class GitIdentityHookTest(unittest.TestCase):
     def line(self, local, remote=ZERO, local_ref="refs/heads/secretref-local"):
         return f"{local_ref} {local} refs/heads/secretref-remote {remote}\n"
 
-    def pre_push(self, *lines, code=0):
-        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), "secretremote", "/secret/url"],
+    def pre_push(self, *lines, code=0, remote="secretremote", url="/secret/url"):
+        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), remote, url],
                            input="".join(lines), cwd=self.work, env=self.env, capture_output=True,
                            text=True, check=False)
         self.assertNotIn("Traceback", r.stderr)
@@ -2876,6 +2965,155 @@ class GitIdentityHookTest(unittest.TestCase):
             self.assert_mismatch(foreign)
             self.assertEqual(self.run_hook("PreToolUse", f"git push origin {mine}:refs/heads/t", cwd=self.work), "")
             self.assertIn('"deny"', self.run_hook("PreToolUse", f"git push origin {foreign}:refs/heads/t", cwd=self.work))
+
+    def test_pre_push_scans_outgoing_commits(self):
+        self.fixture()
+        self.g("remote", "add", "origin", "/secret/url")
+        bad, name = "on internal-host-3\n", "internal-host-4.txt"
+
+        def add(path, text, message="add", *args):
+            (self.work / path).write_text(text)
+            self.g("add", path)
+            self.g("-c", f"user.email={ME}", "commit", "-q", "-m", message, *args)
+            return self.rev()
+
+        def blocked(oid, kind, commit=None):
+            err = self.pre_push(self.line(oid), code=1, remote="origin")
+            self.assertIn("ERROR: pre-push: outgoing commits match", err)
+            self.assertIn(f"{(commit or oid)[:12]} {kind}", err)
+            if commit not in (None, oid):
+                self.assertNotIn(oid[:12], err)
+            for secret in ("internal-host", "ghp_"):
+                self.assertNotIn(secret, err)
+
+        def passes(oid):
+            self.pre_push(self.line(oid), remote="origin")
+
+        passes(add("ok", "fine\n"))
+        clean = self.rev()
+        side = add("f", bad)
+        patch = self.g("format-patch", "-1", "--stdout").stdout
+        removed = add("f", "gone\n")
+        with self.subTest("removed again, still in the history"):
+            blocked(removed, "content", side)
+        for command in (("cherry-pick", side), ("merge", "-q", "--no-ff", "-m", "merge", side)):
+            with self.subTest(command[0]):
+                self.g("checkout", "-q", "--detach", clean)
+                add("other", "x\n")
+                self.g(*command)
+                blocked(self.rev(), "content", self.rev() if command[0] == "cherry-pick" else side)
+        with self.subTest("am"):
+            self.g("checkout", "-q", "--detach", clean)
+            subprocess.run(["git", "am", "-q"], input=patch, text=True, cwd=self.work, env=self.env,
+                           check=True, capture_output=True)
+            blocked(self.rev(), "content")
+        for case, content, path, kind in (("text", bad, "m", "content"), ("binary", "\0" + bad, "m", "content"),
+                                          ("-diff attribute", bad, "m.lock", "content"),
+                                          ("file name", "x\n", name, "file name")):
+            with self.subTest("only in the merge commit", case=case):
+                conflict = "m.lock" if path == "m.lock" else "m"
+                self.g("checkout", "-q", "--detach", clean)
+                start = add(".gitattributes", "*.lock -diff\n")
+                left = add(conflict, "left\n")
+                self.g("checkout", "-q", "--detach", start)
+                add(conflict, "right\n")
+                self.g("merge", "-q", left, check=False)
+                (self.work / conflict).write_text("both\n")
+                self.g("add", conflict)
+                blocked(add(path, content, "merge"), kind)
+        with self.subTest("published content merged in"):
+            self.g("update-ref", "refs/remotes/origin/pub", side)
+            self.g("checkout", "-q", "--detach", clean)
+            add("other", "x\n")
+            self.g("merge", "-q", "--no-ff", "-m", "merge", side)
+            passes(self.rev())
+            passes(add("f", "gone\n", "remove it"))
+        with self.subTest("published where origin fetches from, pushed to its pushurl"):
+            self.pre_push(self.line(self.rev()), code=1, remote="origin", url="/public/url")
+        with self.subTest("published on another remote only"):
+            self.pre_push(self.line(self.rev()), code=1, remote="other")
+            self.g("update-ref", "refs/remotes/origin/pub", clean)
+            self.g("update-ref", "refs/remotes/private/pub", side)
+            blocked(side, "content")
+            self.g("update-ref", "-d", "refs/remotes/private/pub")
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("published line beside a conflict"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("c", bad + "theirs\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("c", "mine\n")
+            self.g("merge", "-q", published, check=False)
+            merged = add("c", bad + "both\n", "merge")
+            self.assertIn("+ on internal-host-3", self.g("show", "--cc", merged).stdout)
+            passes(merged)
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("conflict settled with the published side"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("b", "\0theirs internal-host-6\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("b", "\0mine\n")
+            self.g("merge", "-q", published, check=False)
+            self.g("checkout", "--theirs", "b")
+            passes(add("ok", "6\n", "merge", "-a"))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        for kind, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
+                           ("message", ("ok", "3\n", "fix\n\n# internal-host-5")),
+                           ("content", ("ok", "ghp_" + "a" * 30 + "\n")),
+                           ("content", ("ok", "\0internal-host-5\n")),
+                           ("content", ("ok", "++ internal-host-5\n"))):
+            with self.subTest(kind, args=args):
+                self.g("checkout", "-q", "--detach", clean)
+                blocked(add(*args), kind)
+        with self.subTest("non-ASCII"):
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n^Ørsted\n", encoding="utf-8")
+            self.g("config", "i18n.logOutputEncoding", "ISO-8859-1")
+            for kind, args in (("message", ("ok", "5\n", "Ørsted")), ("file name", ("Ørsted.txt", "x\n"))):
+                self.g("checkout", "-q", "--detach", clean)
+                blocked(add(*args), kind)
+            self.g("config", "--unset", "i18n.logOutputEncoding")
+        with self.subTest("anchored pattern"):
+            (self.dir / "pp-blocklist").write_text("internal-host-3$\n^internal-host-4\n")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add('internal-host-4 "x".txt', "x\n"), "file name")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add("ok", "7\n", "on internal-host-3\r\n", "--cleanup=verbatim"), "message")
+            self.g("checkout", "-q", "--detach", clean)
+            start = add(".gitattributes", "*.lock -diff\n")
+            left = add("m.lock", "left\n")
+            self.g("checkout", "-q", "--detach", start)
+            add("m.lock", "right\n")
+            self.g("merge", "-q", left, check=False)
+            blocked(add("m.lock", "on internal-host-3\r\n", "merge"), "content")
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n")
+        with self.subTest("hidden by git replace"):
+            self.g("checkout", "-q", "--detach", clean)
+            self.g("replace", side, clean)
+            blocked(side, "content")
+            self.g("replace", "-d", side)
+        with self.subTest("removing a published name"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add(name, "x\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            passes(add(name, "edited\n"))
+            self.g("rm", "-q", name)
+            passes(add("ok", "4\n"))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("git config that changes the output"):
+            for key, value in (("color.ui", "always"), ("diff.external", "true"), ("log.showRoot", "false"),
+                               ("log.diffMerges", "off"), ("log.showSignature", "true")):
+                self.g("config", key, value)
+            blocked(side, "content")
+            self.g("checkout", "-q", "--orphan", "root")
+            blocked(add("f", bad), "content")
+        with self.subTest("no blocklist"):
+            self.g("checkout", "-q", "--detach", clean)
+            self.env["DOT_AGENTS_BLOCKLIST"] = str(self.dir / "missing")
+            self.assertIn("unreadable", self.pre_push(self.line(clean), code=1))
+            passes(self.base)
+            self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"] = "1"
+            passes(clean)
 
     def test_pre_push_input_sha256(self):
         self.fixture(init=("--object-format=sha256",))
@@ -3343,6 +3581,9 @@ class HookTest(unittest.TestCase):
 
     def test_pre_commit(self):
         for text, rc in (("hello\n", 0), ("on internal-host-3\n", 1),
+                         ("PuTTY-User-Key-File-" + "3: ssh-ed25519\n", 1),
+                         ("PuTTY-User-Key-File-" + "3: ecdsa-sha2-nistp256\n", 1),
+                         ("-----" + "BEGIN PGP PRIVATE KEY BLOCK-----\n", 1),
                          ("tok github_pat_" + "a" * 30 + "\n", 1)):
             (self.repo / "f.txt").write_text(text)
             self.git("add", "f.txt")
@@ -3372,6 +3613,129 @@ class HookTest(unittest.TestCase):
         res = self.hook_result("pre-commit", env=base_env)
         self.assertEqual(res.returncode, 1)
         self.assertIn("sandbox-secret-7", res.stderr)
+
+    def test_pre_commit_ignores_git_output_config(self):
+        (self.repo / "f.dat").write_text("on internal-host-3\n")
+        self.git("add", "f.dat")
+        for key, value in (("color.diff", "always"), ("color.ui", "always"), ("diff.external", "true"),
+                           ("diff.hide.textconv", "true"), ("diff.hide.command", "true")):
+            with self.subTest(key):
+                (self.repo / ".git" / "info" / "attributes").write_text("*.dat diff=hide\n")
+                self.git("config", key, value)
+                self.assertEqual(self.hook("pre-commit"), 1)
+                self.git("config", "--unset", key)
+        self.assertEqual(self.hook_result("pre-commit", env={"GIT_EXTERNAL_DIFF": "true"}).returncode, 1)
+
+    def test_pre_commit_ignores_submodule_content(self):
+        inner = self.repo / "inner"
+        inner.mkdir()
+        (inner / "f").write_text("on internal-host-3\n")
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        for args in (("init", "-q", "inner"), ("-C", "inner", "add", "f"),
+                     ("-C", "inner", *identity, "commit", "-q", "-m", "x"), ("add", "inner"),
+                     ("config", "diff.submodule", "diff")):
+            self.git(*args)
+        self.assertEqual(self.hook("pre-commit"), 0)
+
+    def test_pre_commit_file_names(self):
+        name = "internal-host-3 é.txt"
+        (self.repo / name).write_text("ok\n")
+        self.git("add", name)
+        res = self.hook_result("pre-commit")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(name, res.stderr)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+        (self.repo / name).write_text("edited\n")
+        self.git("add", name)
+        self.assertEqual(self.hook("pre-commit"), 0)
+        self.git("rm", "-qf", name)
+        self.assertEqual(self.hook("pre-commit"), 0)
+
+    def test_blocklist_file_format(self):
+        blocklist = self.repo / ".blocklist"
+        (self.repo / "f.txt").write_text("on zz-host here\n")
+        self.git("add", "f.txt")
+        for text in ("zz-host", "other\r\nzz-host\r\n", "\r\nzz-host\r\n", "^on zz-host here$\n",
+                     "\N{ZERO WIDTH NO-BREAK SPACE}zz-host\n"):
+            with self.subTest(text):
+                blocklist.write_bytes(text.encode())
+                self.assertEqual(self.hook("pre-commit"), 1)
+        (self.repo / "f.txt").write_text("fine\n")
+        self.git("add", "f.txt")
+        blocklist.write_bytes(b"# note\r\n\r\nzz-host\r\n")
+        self.assertEqual(self.hook("pre-commit"), 0)
+        for text in ("", "# only a comment\n", "\r\n\r\n"):
+            blocklist.write_text(text, newline="")
+            res = self.hook_result("pre-commit")
+            self.assertEqual(res.returncode, 1, text)
+            self.assertIn("empty", res.stderr)
+        fifo = self.repo / ".fifo"
+        os.mkfifo(fifo)
+        (self.repo / "f.txt").write_text("on zz-host\n")
+        self.git("add", "f.txt")
+        writer = subprocess.Popen(["sh", "-c", 'echo zz-host > "$1"', "-", str(fifo)])
+        res = self.hook_result("pre-commit", env={"DOT_AGENTS_BLOCKLIST": str(fifo)})
+        writer.wait(timeout=10)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("staged changes match", res.stderr)
+        blocklist.write_text("^zz-host\n")
+        (self.repo / "f.txt").write_text("fine\n")
+        (self.repo / 'zz-host "x".txt').write_text("fine\n")
+        self.git("add", "f.txt", 'zz-host "x".txt')
+        self.assertEqual(self.hook("pre-commit"), 1)
+        self.git("rm", "-qf", 'zz-host "x".txt')
+        self.assertEqual(self.hook("pre-commit"), 0)
+        blocklist.write_bytes("zz-host\n".encode("utf-16"))
+        self.assertIn("UTF-16", self.hook_result("pre-commit").stderr)
+        blocklist.write_text("zz-host$\n")
+        (self.repo / "f.txt").write_bytes(b"on zz-host\r\n")
+        self.git("add", "f.txt")
+        self.assertEqual(self.hook("pre-commit"), 1)
+        msg = self.repo / "MSG"
+        msg.write_text("fine\n")
+        for text in ("bad(\nzz-host\n", "a(\nb)\n", "(internal)-\\1-host\n"):
+            blocklist.write_text(text)
+            for hook, args in (("pre-commit", ()), ("commit-msg", (str(msg),))):
+                with self.subTest(text, hook=hook):
+                    res = self.hook_result(hook, *args)
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("line 1", res.stderr)
+
+    def test_mirror_follows_the_home_blocklist(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        source = home / ".config" / "dot-agents" / "blocked-patterns"
+        source.parent.mkdir(parents=True)
+        source.write_text("old-name\nnew-name\n")
+        mirror = self.repo / ".git" / "info" / "blocked-patterns"
+        (self.repo / "f.txt").write_text("hello\n")
+        self.git("add", "f.txt")
+        env = {"HOME": str(home), "DOT_AGENTS_BLOCKLIST": ""}
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 0)
+        self.assertFalse(mirror.exists())
+        mirror.write_text("old-name\n")
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 0)
+        self.assertEqual(mirror.read_text(), source.read_text())
+        self.assertEqual(stat.S_IMODE(mirror.stat().st_mode), 0o600)
+        # An empty home file, as when a sandbox masks it with /dev/null, neither counts nor empties the mirror.
+        (self.repo / "f.txt").write_text("on new-name\n")
+        self.git("add", "f.txt")
+        source.write_text("")
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 1)
+        self.assertEqual(mirror.read_text(), "old-name\nnew-name\n")
+
+    def test_pre_commit_warns_without_node(self):
+        script = self.repo / "workflows" / "full-review-fanout.js"
+        script.parent.mkdir()
+        script.write_text("x\n")
+        self.git("add", "workflows")
+        tools = self.repo / ".tools"
+        tools.mkdir()
+        for name in ("bash", "git", "grep", "awk", "tr", "mktemp", "rm", "dirname", "sort", "cat"):
+            (tools / name).symlink_to(shutil.which(name))
+        res = self.hook_result("pre-commit", env={"PATH": str(tools)})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("node not found on PATH", res.stderr)
 
     def test_pre_commit_ruff_and_shellcheck(self):
         if shutil.which("ruff"):
@@ -3506,6 +3870,11 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.hook("commit-msg", str(msg)), 1)
         msg.write_text("fix: a thing\n# internal-host-3 in a comment is ignored\n")
         self.assertEqual(self.hook("commit-msg", str(msg)), 0)
+        # `git commit -v` shows the diff below this line, and Git drops it all.
+        scissors = "# " + "-" * 24 + " >8 " + "-" * 24
+        for first, rc in (("fix: a thing", 0), ("on internal-host-3", 1)):
+            msg.write_text(f"{first}\n{scissors}\n-internal-host-3\n")
+            self.assertEqual(self.hook("commit-msg", str(msg)), rc)
 
 
 if __name__ == "__main__":
