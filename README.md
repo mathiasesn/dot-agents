@@ -611,9 +611,12 @@ A PR can edit the workflow, reporter, tests or this text, so follow the copy on 
 
 1. **Check the revision.** Open the PR's latest applicable Actions `check` run, then its `report`
    job summary under **Verification and approval changes** (the `check` job only aggregates job
-   results). Match `head` to the current PR tip, not a synthetic merge commit or a push run. `Fork`
-   is the merge base, not necessarily the latest base tip. Recheck after a push, conflict resolution
-   or changed comparison base; a superseded run is not evidence for the new diff.
+   results). Match `head` to the current PR tip (not a synthetic merge commit or a push run) and
+   verify `Fork` is the merge base with the PR's current target branch (not necessarily the latest
+   base tip, and not an earlier base branch). Recheck after a push, conflict resolution or changed
+   comparison base; a superseded run is not evidence for the new diff. Changing a PR's base branch
+   without a new push does not trigger a new `check` run, so run Step 4's trusted-copy recipe or
+   recheck after a new push.
 2. **Scan the actual changed file list too.** Use the report as an index, not a verdict. `No watched
    changes` with no sensitive paths in **Files changed** needs only ordinary review. Read **Files
    touched** as well as **Observations** and **Changed expectations**: a workflow or permission edit
@@ -632,9 +635,10 @@ A PR can edit the workflow, reporter, tests or this text, so follow the copy on 
 4. **Don't rely on the PR to judge its own reporter.** If the summary is missing, unavailable
    (`Report unavailable — inspect the PR diff`), stale, omitted or inconsistent — or if the PR
    changes the workflow, reporter or watch rules — inspect the current diff independently and use
-   the [trusted-copy recipe](#verification-report) from `main`. Run only the trusted script against
-   Git objects, never the PR's code, and inspect omitted items directly with Git. If the comparison
-   cannot be reconstructed, do not infer safety from the absence of warnings.
+   the **Trusted-copy recipe** under [How the verification report works](#verification-report)
+   (under **Limits**). Run only the trusted script against Git objects, never the PR's code, and
+   inspect omitted items directly with Git. If the comparison cannot be reconstructed, do not infer
+   safety from the absence of warnings.
 5. **Decide.** Hold if a lost check, changed expectation or broader permission is unexplained, its
    replacement is unproven, or the relevant diff cannot be verified. Otherwise return to ordinary
    CI, conversation and human merge checks. Neither a green `check` nor this checklist authorizes an
@@ -645,8 +649,10 @@ A PR can edit the workflow, reporter, tests or this text, so follow the copy on 
 <summary><b>How the verification report works</b></summary>
 
 On a PR, open the `check` workflow run in Actions and read the summary of its `report` job, under
-**Verification and approval changes**. To get the same report locally, pass two full commit IDs from a clone with
-full history:
+**Verification and approval changes**. To get the same report locally from a trusted checkout, pass
+two full commit IDs from a clone with full history (for an untrusted PR, or one that changes the
+workflow, reporter or watch rules, use **Trusted-copy recipe** under **Limits** below instead of
+running the checked-out script):
 
 ```bash
 python3 -I scripts/verification_changes.py "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
