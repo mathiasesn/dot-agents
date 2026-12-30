@@ -162,7 +162,7 @@ Replace the template's first sentence for these three:
 
 **`regressionBase`** is the commit where proofs are re-run to see whether the change caused the bug. For uncommitted changes (a file target's too) and a single commit, pass the Diff's start. For a file target with no diff, pass `regressionBase: "none"`: there is no change to compare with. For branch and range targets with a PR, run `git fetch origin <the PR's base branch>`, then pass `regressionBase` = `git merge-base origin/<the PR's base branch> <head>`, or the Diff's start when that is an ancestor of the merge base. Otherwise leave it out: the verifiers work it out from the PR's base or the default branch.
 
-**`liveUi`** is `true` for a diff that touches web UI or browser files (components, templates, styles, Playwright or UI tests), or a change whose live check drives a browser; otherwise `false`. The manual fallback picks the live tester's row in **Models** by the same rule.
+**`liveUi`** is `true` for a diff that touches web UI or browser files (components, templates, styles, Playwright or UI tests), or a change whose live check drives a browser; otherwise `false`.
 
 **Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type`, `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
 
