@@ -598,39 +598,100 @@ FROZEN_SITE = {
     "stopping the script leaves the shop writable": SNAP
     + """
 CHILD = '''
-import runpy, signal, sys, time
+import json, os, runpy, signal, sys, threading, time
+from pathlib import Path
 from snap.site import Site
 signal.signal(signal.SIGINT, signal.default_int_handler)
-real, root, delay = Site.copy, sys.argv[1], float(sys.argv[2])
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+root, delay, stop_sig = Path(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
+copy_lock, abort_lock = threading.Lock(), threading.Lock()
+real_copy = Site.copy
 def slow(self, *args):
     time.sleep(delay)
-    real(self, *args)
-    with open(root + "/copied", "a") as log:
-        log.write("x")
+    real_copy(self, *args)
+    with copy_lock:
+        with (root / "copied").open("a", encoding="utf-8") as log:
+            log.write("x")
 Site.copy = slow
-sys.argv = ["snap", root]
+if stop_sig:
+    real_abort, fired = Site.abort, [False]
+    def record(event, **fields):
+        with abort_lock:
+            with (root / "trace.jsonl").open("a", encoding="utf-8") as log:
+                print(json.dumps({"event": event, **fields}), file=log, flush=True)
+    def traced_abort(self, *args):
+        with abort_lock:
+            first_entry = not fired[0]
+            fired[0] = True
+        if not first_entry:
+            return real_abort(self, *args)
+        after_first = (root / "first_sent").exists()
+        frozen = self.read_only()
+        record("abort_entry", after_first=after_first, frozen=frozen)
+        if after_first and frozen:
+            attempt_frozen = self.read_only()
+            record("second_signal_attempt", frozen=attempt_frozen)
+            if attempt_frozen:
+                try:
+                    os.kill(os.getpid(), stop_sig)
+                except OSError as error:
+                    record("second_signal_error", error=str(error))
+                    raise
+                record("second_signal_continued")
+        return real_abort(self, *args)
+    Site.abort = traced_abort
+sys.argv = ["snap", str(root)]
 runpy.run_module("snap", run_name="__main__")
 '''
 for stop, twice in [(s, t) for s in (signal.SIGINT, signal.SIGTERM) for t in (False, True)]:
+    label = f"{stop.name}{' twice' if twice else ''}"
     root = shop(400)
-    # Slower copies the second time, so that the second signal arrives during the cleanup.
-    command = [sys.executable, "-c", CHILD, str(root), "0.5" if twice else "0.1"]
+    copied_file = root / "copied"
+    command = [sys.executable, "-c", CHILD, str(root), "0.1", str(int(stop) if twice else 0)]
     child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    give_up = time.monotonic() + 20
-    while not list(root.glob("snapshots/*/t*")):
-        assert time.monotonic() < give_up, "never started"
-        time.sleep(0.01)
-    child.send_signal(stop)
-    if twice:
-        time.sleep(0.15)
-        child.send_signal(stop)
-    child.wait(90)
     try:
+        try:
+            ready_deadline = time.monotonic() + 15
+            while True:
+                if copied_file.exists() and copied_file.stat().st_size > 0 and list(root.glob("snapshots/*/t*")):
+                    break
+                rc = child.poll()
+                assert rc is None, f"readiness: child exited early (code {rc})"
+                assert time.monotonic() < ready_deadline, "readiness: timed out waiting for copy progress"
+                time.sleep(0.01)
+            rc = child.poll()
+            assert rc is None, f"first signal: child exited before send (code {rc})"
+            (root / "first_sent").write_text("1", encoding="utf-8")
+            child.send_signal(stop)
+            try:
+                child.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("exit wait: child did not exit within 25s") from None
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+        if twice:
+            trace_file = root / "trace.jsonl"
+            events = (
+                [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                if trace_file.exists()
+                else []
+            )
+            entries = [e for e in events if e.get("event") == "abort_entry"]
+            assert entries, "cleanup exercise: Site.abort not entered"
+            assert entries[0].get("after_first") is True, "cleanup exercise: Site.abort entered before first signal"
+            assert entries[0].get("frozen") is True, "cleanup exercise: shop was not read-only before second signal"
+            errors = [e for e in events if e.get("event") == "second_signal_error"]
+            assert not errors, f"second signal send failed: {errors[0].get('error', 'unknown')}"
+            attempts = [e for e in events if e.get("event") == "second_signal_attempt"]
+            assert attempts, "cleanup exercise: second signal not attempted"
+            assert attempts[0].get("frozen") is True, "cleanup exercise: shop was not read-only before second signal"
         clean(root)
-        copied = len((root / "copied").read_text())
+        copied = len(copied_file.read_text(encoding="utf-8"))
         assert copied < 200, f"copied {copied} of 400 tables before it stopped"
     except AssertionError as error:
-        raise AssertionError(f"{stop.name}{' twice' if twice else ''}: {error}") from None
+        raise AssertionError(f"{label}: {error}") from None
 """,
     "an interrupt while copying leaves the shop writable": SNAP
     + """
