@@ -4228,6 +4228,16 @@ class AddressReviewPostHookTest(unittest.TestCase):
             self.assertEqual(self.run_hook(raw=raw), "", raw)
 
 
+class InstructionsTest(unittest.TestCase):
+    def test_status_line_rule_is_the_same_in_both_files(self):
+        # Claude Code skips the global AGENTS.md in a repo with its own CLAUDE.md, so the rule is in both.
+        agents, claude = (
+            [line for line in (REPO / "instructions" / name).read_text().splitlines() if "status line" in line]
+            for name in ("AGENTS.md", "CLAUDE.md"))
+        self.assertEqual(len(agents), 1, "instructions/AGENTS.md needs exactly one status-line rule")
+        self.assertEqual(claude, agents, "change the status-line rule in both instruction files")
+
+
 class HookTest(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp())

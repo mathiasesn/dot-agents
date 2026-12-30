@@ -26,6 +26,8 @@ When the next step needs a shell check's result, run short checks in the foregro
 
 Give every wait loop a deadline. On the completion notification, read the result and continue without a user nudge; on failure or timeout, diagnose it or report the blocker. A completed check is never approval to push, post or re-request review by itself.
 
+# Status lines
+
 Before launching a slow or background command, starting a major new phase, or changing plans, print one short status line so a quiet terminal doesn't look hung. That line doesn't count as preamble. Stay silent during quick lookups and small edits.
 
 # Review findings
