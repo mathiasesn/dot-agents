@@ -287,7 +287,7 @@ class Syncer:
 
     def log(self, msg: str):
         self.actions.append(msg)
-        print(msg)
+        print(printable(msg))
 
     def _backup_path(self, dst: Path) -> Path:
         # Mirror the full path for destinations outside HOME so same-named files
