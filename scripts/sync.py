@@ -613,11 +613,7 @@ class Syncer:
             self.ensure_symlink(dst, src)
 
     def _is_broken_link(self, link: Path) -> bool:
-        # Before 3.14 these Path methods raise on an unreadable directory: a real sync stops
-        # on that, preview and doctor carry on and report it.
-        if self.dry_run:
-            return os.path.islink(link) and not os.path.exists(link)
-        return link.is_symlink() and not link.exists()
+        return broken_link(link) is not None  # A link into a locked folder may be fine.
 
     def pi_old_roots(self) -> set[Path]:
         roots = set()
