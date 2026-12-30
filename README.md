@@ -55,7 +55,7 @@ learn from the review.
 Three ideas run through all of it:
 
 - **Proof over opinion.** `/full-review` tries to prove each finding with a failing run, and `/diagnose` won't fix a bug it hasn't seen fail.
-- **You hold the button.** `/ship-spec` opens draft PRs only, and nothing gets posted to a reviewer, marked ready or merged without you.
+- **You hold the button.** The workflows tell the agent to open draft PRs only, and to post to a reviewer, mark ready or merge only with your yes. Those are instructions: [Safety nets](#%EF%B8%8F-safety-nets) shows what is enforced.
 - **Never the same mistake twice.** `/correct` turns a repeated mistake into a type, a lint or a test, not another line in a prompt.
 
 ---
@@ -126,7 +126,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 
 | Skill | What it does |
 |---|---|
-| [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run |
+| [`full-review`](skills/full-review/SKILL.md) | Up to six parallel reviewers, picked by the diff, among them a live tester and Codex as a second model; proves each finding with a failing run. [Its script](skills/full-review/references/contributions.md) shows which reviewers found verified bugs alone |
 | [`blast-radius`](skills/blast-radius/SKILL.md) | Finds what a change could break outside its diff, and proves the one fact that makes it safe (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
 | [`triage-findings`](skills/triage-findings/SKILL.md) | Walks you through review findings one at a time, fixing or drafting replies |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vets a performance number with seven questions before you report or act on it (adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT) |
@@ -183,6 +183,7 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
+├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
@@ -457,19 +458,102 @@ client loaded or ran anything.
 
 ## 🛡️ Safety nets
 
-| Guard | What it does |
-|---|---|
-| **Secret guard** (`pre-commit`, `commit-msg`) | Blocks generic secret shapes plus internal names (hosts, repos, companies) in staged files and commit messages |
-| **Checks** (`pre-commit`) | Unit tests, `ruff`, `shellcheck`, and offline `skillevaluator tier1` checks on staged skills |
-| **Push identity check** (`pre-push`) | Aborts a `git push` from this checkout, from any program that runs its Git hooks, when an unpublished commit has another author email than your global `user.email` |
-| **Git identity hook** (Claude Code) | Drops placeholder repo-level identities on session start, blocks setting a repo-level `user.name`/`user.email`, and blocks `git push` (also via `cd`/`-C`) when an unpushed commit has another author's email |
-| **Address-review submit hook** (Claude Code) | Once `sync.sh` has registered it, asks for confirmation (`permissionDecision: "ask"`) before any Bash command that spells out `round.py post --submit`, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description. A command that only mentions it asks too. A host without this clone, only copied skills, gets no prompt |
-| **Secret mention hook** (Claude Code) | Blocks a prompt that `@`-attaches a secrets file (shell rc files, `.env*`/`.envrc`, `.netrc`, `.npmrc`, cloud and kube configs, `*.pem`, private SSH keys; symlinks resolved), which would paste every secret in it into the transcript. Templates like `.env.example` pass |
-| **CI** | Requires SkillEvaluator Tier 1 for every top-level skill on PRs and pushes to `main` |
-| **Verification report** (CI) | Lists in a PR's Actions summary which files that define or approve "passing" changed. Not a check |
+An instruction asks a model to do something. It stops nothing if the model ignores it. What can
+step in depends on what you sync:
 
-Run the full suite locally with `./scripts/check.sh`.
+- **`./sync.sh --only claude`** installs the instructions and registers this repo's hook commands in Claude
+  Code's user settings. They also apply in **your other repos**, as long as hooks are enabled and this
+  checkout's scripts are there: a missing script is skipped, not an error.
+- **`./sync.sh --only codex`** installs skills and `AGENTS.md`, and no client hook. **Pi, OpenCode and
+  Antigravity** get [their own mix of files](#-how-sync-works), also without client hooks. Syncing one of
+  them later leaves existing Claude Code hooks in place.
+- **Any real sync from a Git checkout**, whichever harness you pick, also turns on the Git hooks in
+  `.githooks`, unless you have your own. They cover commits and pushes in **dot-agents only**, from an
+  agent or a terminal, and `--no-verify` skips them ([more limits](#push-identity-check)). `--dry-run`,
+  `--doctor` and an export without `.git` don't turn them on.
 
+<a id="claude-agents-md"></a>
+Installed doesn't mean loaded. By default Claude Code reads the synced `~/.claude/AGENTS.md` only when you work
+under your home directory with no project `CLAUDE.md` or `CLAUDE.local.md` there or above
+([docs](https://code.claude.com/docs/en/memory#agents-md)).
+
+This is what the repo supplies, not everything your client or GitHub can do.
+
+| Safeguard | Trigger | What happens | Where it applies | Source and [check](#check-a-safeguard) |
+|---|---|---|---|---|
+| **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting:** asks the client not to start it. Not access control: the model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. For Antigravity, sync drops the flag when it turns commands into skills. Not every skill is marked | [Claude Code flag](skills/diagnose/SKILL.md), [Codex flag](skills/diagnose/agents/openai.yaml) · check 1 |
+| **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env`, `.env.local`, `.env-prod`, `.netrc`, `.npmrc`, `.aws/credentials`, files directly in `~/.kube/`, `*.pem`, `id_rsa` and most files under `.ssh/`, also with a line range (`.env#L1-20`) or a common backup suffix (`.env.bak`), or when the file holds a private key (it reads the first MiB). Templates like `.env.example` and other names pass. Doesn't look for other secrets in the file, or see pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
+| **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) and `git push` (`pre-push`) | **Blocks** when an added line, a new file name or the message matches a generic secret shape or an internal name, or when no valid blocklist is readable (a missing one can be [bypassed](#blocklist)). The push scans every commit that is new to that remote, so it also covers merges, rebases and cherry-picks. It has [known gaps](#blocklist) | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`pre-push`](.githooks/pre-push), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
+| **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips a check when `ruff`, `shellcheck`, `skillevaluator` or `node` isn't installed; without `uv` it skips only the `orchestrate` tests | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
+| **Git identity hook** | Session start, and each Bash command | Session start: **removes** a placeholder repo-level identity, **warns** without a global email. Bash: **blocks** recognized repo-level `user.name`/`user.email` writes, and a recognized `git push` (also via `cd`/`-C`) of unpushed commits with another author's email. Without a global email it skips the author check. Doesn't check commits | Claude Code, any repo | [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 4 |
+| **Push identity check** | `git push` (`pre-push`) | **Blocks** the whole push when an unpublished commit has another author email than your global `user.email`, or when that is unset and the push has unpublished commits. Not authentication, and doesn't see API writes or server-side merges | Git hooks, dot-agents only, from any program that runs them | [`pre-push`](.githooks/pre-push), [`git_identity_hook.py`](scripts/git_identity_hook.py) · check 5 |
+| **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
+| **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
+| **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
+| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
+| **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
+| **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
+
+Run the full suite locally with `./scripts/check.sh`. Its ship-spec section checks the eval's
+fixture and grader with a scripted agent: the grader accepts a good record and rejects each broken
+one. It does not show that a model follows `/ship-spec`; see
+[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
+
+**Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
+completion check and doesn't run the test suite. If a project needs a check when the agent stops,
+add it to that project yourself, and only for code you trust. Keep it narrow, give it a time limit
+and let it accept tests that are meant to fail, as in the first step of tests-first work. Don't
+assume that a hook runs inside the shell sandbox.
+
+Checks run in three other places. In any project, `/orchestrate` and `/ship-spec` end with an
+explicit step where the agent runs the CI commands (`orch finish` only prints the workflows, so its
+output is not a passing suite). In this repo only, the pre-commit hook picks checks by staged path,
+and CI runs whether or not an agent stopped. Sync doesn't make CI a required check: that is a
+repository rule.
+
+<a id="check-a-safeguard"></a>
+<details>
+<summary><b>Check a safeguard without real secrets or a real push</b></summary>
+
+1. `diagnose` has both flags (linked in the table), [`plan-task`](skills/plan-task/SKILL.md) has neither. The
+   `manual-only skills` section of [`check.sh`](scripts/check.sh) fails when a skill has the Claude Code
+   flag but not the Codex one. It doesn't check the reverse, commands or what a client does.
+2. `SyncTest.test_secret_mention_hook`. Never try it with a real secrets file.
+3. `HookTest.test_pre_commit`, `HookTest.test_pre_commit_fail_closed_and_git_info_mirror`,
+   `HookTest.test_commit_msg` and `GitIdentityHookTest.test_pre_push_scans_outgoing_commits`. The commit hooks print the lines they matched, so use made-up data only.
+4. `GitIdentityHookTest.test_session_start_drops_placeholder_identity`,
+   `GitIdentityHookTest.test_repo_identity_config_denied` and
+   `GitIdentityHookTest.test_push_blocked_for_other_author`.
+5. `GitIdentityHookTest.test_terminal_push_after_sync` syncs only Codex, then pushes to a local bare
+   repo with and without the hook.
+6. `AddressReviewPostHookTest.test_asks_with_preview_on_submit_forms` and
+   `AddressReviewPostHookTest.test_allows_readonly_stage_only_and_unrelated_commands`.
+7. Read the active rules of a branch. This changes nothing:
+
+   ```bash
+   gh api 'repos/{owner}/{repo}/rules/branches/main'
+   ```
+
+   Write a `/` in a branch name as `%2F`. Classic branch protection is separate and not listed there.
+   An error or an empty list means "unknown", not "unprotected".
+8. For how sync sets the hooks up: `SyncTest.test_hooks_wired_once`,
+   `SyncTest.test_missing_hook_script_blocks_nothing` (a missing script is skipped) and
+   `SyncTest.test_preserve_git_hooks` (your own Git hooks are kept).
+
+The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run them from the repo root, in an empty
+environment with a temporary home. One command takes several names:
+
+```bash
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv python dir)" \
+  uv run --offline --no-config --no-project --python '>=3.11' python -I scripts/test_sync.py SyncTest.test_secret_mention_hook
+```
+
+They run the hook scripts on made-up input and launch no harness. For what sync installs, use the
+[verification map](.agents/skills/verify-dot-agents/features/README.md#which-check-for-which-change).
+
+</details>
+
+<a id="blocklist"></a>
 <details>
 <summary><b>How the blocklist works</b></summary>
 
@@ -482,6 +566,21 @@ Run the full suite locally with `./scripts/check.sh`.
   [don't sync from a feature worktree](#try-a-change-before-it-goes-live).
 - Commits **fail closed** when no blocklist is readable. On a fresh machine, set
   `DOT_AGENTS_ALLOW_NO_BLOCKLIST=1` to bypass.
+- Each line is one extended regex (`grep -E`) without backreferences, and `#` starts a comment line. An invalid
+  line **blocks** every commit, and every push that sends new commits, until you fix it.
+- `sync.sh` creates the mirror. After that, each commit, and each push with new commits, updates it from your home
+  blocklist, unless that is empty or unreadable or `DOT_AGENTS_BLOCKLIST` is set. A blocklist without names counts as missing.
+- The push check names each commit that matches, not the text. Rewrite that commit: removing the text in a later
+  one still publishes it. Only commits that the remote you push to already has are skipped. The first push to a new
+  remote scans the whole history, and so does each push to a URL, or to a push URL other than the one you fetch from.
+- Known gaps, not a complete list:
+  - Commits the remote already has, or had at the last fetch: after `git remote set-url`, run `git fetch --prune` first.
+  - Author and committer names and emails, annotated tag messages, tags that point
+    at a file instead of a commit, and branch and tag names.
+  - `git commit` itself skips message lines that start with `#`. The push scan catches the ones Git keeps.
+  - Names you added since the mirror was last updated, when a sandbox hides your home blocklist.
+  - A binary file that a merge itself changed is scanned whole, so text in it that was already published blocks too.
+  - Anything pushed with `--no-verify`, or from a checkout whose Git hooks are off.
 - The `skillevaluator` checks (`schema,version,pii,license,unicode,quality,lint,dependency`)
   are optional locally. If the CLI is missing, local checks warn and skip them.
   To match CI without model credentials:
@@ -494,6 +593,7 @@ Run the full suite locally with `./scripts/check.sh`.
 
 </details>
 
+<a id="verification-report"></a>
 <details>
 <summary><b>How the verification report works</b></summary>
 
@@ -553,9 +653,11 @@ not refresh a finished run.
 
 For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
 
+<a id="push-identity-check"></a>
 <details>
 <summary><b>How the push identity check works</b></summary>
 
+- After this check, the same hook runs the [secret guard](#blocklist) on the outgoing commits.
 - It checks pushes from this checkout only. It compares the author email of each commit you send
   with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
   commits is blocked.

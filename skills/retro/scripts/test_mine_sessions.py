@@ -4,6 +4,7 @@
 import contextlib
 import io
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -587,6 +588,8 @@ class MineSessionsTests(unittest.TestCase):
             ("use AIza" + "a" * 35, "a" * 35),
             ("jwt eyJhbGci.eyJzdWIi.c2lnbmF0", "c2lnbmF0"),
             ("-----BEGIN RSA " + "PRIVATE KEY-----\nfakevalue1", "fakevalue1"),
+            ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n\nfakevalue1", "fakevalue1"),
+            ("PuTTY-User-Key-File-" + "3: ssh-ed25519\nPrivate-Lines: 1\nfakevalue1", "fakevalue1"),
         ]:
             with self.subTest(text):
                 _, out, _ = self.run_main({"a": [row("1", text)], "b": [row("2", text)]})
@@ -594,7 +597,15 @@ class MineSessionsTests(unittest.TestCase):
                 self.assertNotIn(secret, out)
 
     def test_a_long_separator_line_is_masked_fast(self):
-        start = time.process_time()  # not the time other programs take
+        def reference():
+            start = time.process_time()  # not the time other programs take
+            re.findall(r"(?:[a-z]|\d)+?_|\s", "secret 1 " * 100_000)
+            return time.process_time() - start
+
+        # A limit in seconds fails on a slow CPU, so the limit is a multiple of plain regex work.
+        # Masking takes 21 to 25 times the reference, on Python 3.11 to 3.14.
+        before = reference()
+        start = time.process_time()
         m.redact("-" * 20_000)
         m.redact("http://a:b/" * 60_000)
         m.redact("http://a:" + "b/" * 60_000)
@@ -632,7 +643,8 @@ class MineSessionsTests(unittest.TestCase):
         m.redact("token: '" + "\\" * 20_001)
         for head, unit in (("password=x", "\n "), ("token = abc", "\n"), ("password=x", '\\"'), ("token: a or ", "\n ")):
             m.redact(head + unit * 20_000 + "y")
-        self.assertLess(time.process_time() - start, 5)
+        spent = time.process_time() - start
+        self.assertLess(spent / (before + reference()), 50)
 
     def test_empty_period_and_missing_root(self):
         self.assertEqual(self.run_main({"a": []})[0], 1)
