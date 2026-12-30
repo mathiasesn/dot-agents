@@ -2517,11 +2517,23 @@ class SyncTest(unittest.TestCase):
             (pi / name).unlink()
             (pi / name).symlink_to(locked / target)
         with self.unreadable(locked):
+            with self.subTest("own skill link"):
+                self.assert_proposed(self.previewed("--only", "pi"), pi, "relink skills/handoff")
             r = self.sync("--only", "pi", ok=False)
             finishes = sys.version_info >= (3, 14)
             self.assertEqual(r.returncode == 0, finishes, r.stderr)
             self.assertIn("not managed by dot-agents" if finishes else "PermissionError", r.stdout + r.stderr)
             self.assertEqual(os.readlink(pi / "AGENTS.md"), str(locked / "mine.md"))
+
+        shared = self.home / ".config" / "opencode"
+        shared.mkdir(parents=True, exist_ok=True)
+        (shared / "AGENTS.md").unlink(missing_ok=True)
+        (shared / "AGENTS.md").symlink_to(locked / "mine.md")
+        env = {"PI_CODING_AGENT_DIR": str(shared)}
+        with self.subTest("folder shared with OpenCode"), self.unreadable(locked):
+            preview = self.previewed("--only", "pi,opencode", env=env)
+            self.assertIn(f"{self.DENIED}{shared / 'AGENTS.md'}: ", preview.stderr)
+            self.assert_proposed(preview, self.home, "relink .config/opencode/AGENTS.md")
 
     def test_doctor_unreadable_repo_inputs(self):
         self.sync("--only", "antigravity")
