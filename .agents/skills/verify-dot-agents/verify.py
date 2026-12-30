@@ -61,6 +61,7 @@ HOOKS = [
     ("git_identity_hook.py", "SessionStart", ""),
     ("git_identity_hook.py", "PreToolUse", "Bash"),
     ("address_review_post_hook.py", "PreToolUse", "Bash"),
+    ("ui_screenshot_hook.py", "PreToolUse", "Bash"),
     ("secret_mention_hook.py", "UserPromptSubmit", ""),
 ]
 LOGICAL = {

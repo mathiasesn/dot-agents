@@ -55,6 +55,7 @@ CLAUDE_HOOKS = (
     ("git_identity_hook.py", "SessionStart", None, "Git identity hook"),
     ("git_identity_hook.py", "PreToolUse", "Bash", "Git identity hook"),
     ("address_review_post_hook.py", "PreToolUse", "Bash", "Address-review submit hook"),
+    ("ui_screenshot_hook.py", "PreToolUse", "Bash", "UI screenshot hook"),
     ("secret_mention_hook.py", "UserPromptSubmit", None, "Secret mention hook"),
 )
 SESSION_SOURCES = ("startup", "resume", "clear", "compact", "fork")
