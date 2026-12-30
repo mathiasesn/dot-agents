@@ -2022,6 +2022,138 @@ class SyncTest(unittest.TestCase):
                     self.assertEqual(self.refused("--only", harness), [f"error: {line}"])
                     self.assertEqual(self.tree(self.home, self.repo), before)
 
+    def test_locked_and_read_only_folders(self):
+        self.sync()
+        installed = self.home
+        plugin = f"{self.AGY}/skills"
+        for harness, folder, gone, listed in (
+            ("claude", ".claude", "AGENTS.md", None),
+            ("claude", ".claude/skills", "handoff", ".claude/AGENTS.md"),
+            ("codex", ".codex", "AGENTS.md", None),
+            ("pi", ".pi/agent", "mcp.json", None),
+            ("pi", ".pi/agent/skills", "handoff", ".pi/agent/AGENTS.md"),
+            ("opencode", ".config/opencode", "opencode.json", None),
+            ("antigravity", self.AGY, "plugin.json", ".agents/skills/handoff"),
+            ("antigravity", plugin, None, ".agents/skills/handoff"),
+            ("antigravity", f"{self.AGY}/agents", None, ".agents/skills/handoff"),
+        ):
+            for mode in (0, 0o400, 0o555):
+                with self.subTest(folder=folder, mode=oct(mode)):
+                    self.fresh_home()
+                    shutil.copytree(installed, self.home, symlinks=True, dirs_exist_ok=True)
+                    locked = self.home / folder
+                    if gone:
+                        (locked / gone).unlink()
+                    else:
+                        (locked / "old").mkdir()
+                    if listed:
+                        (self.home / listed).unlink()
+                    with self.unreadable(locked):
+                        locked.chmod(mode)
+                        preview = self.previewed("--only", f"{harness},codex")
+                        errors = self.refused("--only", f"{harness},codex")
+                    self.assertIn(f"WARNING: cannot {'write in' if mode == 0o555 else 'inspect'} "
+                                  f"{locked}", preview.stderr)
+                    self.assertNotIn(f"{locked}/", preview.stdout)
+                    if listed:
+                        self.assertIn(f"link {self.home / listed} ->", preview.stdout)
+                        self.assertFalse((self.home / listed).is_symlink())
+                    self.assertIn(f"error: cannot {'write in' if mode == 0o555 else 'inspect'} "
+                                  f"{locked}", errors[0])
+                    self.assertIn("; fix the permissions, then preview and sync", errors[0])
+
+    def test_read_only_folder_that_is_up_to_date(self):
+        self.sync()
+        folders = [self.home / p for p in (".claude", ".codex", ".pi/agent", self.AGY)]
+        for folder in folders:
+            folder.chmod(0o555)
+        try:
+            self.assertEqual(self.previewed().stderr, "")
+            self.sync()
+        finally:
+            for folder in folders:
+                folder.chmod(0o755)
+
+    def test_pi_link_into_a_locked_folder(self):
+        python = python_3_9(self)  # Path.exists raises on a locked folder before 3.14
+        locked, pi = self.home / "locked", self.home / ".pi" / "agent"
+        locked.mkdir()
+        (pi / "skills").mkdir(parents=True)
+        agents, skill = pi / "AGENTS.md", pi / "skills" / "handoff"
+        agents.symlink_to(locked / "instructions" / "AGENTS.md")
+        skill.symlink_to(locked / "skills" / "handoff")
+        with self.unreadable(locked):
+            preview = self.previewed("--only", "pi", python=python)
+            self.assertEqual(preview.stderr, "")
+            self.assertIn(f"relink {skill} (was ->", preview.stdout)
+            self.sync("--only", "pi", python=python)
+        self.assertEqual(agents.readlink(), locked / "instructions" / "AGENTS.md")
+        self.assertEqual(skill.readlink(), self.repo / "skills" / "handoff")
+
+    def test_read_only_folder_with_one_change_left(self):
+        self.sync()
+        skills, backups = self.home / ".codex" / "skills", self.home / ".dot-agents-backup"
+        stale, config = skills / "gone", self.home / ".claude.json"
+        stale.symlink_to(self.repo / "skills" / "gone")
+        config.write_text("{}")
+        backups.mkdir(exist_ok=True)
+        for harness, folder, path in (("codex", skills, stale), ("claude", backups, config)):
+            with self.subTest(harness):
+                folder.chmod(0o555)
+                try:
+                    if os.access(folder, os.W_OK):
+                        self.skipTest("chmod does not restrict this process")
+                    preview = self.previewed("--only", harness)
+                    self.assertIn(f"WARNING: cannot write in {folder}, needed for", preview.stderr)
+                    self.assertNotIn(f"{path}", preview.stdout)
+                    (error,) = self.refused("--only", harness)
+                    self.assertIn(f"cannot write in {folder}, needed for", error)
+                finally:
+                    folder.chmod(0o755)
+                self.assertTrue(os.path.lexists(path))
+
+    def test_unwritable_link_target_and_backups(self):
+        claude = self.home / ".claude"
+        dots, backups = self.home / "dots", self.home / ".dot-agents-backup"
+        skill = claude / "skills" / "handoff"
+        for folder in (claude, dots, backups, skill):
+            folder.mkdir(parents=True)
+        config = dots / "settings.json"
+        config.write_text('{"mine": 1}')
+        (claude / "settings.json").symlink_to(config)
+        for path, mode, message in (
+            (dots, 0, f"cannot inspect {claude / 'settings.json'}"),
+            (dots, 0o555, f"cannot write in {dots}, needed for {config}"),
+            (config, 0, f"cannot inspect {claude / 'settings.json'}"),
+            (backups, 0, f"cannot write in {backups}, needed for"),
+            (backups, 0o555, f"cannot write in {backups}, needed for"),
+            (skill, 0o555, f"cannot write in {skill}, needed for {skill}"),
+        ):
+            with self.subTest(path=path, mode=oct(mode)):
+                before = self.tree(self.home)
+                with self.unreadable(path):
+                    path.chmod(mode)
+                    self.assertIn(f"WARNING: {message}", self.previewed("--only", "claude").stderr)
+                    (error,) = self.refused("--only", "claude")
+                self.assertIn(f"error: {message}", error)
+                self.assertEqual(self.tree(self.home), before)
+
+    def test_config_link_that_only_realpath_can_follow(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        other = self.home / "other.json"
+        other.write_text('{"mine": 1}')
+        (settings.parent / "loop").symlink_to("loop")
+        for through in ("loop", "missing"):
+            with self.subTest(through):
+                settings.unlink(missing_ok=True)
+                settings.symlink_to(f"{through}/../../other.json")
+                result = self.sync("--only", "claude")
+                self.assertIn(f"write {settings} (was -> {through}/../../other.json)", result.stdout)
+                self.assertFalse(settings.is_symlink())
+                self.assertIn("hooks", json.loads(settings.read_text()))
+                self.assertEqual(other.read_text(), '{"mine": 1}')
+
     def test_blocked_directory_stops_every_harness(self):
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
         blocklist = self.home / "blocklist"
