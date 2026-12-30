@@ -45,14 +45,14 @@ If real cases are missing or incomplete, report **insufficient evidence** and as
 
 - **Window & freeze:** UTC start/end dates per policy window, fixed cutoff UTC, selection method (e.g., consecutive PRs per project), and any omitted PRs.
 - **Per PR:** opaque `project_key` and `pr_key`, policy in force per round plus verification evidence, original PR intent/scope, initial size/risk/task type, initial feedback volume, initial reviewer mix (human/bot), first actionable feedback UTC timestamp (or consistently shifted/relative UTC), reviewed head alias, prior approval state, endpoint (`merged`, `open`, `closed_unmerged`) and UTC timestamp, post-review work commit lineage (head aliases and push evidence, flagging pure base merges and history rewrites), confounders (CI duration, urgency, merge conflicts, reviewer models/effort, review route), and follow-up coverage gaps.
-- **Per batch & distinct cause:** `incoming` vs `self-review`, `round_id`, start/end revision aliases, severity, optional label, confirmation status, eligibility under `old` and `new`, action taken and whether automatic, policy deviation (if any), linked commit aliases, scope classification, value classification made **before** inspecting later feedback, before/after follow-up defect evidence (internal vs external discovery), review route, and any explicitly mapped redacted `contributions.py` summaries (`run_id` and displayed `number`).
+- **Per batch & distinct cause:** `incoming` vs `self_review`, `round_id`, start/end revision aliases, severity, optional label, confirmation status, eligibility under `old` and `new`, action taken and whether automatic, policy deviation (if any), linked commit aliases, scope classification, value classification made **before** inspecting later feedback, before/after follow-up defect evidence (internal vs external discovery), review route, and any explicitly mapped redacted `contributions.py` summaries (`run_id` and displayed `number`).
 
 ## Evidence sources and linking limits
 
 Use existing evidence only where explicitly linked.
 
 - **`round.py gather` side effects (`skills/address-review/SKILL.md`, `## 1. Gather`):** `gather` can fast-forward the PR branch and writes state and context files. Do not run it for this study.
-- **Replaceable checkpoints (`skills/address-review/scripts/round.py`, `checkpoint_path` and `gather`):** Checkpoints in `~/.local/state/address-review/` are replaced atomically across rounds via symlink swap (`os.replace`), so they are not a durable history of prior rounds.
+- **Replaceable checkpoints (`skills/address-review/scripts/round.py`, `checkpoint_path`, `gather`, and `save`):** `save()` overwrites the single per-(repo, PR, login) JSON checkpoint in `~/.local/state/address-review/` in place via a temporary file and `os.replace`, while `gather` atomically swaps the scratchpad `pr-<n>.json` symlink to point at it, so checkpoints are not a durable history of prior rounds.
 - **Decision-log key limits (`skills/address-review/scripts/round.py`, `log_rows` and `post`):** Logged rows record checkout basename, local date, `PR #<n>`, and a retry-deduplication `decision_id` hashed from `submitted_url:index`. That key is **not** a finding-to-fix or commit join, and an `applied` decision in `address` mode alone does not show whether the fix was automatic or user-approved.
 - **`contributions.py` limits (`skills/full-review/references/contributions.md`, `skills/full-review/scripts/contributions.py`):**
   - [PR #69](https://github.com/mathiasesn/dot-agents/pull/69) contribution records supply reviewer participation and finding context, **not** a PR census, policy record, lifecycle, or commit lineage. Use only redacted summaries supplied with an explicit mapping.
@@ -125,11 +125,11 @@ Copy these five tables into a private file outside Git (`umask 077`, `chmod 700`
 
 ### 2. PR-level worksheet
 
-| project_key | pr_key | policy | policy_evidence | stratum | pair_id | original_scope | initial_size | initial_risk_task_type | initial_feedback_volume | first_feedback_utc | reviewed_head_alias | prior_approval | initial_reviewers_mix | endpoint_status | endpoint_utc | commits_after_review | optional_fix_commits | rounds | additional_rounds | time_to_merge_h | unrelated_change | unrelated_kind | confounders | coverage_gaps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| | | | | | | | | | | | | | | | | | | | | | | | | |
+| project_key | pr_key | policy | policy_evidence | stratum | pair_id | original_scope | initial_size | initial_risk_task_type | initial_feedback_volume | first_feedback_utc | reviewed_head_alias | prior_approval | initial_reviewers_mix | endpoint_status | endpoint_utc | commits_after_review | optional_fix_commits | rounds | additional_rounds | time_to_merge_h | non_merged_duration_h | unrelated_change | unrelated_kind | confounders | coverage_gaps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | | | | | | | | | | | | | | | | | | | | | | | | | |
 
-Allowed values: `policy` ∈ `old | new | mixed | unknown | customized`; `stratum` ∈ `primary | internal_only | overlap | small_nit_only | exception_only | no_opportunity`; `endpoint_status` ∈ `merged | open | closed_unmerged`; `unrelated_change` ∈ `yes | no | unknown | n/a`; `unrelated_kind` ∈ `none | optional_fix_expansion | non_nit | both | unknown | n/a`.
+Allowed values: `policy` ∈ `old | new | mixed | unknown | customized`; `stratum` ∈ `primary | internal_only | overlap | small_nit_only | exception_only | no_opportunity`; `endpoint_status` ∈ `merged | open | closed_unmerged`; `time_to_merge_h` = hours for `merged`, else `n/a`; `non_merged_duration_h` = open age at cutoff or duration to unmerged closure for `open | closed_unmerged`, else `n/a`; `unrelated_change` ∈ `yes | no | unknown | n/a`; `unrelated_kind` ∈ `none | optional_fix_expansion | non_nit | both | unknown | n/a`.
 
 ### 3. Linked batch and cause worksheet
 
@@ -147,8 +147,8 @@ Allowed values: `source` ∈ `incoming | self_review`; `optional_label` ∈ `non
 | Excluded from primary (wrong policy class) | | | | |
 | No initial actionable feedback | | | | |
 | Separate strata (internal-only, overlap, small-nit-only, exceptions, no-opportunity) | | | | |
-| Primary-eligible PRs (merged) | | | | |
 | Primary-eligible PRs (open at cutoff / closed-unmerged) | | | | |
+| Primary-eligible PRs (merged) | | | | |
 | Matched 1:1 complete pairs (merged) | | | | |
 | Unmatched primary-eligible PRs (merged) | | | | |
 
@@ -156,7 +156,7 @@ Reconciliation rule (mutually exclusive): assign each supplied PR to the first m
 
 ### 5. Five-outcome summary and recommendation
 
-| Metric | Old (`n`, excl, `unknown`) | New (`n`, excl, `unknown`) | Paired delta (`new - old`) | Notes / counterexamples |
+| Metric | Old (`value; n, excl, unk`) | New (`value; n, excl, unk`) | Paired delta (`new - old`) | Notes / counterexamples |
 | --- | --- | --- | --- | --- |
 | Commits after initial review (`commits/PR`) | | | | |
 | Review rounds (`rounds/PR`) | | | | |
@@ -166,6 +166,10 @@ Reconciliation rule (mutually exclusive): assign each supplied PR to the first m
 | Follow-up findings: distinct new verified causes | | | | |
 | Follow-up findings: affected / assessable low-value fixes | | | | |
 
+Put each metric's own `(n, excl, unk)` in its arm cell. For `n > 1` complete pairs, report per-arm medians on count/hour metrics (plus totals for distinct causes) alongside the median paired difference.
+
+- **Unrelated-change split (`optional_fix_expansion` vs `non_nit`):**
+- **Follow-up discovery split (`internal` self-review vs `external` incoming):**
 - **Open PRs at cutoff / closed-unmerged PRs (reported separately):**
 - **Separate strata summary (internal low/nit, overlap, small nits, exceptions, no-opportunity):**
 - **Recommendation:** `retain default` / `investigate narrower default` / `insufficient evidence` — one-line rationale and limitations.
@@ -181,7 +185,7 @@ Both PRs belong to `proj-demo`, share comparable initial risk/task type, initial
 
 ### Synthetic PR-level rows
 
-Matched baseline columns (`original_scope`, `initial_size`, `initial_risk_task_type`, `initial_feedback_volume`, `reviewed_head_alias: h0`, `prior_approval: no`, `initial_reviewers_mix: 1 human`) and empty `confounders`/`coverage_gaps` columns are omitted for brevity.
+Matched baseline columns (`original_scope`, `initial_size`, `initial_risk_task_type`, `initial_feedback_volume`, `reviewed_head_alias: h0`, `prior_approval: no`, `initial_reviewers_mix: 1 human`), `non_merged_duration_h: n/a`, and empty `confounders`/`coverage_gaps` columns are omitted for brevity.
 
 | project_key | pr_key | policy | policy_evidence | stratum | pair_id | first_feedback_utc | endpoint_status | endpoint_utc | commits_after_review | optional_fix_commits | rounds | additional_rounds | time_to_merge_h | unrelated_change | unrelated_kind |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -201,15 +205,15 @@ Constant/empty columns (`project_key: proj-demo`, `review_route`, `reviewer_mode
 
 ### Synthetic five-outcome summary
 
-| Metric | Old (`n=1`, excl `0`, unk `0`) | New (`n=1`, excl `0`, unk `0`) | Paired delta (`new - old`) | Notes |
+| Metric | Old (`value; n, excl, unk`) | New (`value; n, excl, unk`) | Paired delta (`new - old`) | Notes |
 | --- | --- | --- | --- | --- |
-| Commits after initial review (`commits/PR`) | 1 | 2 | `+1` | `m1` pure base merge excluded; `c1` counted as 1 optional-fix commit |
-| Review rounds (`rounds/PR`) | 1 | 2 | `+1` | Two threads in `r1` and two threads in `r2` each form one batch |
-| Additional rounds (`rounds - 1`) | 0 | 1 | `+1` | Second incoming batch followed `c1` |
-| Time to merge (`hours/merged PR`) | 3.0 | 4.5 | `+1.5` | Wall-clock UTC hours from `09:00` |
-| Unrelated changes (`PRs with ≥1 / assessable PRs`) | `0/1` | `1/1` | `+100 pp` (`n=1`) | Optional-fix expansion on `pr-new-01` |
-| Follow-up findings: distinct new verified causes | `0` (`0` low-value fixes) | `1` | `+1` | `cause-2` deduplicated across two threads (external discovery) |
-| Follow-up findings: affected / assessable low-value fixes | `n/a` (`0` assessable) | `1/1` | **no rate delta** | Empty old denominator is `n/a`, never `0` |
+| Commits after initial review (`commits/PR`) | `1` (`n=1`, excl `0`, unk `0`) | `2` (`n=1`, excl `0`, unk `0`) | `+1` | `m1` pure base merge excluded; `c1` counted as 1 optional-fix commit |
+| Review rounds (`rounds/PR`) | `1` (`n=1`, excl `0`, unk `0`) | `2` (`n=1`, excl `0`, unk `0`) | `+1` | Two threads in `r1` and two threads in `r2` each form one batch |
+| Additional rounds (`rounds - 1`) | `0` (`n=1`, excl `0`, unk `0`) | `1` (`n=1`, excl `0`, unk `0`) | `+1` | Second incoming batch followed `c1` |
+| Time to merge (`hours/merged PR`) | `3.0` (`n=1`, excl `0`, unk `0`) | `4.5` (`n=1`, excl `0`, unk `0`) | `+1.5` | Wall-clock UTC hours from `09:00` |
+| Unrelated changes (`PRs with ≥1 / assessable PRs`) | `0/1` (`n=1`, excl `0`, unk `0`) | `1/1` (`n=1`, excl `0`, unk `0`) | `+100 pp` (`n=1`) | `optional_fix_expansion`: 0 vs 1; `non_nit`: 0 vs 0 |
+| Follow-up findings: distinct new verified causes | `0` (`0` low-value fixes; `n=1`, excl `0`, unk `0`) | `1` (`n=1`, excl `0`, unk `0`) | `+1` | `cause-2` deduplicated across two threads (`external`: 1, `internal`: 0) |
+| Follow-up findings: affected / assessable low-value fixes | `n/a` (`n=0`, excl `0`, unk `0`) | `1/1` (`n=1`, excl `0`, unk `0`) | **no rate delta** | Empty old denominator is `n/a`, never `0` |
 
 **Synthetic recommendation:** **insufficient evidence** — one fictional pair illustrates the arithmetic only and cannot settle the policy.
 
