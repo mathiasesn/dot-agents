@@ -606,9 +606,9 @@ signal.signal(signal.SIGTERM, signal.SIG_DFL)
 root, delay, stop_sig = Path(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
 copy_lock, abort_lock = threading.Lock(), threading.Lock()
 real_copy = Site.copy
-def slow(self, *args):
+def slow(self, *args, **kwargs):
     time.sleep(delay)
-    real_copy(self, *args)
+    real_copy(self, *args, **kwargs)
     with copy_lock:
         with (root / "copied").open("a", encoding="utf-8") as log:
             log.write("x")
@@ -619,12 +619,12 @@ if stop_sig:
         with abort_lock:
             with (root / "trace.jsonl").open("a", encoding="utf-8") as log:
                 print(json.dumps({"event": event, **fields}), file=log, flush=True)
-    def traced_abort(self, *args):
+    def traced_abort(self, *args, **kwargs):
         with abort_lock:
             first_entry = not fired[0]
             fired[0] = True
         if not first_entry:
-            return real_abort(self, *args)
+            return real_abort(self, *args, **kwargs)
         after_first = (root / "first_sent").exists()
         frozen = self.read_only()
         record("abort_entry", after_first=after_first, frozen=frozen)
@@ -638,7 +638,7 @@ if stop_sig:
                     record("second_signal_error", error=str(error))
                     raise
                 record("second_signal_continued")
-        return real_abort(self, *args)
+        return real_abort(self, *args, **kwargs)
     Site.abort = traced_abort
 sys.argv = ["snap", str(root)]
 runpy.run_module("snap", run_name="__main__")
