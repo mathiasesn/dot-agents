@@ -66,8 +66,11 @@ def fake_git(directory, option, code):
 
 def python_3_9(test):
     python = shutil.which("python3.9")
-    if python and subprocess.run([python, "-V"], capture_output=True, check=False).returncode:
-        python = None  # A pyenv shim for a version that is not active.
+    try:
+        if python and subprocess.run([python, "-V"], capture_output=True, check=False).returncode:
+            python = None  # A pyenv shim for a version that is not active.
+    except OSError:
+        python = None
     if not python and shutil.which("uv"):
         python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
                                 capture_output=True, text=True, check=False).stdout.strip()
@@ -346,13 +349,28 @@ class SyncTest(unittest.TestCase):
         self.assertIn("hooks", json.loads(mine.read_text()))
 
         settings.unlink()
+        settings.symlink_to(dots / "new" / "settings.json")
+        self.sync("--only", "claude")
+        self.assertTrue(settings.is_symlink())
+        self.assertIn("hooks", json.loads((dots / "new" / "settings.json").read_text()))
+
+        settings.unlink()
         settings.symlink_to(dots / "a")
         (dots / "a").symlink_to("b")
         (dots / "b").symlink_to("a")
-        self.sync("--only", "claude")
+        for args, line in ((("--dry-run",), "[dry-run] write"), ((), "write")):
+            self.assertIn(f"  {line} {settings} (was -> {dots / 'a'})\n",
+                          self.sync(*args, "--only", "claude").stdout)
         self.assertEqual((dots / "a").readlink(), Path("b"))
         self.assertFalse(settings.is_symlink())
         self.assertIn("hooks", json.loads(settings.read_text()))
+
+    def test_skills_json_entries_expand_home(self):
+        config = self.home / ".gemini" / "config" / "skills.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"entries": [{"path": "~/mine"}, {"path": str(self.home / "mine")}]}))
+        self.sync("--only", "antigravity")
+        self.assertEqual(json.loads(config.read_text()), {"entries": [{"path": "~/mine"}]})
 
     def test_distinct_same_named_hard_links_are_replaced(self):
         codex = self.home / ".codex"
@@ -1953,7 +1971,7 @@ class SyncTest(unittest.TestCase):
                 "plugin.json", "mcp_config.json", "rules/AGENTS.md", "skills/ship-spec/SKILL.md",
                 "agents/implementer.md")),
         ):
-            for kind in ("under file", "looping folder", "linked directory", "directory"):
+            for kind in ("under file", "looping folder", "linked directory", "directory", "device"):
                 with self.subTest(path=path, kind=kind):
                     self.fresh_home()
                     config = self.home / path
@@ -1968,6 +1986,9 @@ class SyncTest(unittest.TestCase):
                         other.symlink_to("other")
                         config.symlink_to(other / "x.json")
                         reason = f"linked under {other}, which is looping"
+                    elif kind == "device":
+                        config.symlink_to(os.devnull)
+                        reason = "not a regular file"
                     elif kind == "linked directory":
                         other.mkdir()
                         config.symlink_to(other)
