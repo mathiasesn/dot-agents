@@ -181,7 +181,7 @@ const verified = findings.length === 0 ? [] : (await pipeline(batches,
   async (rows, _, i) => {
     rows = rows.map(f => f.verdict === 'PROVEN' && !(typeof f.proof === 'string' && f.proof.trim())
       ? { ...f, verdict: 'UNVERIFIED', detail: 'proven without a proof path' } : f)
-    // Medium too: /ship-spec and /address-review auto-fix those without /triage-findings re-running the proof
+    // Medium too: /ship-spec auto-fixes through medium without /triage-findings re-running the proof (/address-review also fixes low and nit after re-running and reading each proof)
     const proven = rows.filter(f => f.verdict === 'PROVEN' && RECHECK.includes(f.severity))
     if (!proven.length) return rows
     const res = await retryOnce(o => run(checkPrompt(proven), { label: `proof-check:${i + 1}`, phase: 'Verify', schema: CHECKS, ...SONNET, ...CLERK, ...o }))
