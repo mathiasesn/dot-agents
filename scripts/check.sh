@@ -50,6 +50,7 @@ fi
 
 echo "==> unit tests"
 run_py scripts/test_sync.py
+run_py -I scripts/test_verification_changes.py
 run_py skills/retro/scripts/test_mine_sessions.py
 run_py skills/recall/scripts/test_recall.py
 run_py skills/prs/scripts/test_prs.py
@@ -68,6 +69,13 @@ node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
 
 echo "==> diagnose eval cases"
 run_py skills/diagnose/evals/tests/check_cases.py
+
+echo "==> ship-spec fixture/grader checks"
+if command -v uv >/dev/null; then
+  uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
+else
+  python3 -I evals/ship-spec/tests/check_cases.py
+fi
 
 if command -v skillevaluator >/dev/null; then
   echo "==> skillevaluator (offline tier1)"

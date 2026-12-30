@@ -67,6 +67,7 @@ PRINTABLE_HOOK_EVENTS = {
     "WorktreeRemove",
 }
 SOURCE_DIRS = ("agents", "assets", "commands", "instructions", "scripts", "skills", "workflows")
+LINK_DIRS = {"claude": ("skills", "commands", "agents", "workflows"), "opencode": ("skills", "commands")}
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 PRIVATE_FILES = (
@@ -539,14 +540,19 @@ class Syncer:
         }[harness]()
 
     def dir_links(self, harness: str) -> dict[Path, list[tuple[Path, Path]]]:
-        sources = {"skills": self.list_skills()}
-        if harness in ("claude", "opencode"):
-            sources["commands"] = self.list_md("commands")
-        if harness == "claude":
-            sources["agents"] = self.list_md("agents")
-            sources["workflows"] = sorted((REPO / "workflows").glob("*.js"))
-        root = self.root(harness)
-        return {root / sub: [(root / sub / s.name, s) for s in found] for sub, found in sources.items()}
+        found = {}
+        for d in self.link_dirs(harness):
+            if d.name == "skills":
+                sources = self.list_skills()
+            elif d.name == "workflows":
+                sources = sorted((REPO / "workflows").glob("*.js"))
+            else:
+                sources = self.list_md(d.name)
+            found[d] = [(d / s.name, s) for s in sources]
+        return found
+
+    def link_dirs(self, harness: str) -> list[Path]:
+        return [self.root(harness) / sub for sub in LINK_DIRS.get(harness, ("skills",))]
 
     def file_links(self, harness: str) -> list[tuple[Path, Path]]:
         if harness == "antigravity":
@@ -561,9 +567,15 @@ class Syncer:
             links.append((root / "prompts", REPO / "commands"))
         return links
 
-    def remedy(self, harness: str, path: Path) -> str:
+    def remedy(self, harness: str, path: Path, reason: str) -> str:
+        if reason == "inaccessible":
+            return "fix the permissions on the way there"
+        if reason == "unreadable":
+            return "restore read access to it"
         if os.path.islink(path):
             return "fix or remove that link"
+        if reason.endswith("this checkout"):
+            return "separate the plugin directory from the checkout"
         var = OVERRIDES.get(harness)
         if var and os.environ.get(var) and path == self.root(harness):
             return "fix or remove that override"
@@ -571,55 +583,166 @@ class Syncer:
 
     def blocked_dirs(self, harness: str) -> list[tuple[Path, Path, str]]:
         root = self.root(harness)
+        plugin = self.agy_plugin_dir()
         var = OVERRIDES.get(harness)
         override = var and os.environ.get(var)
-        dirs = [(root, "instructions"), *((d, d.name) for d in self.dir_links(harness))]
+        dirs = [(root, "instructions", ""), *((d, d.name, "") for d in self.dir_links(harness))]
         if harness == "antigravity":
-            plugin = self.agy_plugin_dir()
             skills = plugin / "skills"
             dirs += [
-                (plugin, "instructions"),
-                (plugin / "rules", "instructions"),
-                (skills, "commands"),
-                *((skills / cmd.stem, "commands") for cmd in self.list_md("commands")),
-                (plugin / "agents", "agents"),
+                (plugin, "instructions", "written"),
+                (plugin / "rules", "instructions", "written"),
+                (skills, "commands", "swept"),
+                *((skills / cmd.stem, "commands", "written") for cmd in self.list_md("commands")),
+                (plugin / "agents", "agents", "swept"),
             ]
+
+        protected: list[tuple[str, set[Path]]] = []
+        if harness == "antigravity":
+            # A source folder, or one item in it, may be a link to a place outside the checkout.
+            read = (REPO, *(REPO / n for n in ("agents", "commands", "instructions", "skills")))
+            moved = (p for top in read for p in top.glob("*")
+                     if os.path.islink(p) and broken_link(p) != "dangling")
+            # Writing or cleaning up among the live links reaches the sources or removes the links.
+            live = (d for h in ALL_HARNESSES for d in self.link_dirs(h))
+            protected = [
+                ("this checkout", {Path(os.path.realpath(p)) for p in (REPO, *moved)}),
+                ("a folder of live links into this checkout", {Path(os.path.realpath(d)) for d in live}),
+            ]
+
+        def overlap(real: Path, swept: bool) -> str | None:
+            def same(ours: Path, source: Path) -> bool:
+                try:
+                    there = os.stat(source)
+                except OSError:
+                    return False
+                try:
+                    return os.path.samestat(os.stat(ours), there)
+                except (FileNotFoundError, NotADirectoryError):
+                    return False
+
+            for what, places in protected:
+                if any(same(p, s) for p in (real, *real.parents) for s in places):
+                    return f"part of {what}"
+                if swept and any(same(real, p) for s in places for p in s.parents):
+                    return f"a directory containing {what}"
+            return None
+
+        def denied(p: Path, listed: bool) -> bool:
+            if os.path.isdir(p):
+                return not os.access(p, os.X_OK | (os.R_OK if listed else 0))
+            return os.path.islink(p) and not broken_link(p)
+
+        def enters_overlap(link: Path) -> bool:
+            if overlap(Path(os.path.realpath(link.parent)), False):
+                return False
+            # A link above the plugins folder, such as a ~/.gemini in dotfiles, is shared.
+            return (link.is_relative_to(plugin.parent)
+                    or overlap(Path(os.path.realpath(link)), False) is not None)
+
+        def unsafe_to_sweep(d: Path) -> tuple[Path, str] | None:
+            # Direct children only: a checkout deeper down would need a full scan.
+            for p in sorted(d.iterdir()) if d.is_dir() else []:
+                if p.is_symlink():
+                    continue
+                if is_checkout(p):
+                    return p, "another checkout"
+                script = p / "scripts" / "sync.py"
+                try:
+                    os.stat(script)
+                except PermissionError:
+                    return p, "inaccessible"
+                except OSError:
+                    continue
+                if not os.access(script, os.R_OK):
+                    return p, "inaccessible"
+            return None
+
         blocked: list[tuple[Path, Path, str]] = []
-        for d, source in dirs:
+        for d, source, generated in dirs:
             for p in (*reversed(d.parents), d):
-                if reason := dir_problem(p):
+                reason = dir_problem(p)
+                if not reason and generated and denied(p, p == d and generated == "swept"):
+                    reason = "inaccessible"
+                if reason:
                     found = (p, p, reason)
                     break
             else:
-                checkout = leads_into_checkout(d, source)
-                if not checkout:
-                    continue
                 links = [p for p in (*reversed(d.parents), d)
                          if os.path.islink(p) and not HOME.is_relative_to(p)]
-                blame = next((p for p in links
-                              if leads_into_checkout(p, source, d.relative_to(p))), None)
-                if blame is None and override and any(
-                        leads_into_checkout(root, s) for s in ("instructions", source)):
-                    blame = root
-                elif blame is None:
-                    around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
-                    blame = links[-1] if around_home and links else d
-                how = "linked to" if os.path.islink(blame) else "part of"
-                found = (root if blame == root else d, blame, f"{how} another checkout")
+                if checkout := leads_into_checkout(d, source):
+                    blame = next((p for p in links
+                                  if leads_into_checkout(p, source, d.relative_to(p))), None)
+                    if blame is None and override and any(
+                            leads_into_checkout(root, s) for s in ("instructions", source)):
+                        blame = root
+                    elif blame is None:
+                        around_home = Path(os.path.realpath(HOME)).is_relative_to(checkout)
+                        blame = links[-1] if around_home and links else d
+                    how = "linked to" if os.path.islink(blame) else "part of"
+                    found = (root if blame == root else d, blame, f"{how} another checkout")
+                elif generated:
+                    swept = generated == "swept"
+                    if what := overlap(Path(os.path.realpath(d)), swept):
+                        blame = next((p for p in reversed(links) if enters_overlap(p)), d)
+                    elif swept and (unsafe := unsafe_to_sweep(d)):
+                        blame, what = unsafe
+                        link = next((p for p in reversed(links) if p.is_relative_to(plugin)), None)
+                        if link and what != "inaccessible":
+                            blame, what = link, f"a directory containing {what}"
+                    else:
+                        continue
+                    if os.path.islink(blame):
+                        if not overlap(Path(os.path.realpath(blame)), False):
+                            what = what.replace("part of", "a directory containing")
+                        what = f"linked to {what.removeprefix('part of ')}"
+                    found = (d, blame, what)
+                else:
+                    continue
             if not under(found[0], [b for b, _, _ in blocked]):
                 blocked.append(found)
+
+        for item in self.agy_files()[0] if harness == "antigravity" else ():
+            f = plugin / item
+            if broken_link(f) == "looping" or under(f, [b for b, _, _ in blocked]):
+                continue
+            try:
+                what = overlap(Path(os.path.realpath(f)), False)
+            except PermissionError:
+                blocked.append((f, f, "inaccessible"))
+                continue
+            if not what:
+                if os.path.isfile(f) and not os.access(f, os.R_OK):
+                    blocked.append((f, f, "unreadable"))
+                continue
+            # Below a linked folder the file may be someone else's good link: blame the folder.
+            if folder := next((p for p in f.parents if p.is_relative_to(plugin) and p.is_symlink()), None):
+                inner = f.relative_to(folder)
+                blocked.append((f.parent, folder, f"linked to a directory whose {inner} leads into this checkout"))
+            elif os.path.islink(f):
+                blocked.append((f, f, f"linked to {what.removeprefix('part of ')}"))
+            else:
+                blocked.append((f, f, what))
         return blocked
+
+    def agy_files(self) -> tuple[list[str], list[str]]:
+        """The files sync writes in the plugin, and the source agents it cannot read."""
+        agents, unreadable = [], []
+        for path in self.list_md("agents"):
+            try:
+                name, usable, *_ = self.agy_agent(path)
+            except (OSError, ValueError):
+                unreadable.append(path.name)
+                continue
+            if usable:
+                agents.append(f"agents/{name}.md")
+        commands = [f"skills/{cmd.stem}/SKILL.md" for cmd in self.list_md("commands")]
+        return ["plugin.json", "mcp_config.json", "rules/AGENTS.md", *commands, *agents], unreadable
 
     def written_files(self, harness: str) -> list[Path]:
         if harness != "antigravity":
             return self.json_configs(harness)
-        plugin = self.agy_plugin_dir()
-        agents = [self.agy_agent(path)[:2] for path in self.list_md("agents")]
-        return [
-            plugin / "plugin.json", plugin / "mcp_config.json", plugin / "rules" / "AGENTS.md",
-            *(plugin / "skills" / cmd.stem / "SKILL.md" for cmd in self.list_md("commands")),
-            *(plugin / "agents" / f"{name}.md" for name, usable in agents if usable),
-        ]
+        return [self.agy_plugin_dir() / item for item in self.agy_files()[0]]
 
     def blocked_files(self, harness: str, dirs: list[Path]) -> list[tuple[Path, Path, str]]:
         blocked = []
@@ -773,7 +896,7 @@ class Syncer:
             self._prune_links(d)
 
         skills_json_path = cfg_dir / "skills.json"
-        skills_cfg = self.load_json(skills_json_path)
+        skills_cfg = {} if under(skills_json_path, self.skip_dirs) else self.load_json(skills_json_path)
         entries = skills_cfg.get("entries")
         if isinstance(entries, list):
             repo_skills = str((REPO / "skills").resolve())
@@ -1139,7 +1262,7 @@ class Doctor:
             self.add(
                 "ERROR", h,
                 f"managed links — {reason}: {self.dir_label(h, path)}; "
-                f"{s.remedy(h, path)} first, then {self.preview(h)}",
+                f"{s.remedy(h, path, reason)} first, then {self.preview(h)}",
             )
         dirs = {d: pairs for d, pairs in s.dir_links(h).items() if not self.hidden(d)}
         files = [(dst, src) for dst, src in s.file_links(h) if not self.hidden(dst)]
@@ -1178,27 +1301,14 @@ class Doctor:
         generated, broken, unchecked = [], {}, False
         if h == "antigravity":
             plugin = s.agy_plugin_dir()
-            agents = []
-            for path in s.list_md("agents"):
-                try:
-                    name, usable, *_ = s.agy_agent(path)
-                except (OSError, ValueError):
-                    unchecked = True
-                    self.add(
-                        "ERROR", h,
-                        "generated plugin — unreadable in this checkout: "
-                        f"agents/{printable(path.name)}; fix that file",
-                    )
-                    continue
-                if usable:
-                    agents.append(f"agents/{name}.md")
-            generated = [
-                "plugin.json",
-                "mcp_config.json",
-                "rules/AGENTS.md",
-                *(f"skills/{cmd.stem}/SKILL.md" for cmd in s.list_md("commands")),
-                *agents,
-            ]
+            generated, unreadable = s.agy_files()
+            for name in unreadable:
+                unchecked = True
+                self.add(
+                    "ERROR", h,
+                    "generated plugin — unreadable in this checkout: "
+                    f"agents/{printable(name)}; fix that file",
+                )
             total = len(generated)
             generated = [item for item in generated if not self.hidden(plugin / item)]
             unchecked = unchecked or len(generated) < total
@@ -1615,19 +1725,23 @@ def main():
         sys.exit(Doctor().run(list(dict.fromkeys(targets))))
 
     syncer = Syncer(dry_run=True, quiet=not args.dry_run)
-    # Validate every JSON config up front so a bad file aborts before any write.
-    syncer.load_json(REPO / "mcp.json")
-    for h in targets:
-        for path in syncer.json_configs(h):
-            syncer.load_json(path)
+    # In the fixed order Antigravity writes before the others add links it could write through.
+    targets = [h for h in ALL_HARNESSES if h in targets]
     blocked = []
     for h in targets:
         dirs = syncer.blocked_dirs(h)
         files = syncer.blocked_files(h, [d for d, _, _ in dirs])
         blocked += [(h, *found) for found in dirs + files]
+    locked = [d for _, d, _, reason in blocked if reason == "inaccessible"]
+    # Validate every JSON config up front so a bad file aborts before any write.
+    syncer.load_json(REPO / "mcp.json")
+    for h in targets:
+        for path in syncer.json_configs(h):
+            if not under(path, locked):
+                syncer.load_json(path)
     level = "  WARNING" if args.dry_run else "error"
     for line in dict.fromkeys(
-        f"{level}: {path} is {reason}; {syncer.remedy(h, path)}, then preview and sync"
+        f"{level}: {path} is {reason}; {syncer.remedy(h, path, reason)}, then preview and sync"
         for h, _, path, reason in blocked
     ):
         print(line, file=sys.stderr)

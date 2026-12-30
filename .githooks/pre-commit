@@ -5,16 +5,14 @@ set -euo pipefail
 # shellcheck source=patterns.sh
 . "$(dirname "$0")/patterns.sh"
 
-# Check staged diff (added lines only), the hooks included. Read the
-# diff as text and keep every added line inside a hunk, including content that
-# starts with '+' and NUL-containing binary content.
+# Check the staged diff (added lines only) and new file names, the hooks included.
 tmp=$(mktemp)
 out=$(mktemp)
 se_out=$(mktemp -d)
 trap 'rm -rf "$tmp" "$out" "$se_out"' EXIT
-git diff --cached -U0 --text |
-  awk '/^diff --git /{h=0} /^@@/{h=1; next} h && /^\+/{print}' > "$tmp"
-if [ -s "$tmp" ] && grep -aEiq -e "$PATTERN" "$tmp"; then
+git diff --cached "${DIFF_OPTS[@]}" | added_lines > "$tmp"
+git diff --cached --name-only -z --no-ext-diff --no-color --diff-filter=ACR | tr '\0' '\n' >> "$tmp"
+if has_match "$tmp"; then
   echo "ERROR: staged changes match blocked internal/secret pattern:" >&2
   grep -aEin -e "$PATTERN" "$tmp" >&2
   exit 1
@@ -54,8 +52,10 @@ if grep -qE '^skills/orchestrate/scripts/' <<<"$staged_all"; then
 fi
 # address_review_post_hook.py uses round.py's draft parser and approval token (round.py imports snapshot.py).
 check '^(scripts/|sync\.sh|\.githooks/|skills/(address-review|review-pr)/scripts/)' scripts/test_sync.py
-if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/tests/)' <<<"$staged_all"; then
-  if command -v node >/dev/null && ! node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js >/dev/null; then
+if grep -qE '^(workflows/full-review-fanout\.js|skills/full-review/(scripts|tests)/)' <<<"$staged_all"; then
+  if ! command -v node >/dev/null; then
+    echo "WARNING: node not found on PATH; skipping skills/full-review/tests/fanout-harness.mjs" >&2
+  elif ! node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js >/dev/null; then
     echo "ERROR: skills/full-review/tests/fanout-harness.mjs failed" >&2
     exit 1
   fi
