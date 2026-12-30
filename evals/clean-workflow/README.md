@@ -117,6 +117,21 @@ def no_dup_pairs(pairs):
 def reject_const(val):
     raise ValueError(f"disallowed JSON constant: {val}")
 
+def is_nonneg_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+def has_disallowed_block(obj):
+    if isinstance(obj, dict):
+        if obj.get("type") in ("image", "document"):
+            return True
+        src = obj.get("source")
+        if isinstance(src, dict) and src.get("type") == "url":
+            return True
+        return any(has_disallowed_block(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_disallowed_block(v) for v in obj)
+    return False
+
 def read_body(h):
     tes = h.headers.get_all("Transfer-Encoding") or []
     cls = h.headers.get_all("Content-Length") or []
@@ -172,7 +187,7 @@ def read_body(h):
     return data
 
 def parse_usage(raw, is_sse):
-    model, usage, saw_final = None, {k: 0 for k in USAGE_KEYS}, False
+    model, usage = None, {k: 0 for k in USAGE_KEYS}
     if not is_sse:
         try:
             obj = json.loads(raw.decode("utf-8", errors="replace"))
@@ -181,13 +196,14 @@ def parse_usage(raw, is_sse):
         if not isinstance(obj, dict):
             return model, usage, False
         u = obj.get("usage")
-        if isinstance(u, dict):
-            saw_final = True
-            for k in USAGE_KEYS:
-                v = u.get(k)
-                if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                    usage[k] = v
+        if not isinstance(u, dict):
+            return obj.get("model"), usage, False
+        for k in USAGE_KEYS:
+            if is_nonneg_int(u.get(k)):
+                usage[k] = u[k]
+        saw_final = is_nonneg_int(u.get("input_tokens")) and is_nonneg_int(u.get("output_tokens"))
         return obj.get("model"), usage, saw_final
+    saw_start = saw_delta_out = saw_stop = saw_error = False
     for line in raw.decode("utf-8", errors="replace").splitlines():
         if not line.startswith("data:"):
             continue
@@ -201,18 +217,23 @@ def parse_usage(raw, is_sse):
         if not isinstance(obj, dict):
             continue
         ev_type = obj.get("type")
-        if ev_type in ("message_delta", "message_stop"):
-            saw_final = True
+        if ev_type == "error":
+            saw_error = True
+        elif ev_type == "message_stop":
+            saw_stop = True
         src = obj.get("message") if ev_type == "message_start" else obj
         if isinstance(src, dict):
             model = src.get("model") or model
             u = src.get("usage")
             if isinstance(u, dict):
+                if ev_type == "message_start" and is_nonneg_int(u.get("input_tokens")):
+                    saw_start = True
+                if ev_type == "message_delta" and is_nonneg_int(u.get("output_tokens")):
+                    saw_delta_out = True
                 for k in USAGE_KEYS:
-                    v = u.get(k)
-                    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                        usage[k] = max(usage[k], v)
-    return model, usage, saw_final
+                    if is_nonneg_int(u.get(k)):
+                        usage[k] = max(usage[k], u[k])
+    return model, usage, (saw_start and saw_delta_out and saw_stop and not saw_error)
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -292,6 +313,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(payload, dict) or not isinstance(model_req, str) or model_req not in ALLOWED_MODELS:
                     log_rec({"event": "blocked_model", "path": u.path, "model": str(model_req)[:120], "status": 403})
                     return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed model"}})
+                tools = payload.get("tools")
+                if (isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") not in (None, "custom") for t in tools)) or has_disallowed_block(payload):
+                    log_rec({"event": "blocked_feature", "path": u.path, "status": 403})
+                    return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed server tool or media block"}})
                 if u.path == "/v1/messages":
                     req_max = payload.get("max_tokens")
                     if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max <= 0 or req_max > rem_out:
@@ -313,10 +338,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 hdrs["Content-Length"] = str(len(body))
             rem_time = max(1.0, DEADLINE_S - (time.monotonic() - START))
             conn = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=min(180.0, rem_time), context=SSL_CTX)
-            buf, status, ctype, err, sent = bytearray(), 502, "", None, False
+            resp, buf, status, ctype, err, sent = None, bytearray(), 502, "", None, False
             try:
                 conn.request(method, target, body=body or None, headers=hdrs)
                 resp = conn.getresponse()
+                rsock = getattr(getattr(resp.fp, "raw", None), "_sock", None) or conn.sock
                 status, ctype = resp.status, resp.getheader("Content-Type", "")
                 is_sse = "text/event-stream" in ctype.lower()
                 if is_sse:
@@ -328,11 +354,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             err = "deadline exceeded mid-stream"
                             self.close_connection = True
                             break
-                        if conn.sock:
-                            conn.sock.settimeout(min(180.0, left))
+                        if rsock:
+                            rsock.settimeout(min(180.0, left))
                         self.connection.settimeout(min(30.0, left))
                         chunk = resp.read1(4096)
                         if not chunk:
+                            if resp.length:
+                                raise http.client.IncompleteRead(bytes(buf), resp.length)
                             self.wfile.write(b"0\r\n\r\n")
                             self.wfile.flush()
                             break
@@ -344,12 +372,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         left = DEADLINE_S - (time.monotonic() - START)
                         if left <= 0:
                             raise TimeoutError("deadline exceeded reading response")
-                        if conn.sock:
-                            conn.sock.settimeout(min(180.0, left))
+                        if rsock:
+                            rsock.settimeout(min(180.0, left))
                         chunk = resp.read1(16384)
                         if not chunk:
+                            if resp.length:
+                                raise http.client.IncompleteRead(bytes(buf), resp.length)
                             break
                         buf.extend(chunk)
+                    left = max(0.1, DEADLINE_S - (time.monotonic() - START))
+                    self.connection.settimeout(min(30.0, left))
                     self._send_upstream_headers(status, resp.reason, resp, [("Content-Length", str(len(buf)))])
                     sent = True
                     self.wfile.write(buf)
@@ -365,14 +397,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 else:
                     self.close_connection = True
             finally:
+                if resp is not None:
+                    resp.close()
                 conn.close()
             is_sse_resp = "text/event-stream" in ctype.lower()
             model, usage, saw_final = parse_usage(bytes(buf), is_sse_resp)
-            if u.path == "/v1/messages" and (err or (status == 200 and not saw_final)):
+            uncertain = u.path == "/v1/messages" and (err is not None or status >= 400 or not saw_final)
+            if uncertain:
                 usage["output_tokens"] = max(usage["output_tokens"], sent_max)
             with LOCK:
                 if status >= 400 or err: STATE["failed"] += 1
-                if u.path == "/v1/messages" and (err or (status == 200 and not saw_final)):
+                if uncertain:
                     STATE["unknown_headroom"] = True
                 for k in USAGE_KEYS: STATE[k] += usage[k]
             log_rec({"event": "upstream", "method": method, "path": u.path, "status": status,
