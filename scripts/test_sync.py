@@ -4,9 +4,11 @@ import contextlib
 import errno
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -25,7 +27,7 @@ ZERO = "0" * 40
 ME, OTHER = "me@example.invalid", "other@example.invalid"
 HOOK_WARNING = "WARNING: preserving existing Git hooks; dot-agents hooks not activated"
 MISMATCH = "ERROR: pre-push: outgoing author differs from global user.email"
-HOOK_FILES = (".githooks/pre-push", "scripts/git_identity_hook.py")
+HOOK_FILES = (".githooks/pre-push", ".githooks/patterns.sh", "scripts/git_identity_hook.py")
 
 
 def clean_env(**extra):
@@ -843,17 +845,63 @@ class SyncTest(unittest.TestCase):
         self.assertIn("was -> /elsewhere", self.sync("--only", "codex").stdout)
 
     def test_hooks_wired_once(self):
-        settings = self.home / ".claude" / "settings.json"
-        settings.parent.mkdir(parents=True)
-        settings.write_text('{"model": "x"}')
-        self.sync("--only", "claude")
-        self.sync("--only", "claude")
-        data = json.loads(settings.read_text())
-        self.assertEqual(data["model"], "x")
-        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
-        self.assertTrue(all(e["matcher"] == "Bash" for e in data["hooks"]["PreToolUse"]))
-        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        shutil.copy2(REPO / "sync.sh", self.repo / "sync.sh")
+        suite_stub = self.repo / "scripts" / "check.sh"
+
+        def guarded(script):
+            path = shlex.quote(str(self.repo.resolve() / "scripts" / script))
+            return {"type": "command", "command": f"test ! -f {path} || python3 {path}"}
+
+        managed = [
+            ("SessionStart", None, guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("git_identity_hook.py")),
+            ("PreToolUse", "Bash", guarded("address_review_post_hook.py")),
+            ("UserPromptSubmit", None, guarded("secret_mention_hook.py")),
+        ]
+        for name in ("fresh", "seeded"):
+            home = self.home / name
+            ran = home / "ran"
+            ran.mkdir(parents=True)
+
+            def touch(marker, ran=ran):
+                return f"touch {shlex.quote(str(ran / marker))}"
+
+            suite_stub.write_text(f"#!/bin/sh\n{touch('suite')}\n")
+            suite_stub.chmod(0o755)
+            settings = home / ".claude" / "settings.json"
+            unrelated, stop = {}, None
+            if name == "seeded":
+                unrelated = {"model": "x", "permissions": {"allow": ["Read(./docs/**)"]}}
+                stop = [
+                    {"hooks": [
+                        {"type": "command", "command": touch("stop-z"), "timeout": 7, "if": "Bash(git *)"},
+                        {"type": "command", "command": touch("stop-y")},
+                    ]},
+                    {"hooks": [{"type": "command", "command": touch("stop-a")}]},
+                ]
+                settings.parent.mkdir()
+                settings.write_text(json.dumps({**unrelated, "hooks": {"Stop": stop}}))
+            env = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "PATH": os.pathsep.join((str(Path(sys.executable).parent), "/usr/bin", "/bin"))}
+            for run in (1, 2):
+                with self.subTest(home=name, sync=run):
+                    r = subprocess.run(["./sync.sh", "--only", "claude"], cwd=self.repo, env=env,
+                                       capture_output=True, text=True, check=False, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual([p.name for p in ran.iterdir()], [], "sync ran the suite or a user hook")
+                    data = json.loads(settings.read_text())
+                    hooks = data.pop("hooks")
+                    self.assertEqual(data, unrelated)
+                    if stop is None:
+                        self.assertNotIn("Stop", hooks)
+                    else:
+                        self.assertEqual(hooks.pop("Stop"), stop)
+                    self.assertEqual({event: len(groups) for event, groups in hooks.items()},
+                                     {"SessionStart": 1, "PreToolUse": 2, "UserPromptSubmit": 1})
+                    self.assertCountEqual(
+                        [(event, group.get("matcher"), h)
+                         for event, groups in hooks.items() for group in groups for h in group["hooks"]],
+                        managed)
 
     def test_missing_hook_script_blocks_nothing(self):
         settings = self.home / ".claude" / "settings.json"
@@ -875,6 +923,30 @@ class SyncTest(unittest.TestCase):
     def test_secret_mention_hook(self):
         (self.home / ".env").write_text("K=v")
         (self.home / "innocent.txt").symlink_to(self.home / ".env")
+        (self.home / "dotfiles").mkdir()
+        (self.home / ".kube").symlink_to(self.home / "dotfiles")
+        (self.home / "dotfiles" / "linked.yaml").symlink_to(self.home / "real.yaml")
+        (self.home / "lib_rsa").mkdir()
+        begin, putty = "-----" + "BEGIN", "PuTTY-User-Key-File-" + "3:"  # split, or the secret guard blocks this file
+        body, end = "A" * 64 + "\n", "-----END PRIVATE KEY-----\n"
+        pem, sample = f"{begin} PRIVATE KEY-----\n{body}{end}", f"{begin} PRIVATE KEY-----\n...\n{end}"
+        legacy = f"{begin} RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: x\r\n\r\n{body}"
+        for name in ("work_ed25519", "bitbucket-rsa", "test_rsa", "plain"):
+            (self.home / name).write_text(f"{begin} OPENSSH PRIVATE KEY-----\n{body}")
+        for name, text in (("bag", f"Bag Attributes\n    x: 1\n{begin} PRIVATE KEY-----\n{body}"), ("putty", f"{putty} ecdsa-sha2-nistp256\nComment: x\n{body}"),
+                           ("bundle", "certificate\n" * 1000 + f"{begin} PRIVATE KEY-----\n{body}"),
+                           ("legacy", legacy), ("gcp.json", json.dumps({"private_key": pem})), ("legacy.json", json.dumps({"k": legacy})),
+                           ("indented.yaml", "key: |\n  " + pem.replace("\n", "\n  ")), ("quoted", f'KEY="{pem}"'),
+                           ("spaces", pem.replace("KEY-----\n", "KEY-----   \n", 1)),
+                           ("pgp", f"{begin} PGP PRIVATE KEY BLOCK-----\n" + "Comment: x\n" * 9 + f"\n{body}"),
+                           ("short.md", sample.replace("...", "yourkeyhere")), ("path.md", sample + "src/" * 20),
+                           ("far.py", f'KEY = "{begin} PRIVATE KEY"\n' + "x = 1\n" * 500 + body),
+                           ("far2.py", f"{begin} PRIVATE KEY-----\n" + "x = 1\n" * 500 + body),
+                           ("bom", f"\N{ZERO WIDTH NO-BREAK SPACE}{begin} RSA PRIVATE KEY-----\n{body}"),
+                           ("a#b", f"{begin} PRIVATE KEY-----\n{body}"),
+                           ("doc.md", f"```\n{begin} PRIVATE KEY-----\n...\n```\n")):
+            (self.home / name).write_text(text, encoding="utf-8")
+        (self.home / "parser.py").write_text(f'KEY = "{begin} PRIVATE KEY-----"\n')
         blocked = ("sync @~/.bashrc now", "see @app/.env.local.", "@~/.ssh/id_ed25519",
                    '@"~/.env"', '@"/home/u/my dir/.env"', 'x "@.env"', "[@.env]",
                    "what is in @.env?", "@.env!", "see @.bashrc!", '@.env"', "@~/.bashrc>",
@@ -882,12 +954,28 @@ class SyncTest(unittest.TestCase):
                    "@.zprofile", "@.bash_aliases", "@~/.kube/config", "@.docker/config.json",
                    "@~/.aws/config", "@~/.aws/credentials", "@~/.netrc", "@.git-credentials",
                    "@id_rsa", "@~/.ssh/github_ed25519", "@key.pem", "@secrets.yaml",
-                   "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt")
+                   "@service-account.json", "@.ENV", "@.Bashrc", "@~/.BASHRC", "@innocent.txt",
+                   "@.env#L1-20", "@.env#5", "@innocent.txt#L1", "@~/.ssh/work#L1-2", "@.env-prod", "@.env_local",
+                   "@.env.bak", "@.netrc~", "@id_rsa.old", "@id_rsa.1", "@id_rsa.bak2",
+                   "@/etc/ssh/ssh_host_ed25519_key", "@.kube/prod.yaml",
+                   "@app/.kube/config-prod", "@work_ed25519", "@bitbucket-rsa", "@~/test_rsa", "@plain#L1",
+                   "@.kube/linked.yaml", "@bag", "@putty", "@bom", "@bundle", "@legacy",
+                   "@gcp.json", "@legacy.json", "@indented.yaml", "@quoted", "@spaces", "@pgp", "@a#b#L1", "@c#proj/.env#L1-20", "@.env#a#b",
+                   "@app/.kube/config2", "@app/.kube/config-mapbox", "@keys/deploy-key", "@~/.ssh/keys/work", "@keys/deploy_key",
+                   "@keys/github_ed25519", "@~/.zlogin", "@~/.bash_login", "@~/.kube/prod.yaml",
+                   "@~/.config/gcloud/application_default_credentials.json", "@~/.azure/msal_token_cache.json")
         allowed = ("@~/.ssh/id_ed25519.pub", "fix @src/env.py", "read ~/.bashrc", "@.env.example",
-                   "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts")
+                   "@.env.sample", "@src/user_credentials", "mail me@corp.env", "@~/.ssh/known_hosts",
+                   "@.env.example#L1-5", "@.env-example", "@~/.ssh/config", "@~/.ssh/config.d/work",
+                   "@~/.ssh/known_hosts.old", "@~/.ssh/keys/work.pub", "@src/app.py#L1-20", "@~/.kube/cache/x",
+                   "@README.md#environment", "@src/primary_key.py", "@.environment",
+                   "@app/.kube/deployment.yaml", "@lib/verify_ed25519", "@python-ecdsa", "@docs/why-not-rsa",
+                   "@app/.kube/configmap.yaml", "@app/.kube/config-map.yml", "@app/.kube/config_maps", "@app/.kube/config-map2.yaml",
+                   "@app/.kube/configure.sh", "@app/.kube/configMapGenerator.yaml", "@doc.md", "@short.md", "@path.md", "@far.py", "@far2.py", "@lib_rsa", "@parser.py", "@src/generate_rsa")
         for prompt, rc in [(p, 2) for p in blocked] + [(p, 0) for p in allowed]:
             r = subprocess.run([sys.executable, str(REPO / "scripts" / "secret_mention_hook.py")],
                                input=json.dumps({"prompt": prompt, "cwd": str(self.home)}),
+                               env={**os.environ, "HOME": str(self.home)},
                                capture_output=True, text=True, check=False)
             self.assertEqual(r.returncode, rc, prompt)
         for raw in ('{"prompt": null}', '{"prompt": 123}', ""):
@@ -2052,15 +2140,18 @@ class SyncTest(unittest.TestCase):
                         locked.chmod(mode)
                         preview = self.previewed("--only", f"{harness},codex")
                         errors = self.refused("--only", f"{harness},codex")
-                    self.assertIn(f"WARNING: cannot {'write in' if mode == 0o555 else 'inspect'} "
-                                  f"{locked}", preview.stderr)
+                    message, remedy = f"cannot inspect {locked}", "fix the permissions"
+                    if mode == 0o555:
+                        message = f"cannot write in {locked}"
+                    elif harness == "antigravity":
+                        message, remedy = f"{locked} is inaccessible", "fix the permissions on the way there"
+                    self.assertIn(f"WARNING: {message}", preview.stderr)
                     self.assertNotIn(f"{locked}/", preview.stdout)
                     if listed:
                         self.assertIn(f"link {self.home / listed} ->", preview.stdout)
                         self.assertFalse((self.home / listed).is_symlink())
-                    self.assertIn(f"error: cannot {'write in' if mode == 0o555 else 'inspect'} "
-                                  f"{locked}", errors[0])
-                    self.assertIn("; fix the permissions, then preview and sync", errors[0])
+                    self.assertIn(f"error: {message}", errors[0])
+                    self.assertIn(f"; {remedy}, then preview and sync", errors[0])
 
     def test_read_only_folder_that_is_up_to_date(self):
         self.sync()
@@ -2640,6 +2731,545 @@ class SyncTest(unittest.TestCase):
             self.assertNotIn(" is ", self.sync(*args, timeout=30).stderr)
         self.assertEqual(self.errors(self.doctor()), [])
 
+    def changes(self, before):
+        now = self.tree(self.home, self.repo)
+        return sorted(p for p in before.keys() | now.keys() if before.get(p, 0) != now.get(p, 0))
+
+    def assert_unchanged(self, before, step):
+        changed = self.changes(before)
+        self.assertEqual([p for p in changed if Path(p).is_relative_to(self.repo)], [],
+                         f"{step} damaged the checkout")
+        self.assertEqual(changed, [], f"{step} changed the home")
+
+    def assert_overlap_refused(self, path, reason, remedy="fix or remove that link"):
+        only = ("--only", "antigravity")
+        before = self.tree(self.home, self.repo)
+        # Every run comes before any message check, so that old code shows what it damages.
+        preview = self.previewed(*only)
+        self.assert_unchanged(before, "preview")
+        self.sync("--doctor", *only, ok=False, timeout=30)
+        self.assert_unchanged(before, "doctor")
+        install = self.sync(*only, ok=False, timeout=30)
+        self.assert_unchanged(before, "install")
+
+        message = f"{path} is {reason}; {remedy}, then preview and sync"
+        self.assertEqual(install.returncode, 1, install.stdout + install.stderr)
+        self.assertEqual(install.stdout, "")
+        self.assertEqual(install.stderr.splitlines(), [f"error: {message}"])
+        self.assertEqual([x for x in preview.stderr.splitlines() if "checkout" in x],
+                         [f"  WARNING: {message}"])
+        # Destinations only: a link elsewhere may still point below the blocked path.
+        self.assertNotRegex(preview.stdout, rf"\[dry-run\] [a-z ]+ {re.escape(str(path))}[/ \n]")
+        lines = self.doctor(*only, rc=1)
+        label = f"~/{path.relative_to(self.home).as_posix()}"
+        self.assert_line(lines, "ERROR", "antigravity", f"managed links — {reason}: {label};",
+                         f"{remedy} first")
+        for feature in ("managed links", "generated plugin"):
+            self.assertEqual(self.found(lines, "PASS", "antigravity", feature), [])
+        return preview.stdout, lines
+
+    def test_antigravity_plugin_preserves_checkout(self):
+        pristine = self.repo
+        for folder in ("skills", "agents"):
+            for form in ("relative", "absolute"):
+                for installed in (False, True):
+                    with self.subTest(folder=folder, form=form, installed=installed):
+                        self.repo = self.tempdir() / "repo"
+                        shutil.copytree(pristine, self.repo)
+                        (self.repo / "agents" / "sentinel.LICENSE").write_text("license")
+                        (self.repo / "skills" / "handoff" / "SKILL.md").write_text("local edit")
+                        (self.repo / folder / "local-alias").symlink_to(self.repo / folder / "gone")
+                        self.fresh_home()
+                        plugin = self.home / self.AGY
+                        if installed:
+                            self.sync("--only", "antigravity")
+                            (plugin / folder).rename(self.tempdir() / "aside")
+                            (plugin / "rules" / "AGENTS.md").write_text("outdated")
+                        else:
+                            plugin.mkdir(parents=True)
+                        link, source = plugin / folder, self.repo / folder
+                        link.symlink_to(os.path.relpath(source, plugin) if form == "relative" else source)
+
+                        preview, lines = self.assert_overlap_refused(link, "linked to this checkout")
+                        self.assertIn(f"[dry-run] write {plugin / 'rules' / 'AGENTS.md'}", preview)
+                        if installed:
+                            self.assertEqual(len(self.errors(lines)), 1, lines)
+
+    def test_antigravity_plugin_overlap_paths(self):
+        def link(path, target):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
+            return path
+
+        def plugin():
+            return self.home / self.AGY
+
+        def indirect():
+            alias = self.tempdir() / "alias"
+            alias.symlink_to(self.repo / "skills")
+            return link(plugin() / "skills", alias)
+
+        def linked_parent():
+            (self.repo / "vendor" / "dot-agents").mkdir(parents=True)
+            return link(self.home / ".gemini" / "config" / "plugins", self.repo / "vendor")
+
+        def not_yet_created():
+            (self.repo / "assets").mkdir()
+            return link(self.home / ".gemini", self.repo / "assets")
+
+        def ancestor(folder):
+            # The sweep moves everything here, so the container holds the disposable repo only.
+            self.assertEqual(os.listdir(self.repo.parent), ["repo"])
+            return link(plugin() / folder, self.repo.parent)
+
+        def moved_out():
+            outside = self.tempdir() / "skills"
+            (self.repo / "skills").rename(outside)
+            (self.repo / "skills").symlink_to(outside)
+            return outside
+
+        def plugins_above_the_checkout():
+            checkout = self.tempdir() / "dot-agents"
+            self.repo.rename(checkout)
+            self.repo = checkout
+            return link(self.home / ".gemini" / "config" / "plugins", checkout.parent)
+
+        def home_in_checkout():
+            self.home = self.repo / "home"
+            self.home.mkdir()
+            return plugin()
+
+        def checkout_below(folder):
+            checkout = plugin() / folder / "checkout"
+            shutil.copytree(self.repo, checkout)
+            self.repo = checkout
+            return plugin() / folder
+
+        linked, containing = "linked to this checkout", "linked to a directory containing this checkout"
+        separate = "separate the plugin directory from the checkout"
+        cases = [
+            ("root", linked, lambda: link(plugin(), self.repo)),
+            ("rules", linked, lambda: link(plugin() / "rules", self.repo / "instructions")),
+            ("agents to commands", linked, lambda: link(plugin() / "agents", self.repo / "commands")),
+            ("one command", linked,
+             lambda: link(plugin() / "skills" / "ship-spec", self.repo / "skills" / "handoff")),
+            ("indirect", linked, indirect),
+            ("linked parent", linked, linked_parent),
+            ("not yet created", linked, not_yet_created),
+            ("skills to ancestor", containing, lambda: ancestor("skills")),
+            ("agents to ancestor", containing, lambda: ancestor("agents")),
+            ("moved-out skills", linked, lambda: link(plugin() / "skills", moved_out())),
+            ("agents to above moved-out skills", containing,
+             lambda: link(plugin() / "agents", moved_out().parent)),
+            ("plugins folder linked above the checkout", containing, plugins_above_the_checkout),
+            ("home in checkout", "part of this checkout", home_in_checkout),
+            ("checkout below skills", "a directory containing this checkout",
+             lambda: checkout_below("skills")),
+            ("checkout below agents", "a directory containing this checkout",
+             lambda: checkout_below("agents")),
+        ]
+        pristine = self.repo
+        for name, reason, arrange in cases:
+            with self.subTest(name):
+                self.repo = self.tempdir() / "repo"
+                shutil.copytree(pristine, self.repo)
+                self.fresh_home()
+                path = arrange()
+                remedy = "fix or remove that link" if path.is_symlink() else separate
+                preview, _ = self.assert_overlap_refused(path, reason, remedy)
+                self.assertIn(f"[dry-run] link {self.home / '.agents' / 'skills' / 'handoff'}", preview)
+
+        with self.subTest("every harness"):
+            self.repo = self.tempdir() / "repo"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            subprocess.run(["git", "init", "-q", str(self.repo)], env=self.git_env(), check=True)
+            blocklist = self.home / "blocklist"
+            blocklist.write_text("synthetic\n")
+            env = {"DOT_AGENTS_BLOCKLIST": str(blocklist)}
+            (self.home / ".codex").mkdir()
+            path = link(plugin() / "skills", self.repo / "skills")
+            before = self.tree(self.home, self.repo)
+
+            install = self.sync("--only", "codex,antigravity", env=env, ok=False)
+            self.assert_unchanged(before, "install")
+            self.assertEqual(install.returncode, 1, install.stdout + install.stderr)
+            self.assertEqual(install.stdout, "")
+            self.assertIn(f"{path} is {linked};", install.stderr)
+
+            self.assertNotIn("checkout", self.sync("--dry-run", "--only", "codex", env=env).stderr)
+            self.sync("--only", "codex", env=env)
+            self.assertTrue((self.home / ".codex" / "skills" / "handoff").is_symlink())
+            self.assertEqual(self.found(self.doctor("--only", "codex"), "ERROR", "codex"), [])
+
+    def test_antigravity_plugin_blames_the_unsafe_link(self):
+        def link(path, target):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
+            return path
+
+        def below_a_harmless_link():
+            link(self.home / ".gemini", self.tempdir())
+            return link(self.home / self.AGY / "skills", self.repo / "skills")
+
+        def above_a_link_inside_the_checkout():
+            (self.repo / "assets").mkdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "assets" / "config").symlink_to(self.repo / "vendor")
+            return link(self.home / ".gemini", self.repo / "assets")
+
+        def back_into_the_checkout():
+            outside = self.tempdir()
+            (self.repo / "assets").mkdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "assets" / "config").symlink_to(outside)
+            link(self.home / ".gemini", self.repo / "assets")
+            (outside / "plugins").symlink_to(self.repo / "vendor")
+            return self.home / ".gemini" / "config" / "plugins"
+
+        def checkout_below_a_harmless_link():
+            link(self.home / ".gemini", self.tempdir())
+            checkout = self.home / self.AGY
+            shutil.copytree(self.repo, checkout)
+            self.repo = checkout.resolve()
+            return checkout
+
+        def to_an_ancestor_after_leaving_the_checkout():
+            # Swept folder: the container must hold only the disposable repo.
+            self.assertEqual(os.listdir(self.repo.parent), ["repo"])
+            outside = self.tempdir()
+            (self.repo / "vendor").mkdir()
+            (self.repo / "vendor" / "config").symlink_to(outside)
+            link(self.home / ".gemini", self.repo / "vendor")
+            return link(self.home / self.AGY / "skills", self.repo.parent)
+
+        linked, remove = "linked to this checkout", "fix or remove that link"
+        pristine = self.repo
+        for arrange, reason, remedy in (
+            (below_a_harmless_link, linked, remove),
+            (above_a_link_inside_the_checkout, linked, remove),
+            (back_into_the_checkout, linked, remove),
+            (checkout_below_a_harmless_link, "part of this checkout",
+             "separate the plugin directory from the checkout"),
+            (to_an_ancestor_after_leaving_the_checkout,
+             "linked to a directory containing this checkout", remove),
+        ):
+            with self.subTest(arrange.__name__):
+                self.repo = self.tempdir() / "repo"
+                shutil.copytree(pristine, self.repo)
+                self.fresh_home()
+                self.assert_overlap_refused(arrange(), reason, remedy)
+
+        with self.subTest("plugin root above the checkout"):
+            container = self.tempdir()
+            self.repo = container / "skills" / "checkout"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            path = link(self.home / self.AGY, container)
+            self.assert_plugin_refused(
+                path, f"linked to a directory containing this checkout; {remove}")
+
+    def assert_plugin_refused(self, path, problem, *roots, lock=None, mode=0):
+        only, roots = ("--only", "antigravity"), (self.home, self.repo, *roots)
+        before = self.tree(*roots)
+        with self.unreadable(lock) if lock else contextlib.nullcontext():
+            if lock:
+                lock.chmod(mode)
+            preview = self.previewed(*only)
+            errors = self.refused(*only)
+            lines = self.doctor(*only, rc=1)
+        self.assertEqual(self.tree(*roots), before)
+        self.assertEqual(errors, [f"error: {path} is {problem}, then preview and sync"])
+        self.assertEqual([x for x in preview.stderr.splitlines() if " is " in x],
+                         [f"  WARNING: {path} is {problem}, then preview and sync"])
+        reason, remedy = problem.split("; ")
+        self.assert_line(lines, "ERROR", "antigravity",
+                         f"managed links — {reason}: ~/{path.relative_to(self.home)}; {remedy} first")
+        self.assertEqual(self.found(lines, "PASS", "antigravity", "generated plugin"), [])
+        return preview.stdout
+
+    def test_antigravity_plugin_file_links(self):
+        rule = f"{self.AGY}/rules/AGENTS.md"
+        source = self.repo / "instructions" / "AGENTS.md"
+        for name, target in (("existing", source), ("not yet created", self.repo / "agents" / "new.md")):
+            with self.subTest(name):
+                self.fresh_home()
+                path = self.home / rule
+                path.parent.mkdir(parents=True)
+                path.symlink_to(target)
+                preview = self.assert_plugin_refused(
+                    path, "linked to this checkout; fix or remove that link")
+                self.assertNotIn(f"write {path}", preview)
+                self.assertIn(f"write {self.home / self.AGY / 'plugin.json'}", preview)
+
+        with self.subTest("folder of links that belong to Claude Code"):
+            self.fresh_home()
+            self.sync("--only", "claude")
+            path = self.home / self.AGY / "agents"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(self.home / ".claude" / "agents")
+            preview = self.assert_plugin_refused(
+                path, "linked to a folder of live links into this checkout; fix or remove that link")
+            self.assertNotIn(f"{path}/", preview)
+
+        for folder, item in ((self.AGY, "rules/AGENTS.md"), (f"{self.AGY}/agents", "reviewer.md")):
+            with self.subTest("one bad link in a linked folder", folder=folder):
+                self.fresh_home()
+                path, outside = self.home / folder, self.tempdir()
+                (outside / item).parent.mkdir(exist_ok=True)
+                (outside / item).symlink_to(self.repo / "agents" / "reviewer.md")
+                path.parent.mkdir(parents=True)
+                path.symlink_to(outside)
+                preview = self.assert_plugin_refused(
+                    path, f"linked to a directory whose {item} leads into this checkout; "
+                    "fix or remove that link", outside)
+                self.assertNotIn(f"{(path / item).parent}/", preview)
+
+        with self.subTest("linked to itself"):
+            self.fresh_home()
+            path = self.home / rule
+            path.parent.mkdir(parents=True)
+            path.symlink_to(path)
+            lines = self.doctor("--only", "antigravity", rc=1)
+            self.assert_line(lines, "ERROR", "antigravity", "generated plugin", "looping: rules/AGENTS.md")
+            self.assertEqual(self.found(lines, "ERROR", "antigravity", "is linked"), [])
+
+        with self.subTest("outside the checkout"):
+            self.fresh_home()
+            path, outside = self.home / rule, self.tempdir() / "rule.md"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(outside)
+            self.assertNotIn(" is ", self.sync("--only", "antigravity").stderr)
+            self.assertIn("trigger: always_on", outside.read_text())
+            self.assertTrue(path.is_symlink())
+
+    def test_antigravity_plugin_moved_out_items(self):
+        above = "linked to a directory containing this checkout"
+        inside = "linked to this checkout"
+        pristine = self.repo
+        for item, name, to_parent, reason in (
+            ("skills/handoff", "skills", True, above),
+            ("agents/reviewer.md", "agents", True, above),
+            ("skills/handoff", "skills/ship-spec", False, inside),
+            ("instructions/AGENTS.md", "rules/AGENTS.md", False, inside),
+            ("instructions/AGENTS.md", "rules", True,
+             "linked to a directory whose AGENTS.md leads into this checkout"),
+            ("commands/ship-spec.md", "skills/ship-spec/SKILL.md", False, inside),
+            ("mcp.json", "mcp_config.json", False, inside),
+        ):
+            with self.subTest(item, linked=name):
+                self.repo = self.tempdir() / "repo"
+                shutil.copytree(pristine, self.repo)
+                self.fresh_home()
+                outside = self.tempdir()
+                moved = outside / Path(item).name
+                (self.repo / item).rename(moved)
+                (self.repo / item).symlink_to(moved)
+                path = self.home / self.AGY / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(outside if to_parent else moved)
+                self.assert_plugin_refused(path, f"{reason}; fix or remove that link", outside)
+
+        with self.subTest("the generated file is the source"):
+            self.repo = self.tempdir() / "repo"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            path, source = self.home / self.AGY / "rules" / "AGENTS.md", self.repo / "instructions" / "AGENTS.md"
+            path.parent.mkdir(parents=True)
+            source.rename(path)
+            source.symlink_to(path)
+            self.assert_plugin_refused(
+                path, "part of this checkout; separate the plugin directory from the checkout")
+
+        with self.subTest("a dangling link into the plugin protects nothing"):
+            self.repo = self.tempdir() / "repo"
+            shutil.copytree(pristine, self.repo)
+            self.fresh_home()
+            self.sync("--only", "antigravity")
+            (self.repo / "skills" / "old").symlink_to(self.home / self.AGY / "skills" / "old")
+            self.assertNotIn(" is ", self.sync("--only", "antigravity").stderr)
+
+    def test_antigravity_plugin_keeps_live_links(self):
+        live = "a folder of live links into this checkout"
+        for name, target, reason in (
+            ("skills", ".claude/skills", f"linked to {live}"),
+            ("skills", ".agents/skills", f"linked to {live}"),
+            ("skills/ship-spec", ".agents/skills/handoff", f"linked to {live}"),
+            ("agents", ".", f"linked to a directory containing {live}"),
+        ):
+            with self.subTest(name, target=target):
+                self.fresh_home()
+                (self.home / ".agents" / "skills" / "handoff").mkdir(parents=True)
+                (self.home / ".claude" / "skills" / "mine").mkdir(parents=True)
+                path = self.home / self.AGY / name
+                path.parent.mkdir(parents=True)
+                path.symlink_to(self.home / target)
+                self.assert_plugin_refused(path, f"{reason}; fix or remove that link")
+
+        with self.subTest("links that another harness adds in the same run"):
+            self.fresh_home()
+            (self.home / ".pi" / "agent").mkdir(parents=True)
+            path = self.home / self.AGY / "rules"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(self.home / ".pi" / "agent")
+            source = self.tree(self.repo)
+            self.sync("--only", "pi,antigravity")
+            self.assertEqual(self.tree(self.repo), source)
+
+    def test_antigravity_plugin_ignores_an_unreadable_source(self):
+        locked = self.tempdir()
+        (self.repo / "workflows").rename(locked / "workflows")
+        (self.repo / "workflows").symlink_to(locked / "workflows")
+        with self.unreadable(locked):
+            for args in (("--dry-run",), ()):
+                self.assertNotIn(" is ", self.sync("--only", "antigravity", *args).stderr)
+
+    def test_antigravity_plugin_keeps_another_checkout(self):
+        clone = self.tempdir() / "clone"
+        shutil.copytree(self.repo, clone)
+        with self.subTest("a stale link to it is only unlinked"):
+            path = self.home / self.AGY / "skills" / "clone"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(clone)
+            theirs = self.tree(clone)
+            self.sync("--only", "antigravity")
+            self.assertFalse(os.path.lexists(path))
+            self.assertEqual(self.tree(clone), theirs)
+        with self.subTest("below a harmless link"):
+            self.fresh_home()
+            (self.home / ".gemini").symlink_to(self.tempdir())
+            path = self.home / self.AGY / "skills" / "clone"
+            shutil.copytree(self.repo, path)
+            self.assert_plugin_refused(path, "another checkout; move that directory")
+        for folder, locked in itertools.product(("skills", "agents"), ("", "scripts", "scripts/sync.py")):
+            with self.subTest("unreadable", folder=folder, locked=locked):
+                self.fresh_home()
+                path = self.home / self.AGY / folder / "clone"
+                shutil.copytree(self.repo, path)
+                self.assert_plugin_refused(
+                    path, "inaccessible; fix the permissions on the way there", lock=path / locked)
+        for folder in ("skills", "agents"):
+            with self.subTest("linked", folder=folder):
+                self.fresh_home()
+                code = self.tempdir()
+                shutil.copytree(self.repo, code / "clone")
+                path = self.home / self.AGY / folder
+                path.parent.mkdir(parents=True)
+                path.symlink_to(code)
+                self.assert_plugin_refused(
+                    path, "linked to a directory containing another checkout; fix or remove that link", code)
+            with self.subTest("inside", folder=folder):
+                self.fresh_home()
+                path = self.home / self.AGY / folder / "clone"
+                shutil.copytree(self.repo, path)
+                self.assert_plugin_refused(path, "another checkout; move that directory")
+
+        with self.subTest("unreadable in a linked folder"):
+            self.fresh_home()
+            outside, plugin = self.tempdir(), self.home / self.AGY
+            shutil.copytree(self.repo, outside / "clone")
+            plugin.mkdir(parents=True)
+            (plugin / "skills").symlink_to(outside)
+            self.assert_plugin_refused(
+                plugin / "skills" / "clone", "inaccessible; fix the permissions on the way there",
+                outside, lock=outside / "clone")
+
+    def test_antigravity_plugin_behind_an_unreadable_folder(self):
+        locked = self.tempdir()
+        (locked / "skills").mkdir()
+        plugin = self.home / self.AGY
+        plugin.mkdir(parents=True)
+        (plugin / "skills").symlink_to(locked / "skills")
+        before = self.tree(self.home, self.repo)
+        with self.unreadable(locked):
+            preview = self.sync("--dry-run", "--only", "antigravity", ok=False)
+            self.assertIn("[antigravity]", preview.stdout)
+            self.assert_unchanged(before, "preview")
+            install = self.sync("--only", "antigravity", ok=False)
+            self.assertNotEqual(install.returncode, 0, install.stdout)
+            self.assert_unchanged(before, "install")
+
+    def test_antigravity_plugin_names_the_unreadable_folder(self):
+        denied = "inaccessible; fix the permissions on the way there"
+        for name, mode in (("", 0), ("skills", 0), ("agents", 0o100), ("agents", 0o400), ("rules", 0)):
+            with self.subTest(folder=name or "root", mode=oct(mode)):
+                self.fresh_home()
+                self.sync("--only", "antigravity")
+                path = self.home / self.AGY / name
+                self.assert_plugin_refused(path, denied, lock=path, mode=mode)
+
+        for name in ("skills", "rules/AGENTS.md"):
+            with self.subTest(linked=name):
+                self.fresh_home()
+                locked = self.tempdir()
+                (locked / "skills").mkdir()
+                (locked / "AGENTS.md").write_text("theirs")
+                path = self.home / self.AGY / name
+                path.parent.mkdir(parents=True)
+                path.symlink_to(locked / path.name)
+                self.assert_plugin_refused(path, denied, locked, lock=locked)
+
+        for name in (".gemini", ".gemini/config"):
+            with self.subTest(parent=name):
+                self.fresh_home()
+                self.sync("--only", "antigravity")
+                self.assert_plugin_refused(self.home / name, denied, lock=self.home / name)
+
+        unreadable = "unreadable; restore read access to it"
+        for name, linked in itertools.product(
+                ("plugin.json", "rules/AGENTS.md", "skills/ship-spec/SKILL.md"), (False, True)):
+            with self.subTest(file=name, linked=linked):
+                self.fresh_home()
+                self.sync("--only", "antigravity")
+                path = lock = self.home / self.AGY / name
+                if linked:
+                    lock = self.tempdir() / "theirs"
+                    path.rename(lock)
+                    path.symlink_to(lock)
+                self.assert_plugin_refused(path, unreadable, lock=lock)
+
+        with self.subTest("a parent that can only be passed through"):
+            self.fresh_home()
+            self.sync("--only", "antigravity")
+            plugins = (self.home / self.AGY).parent
+            with self.unreadable(plugins):
+                plugins.chmod(0o100)
+                self.assertNotIn(" is ", self.sync("--only", "antigravity").stderr)
+
+    def test_antigravity_plugin_external_link_stays_valid(self):
+        container = self.tempdir()
+        shutil.copytree(self.repo, container / "repo")
+        self.repo = container / "repo"
+        plugin = self.home / self.AGY
+        plugin.mkdir(parents=True)
+        # A string-prefix comparison would mistake these for the checkout, one in each direction.
+        skills, agents = container / "repo-plugin", container / "rep"
+        (skills / "old-command").mkdir(parents=True)
+        (skills / "old-command" / "SKILL.md").write_text("stale")
+        agents.mkdir()
+        (agents / "old-agent.md").write_text("stale")
+        (plugin / "skills").symlink_to(skills)
+        (plugin / "agents").symlink_to(agents)
+        source = self.tree(self.repo)
+
+        self.sync("--only", "antigravity")
+        self.assertTrue((skills / "ship-spec" / "SKILL.md").is_file())
+        self.assertTrue(list(agents.glob("*.md")))
+        for gone, name in ((skills / "old-command", "old-command/SKILL.md"),
+                           (agents / "old-agent.md", "old-agent.md")):
+            self.assertFalse(gone.exists())
+            (backup,) = self.home.glob(f".dot-agents-backup/*/_abs/**/{name}")
+            self.assertEqual(backup.read_text(), "stale")
+        self.assertEqual((plugin / "skills").readlink(), skills)
+        self.assertEqual((plugin / "agents").readlink(), agents)
+
+        installed = self.tree(self.home, container)
+        for args in (("--dry-run",), ()):
+            self.assertNotIn(" is ", self.sync("--only", "antigravity", *args).stderr)
+        self.assertEqual(self.errors(self.doctor("--only", "antigravity")), [])
+        self.assertEqual(self.tree(self.home, container), installed)
+        self.assertEqual(self.tree(self.repo), source)
+
     def test_doctor_output_is_safe_to_print(self):
         self.sync("--only", "codex")
         (self.home / ".codex" / "skills" / "bad\nPASS codex: forged\x1b[2J").symlink_to(
@@ -2837,7 +3467,9 @@ class GitIdentityHookTest(unittest.TestCase):
         (self.dir / "pp-gitconfig").write_text("[user]\n\tname = Me\n" + line)
 
     def fixture(self, name="pp", files=HOOK_FILES, init=()):
-        self.env = clean_env(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "pp-gitconfig"))
+        (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n")
+        self.env = clean_env(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "pp-gitconfig"),
+                             DOT_AGENTS_BLOCKLIST=str(self.dir / "pp-blocklist"))
         self.set_global(ME)
         self.work = self.dir / name
         self.g("init", "-q", "-b", "main", *init, str(self.work), cwd=self.dir)
@@ -2851,8 +3483,8 @@ class GitIdentityHookTest(unittest.TestCase):
     def line(self, local, remote=ZERO, local_ref="refs/heads/secretref-local"):
         return f"{local_ref} {local} refs/heads/secretref-remote {remote}\n"
 
-    def pre_push(self, *lines, code=0):
-        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), "secretremote", "/secret/url"],
+    def pre_push(self, *lines, code=0, remote="secretremote", url="/secret/url"):
+        r = subprocess.run([str(self.work / ".githooks" / "pre-push"), remote, url],
                            input="".join(lines), cwd=self.work, env=self.env, capture_output=True,
                            text=True, check=False)
         self.assertNotIn("Traceback", r.stderr)
@@ -3009,6 +3641,155 @@ class GitIdentityHookTest(unittest.TestCase):
             self.assert_mismatch(foreign)
             self.assertEqual(self.run_hook("PreToolUse", f"git push origin {mine}:refs/heads/t", cwd=self.work), "")
             self.assertIn('"deny"', self.run_hook("PreToolUse", f"git push origin {foreign}:refs/heads/t", cwd=self.work))
+
+    def test_pre_push_scans_outgoing_commits(self):
+        self.fixture()
+        self.g("remote", "add", "origin", "/secret/url")
+        bad, name = "on internal-host-3\n", "internal-host-4.txt"
+
+        def add(path, text, message="add", *args):
+            (self.work / path).write_text(text)
+            self.g("add", path)
+            self.g("-c", f"user.email={ME}", "commit", "-q", "-m", message, *args)
+            return self.rev()
+
+        def blocked(oid, kind, commit=None):
+            err = self.pre_push(self.line(oid), code=1, remote="origin")
+            self.assertIn("ERROR: pre-push: outgoing commits match", err)
+            self.assertIn(f"{(commit or oid)[:12]} {kind}", err)
+            if commit not in (None, oid):
+                self.assertNotIn(oid[:12], err)
+            for secret in ("internal-host", "ghp_"):
+                self.assertNotIn(secret, err)
+
+        def passes(oid):
+            self.pre_push(self.line(oid), remote="origin")
+
+        passes(add("ok", "fine\n"))
+        clean = self.rev()
+        side = add("f", bad)
+        patch = self.g("format-patch", "-1", "--stdout").stdout
+        removed = add("f", "gone\n")
+        with self.subTest("removed again, still in the history"):
+            blocked(removed, "content", side)
+        for command in (("cherry-pick", side), ("merge", "-q", "--no-ff", "-m", "merge", side)):
+            with self.subTest(command[0]):
+                self.g("checkout", "-q", "--detach", clean)
+                add("other", "x\n")
+                self.g(*command)
+                blocked(self.rev(), "content", self.rev() if command[0] == "cherry-pick" else side)
+        with self.subTest("am"):
+            self.g("checkout", "-q", "--detach", clean)
+            subprocess.run(["git", "am", "-q"], input=patch, text=True, cwd=self.work, env=self.env,
+                           check=True, capture_output=True)
+            blocked(self.rev(), "content")
+        for case, content, path, kind in (("text", bad, "m", "content"), ("binary", "\0" + bad, "m", "content"),
+                                          ("-diff attribute", bad, "m.lock", "content"),
+                                          ("file name", "x\n", name, "file name")):
+            with self.subTest("only in the merge commit", case=case):
+                conflict = "m.lock" if path == "m.lock" else "m"
+                self.g("checkout", "-q", "--detach", clean)
+                start = add(".gitattributes", "*.lock -diff\n")
+                left = add(conflict, "left\n")
+                self.g("checkout", "-q", "--detach", start)
+                add(conflict, "right\n")
+                self.g("merge", "-q", left, check=False)
+                (self.work / conflict).write_text("both\n")
+                self.g("add", conflict)
+                blocked(add(path, content, "merge"), kind)
+        with self.subTest("published content merged in"):
+            self.g("update-ref", "refs/remotes/origin/pub", side)
+            self.g("checkout", "-q", "--detach", clean)
+            add("other", "x\n")
+            self.g("merge", "-q", "--no-ff", "-m", "merge", side)
+            passes(self.rev())
+            passes(add("f", "gone\n", "remove it"))
+        with self.subTest("published where origin fetches from, pushed to its pushurl"):
+            self.pre_push(self.line(self.rev()), code=1, remote="origin", url="/public/url")
+        with self.subTest("published on another remote only"):
+            self.pre_push(self.line(self.rev()), code=1, remote="other")
+            self.g("update-ref", "refs/remotes/origin/pub", clean)
+            self.g("update-ref", "refs/remotes/private/pub", side)
+            blocked(side, "content")
+            self.g("update-ref", "-d", "refs/remotes/private/pub")
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("published line beside a conflict"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("c", bad + "theirs\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("c", "mine\n")
+            self.g("merge", "-q", published, check=False)
+            merged = add("c", bad + "both\n", "merge")
+            self.assertIn("+ on internal-host-3", self.g("show", "--cc", merged).stdout)
+            passes(merged)
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("conflict settled with the published side"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add("b", "\0theirs internal-host-6\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            self.g("checkout", "-q", "--detach", clean)
+            add("b", "\0mine\n")
+            self.g("merge", "-q", published, check=False)
+            self.g("checkout", "--theirs", "b")
+            passes(add("ok", "6\n", "merge", "-a"))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        for kind, args in (("file name", (name, "x\n")), ("message", ("ok", "2\n", "see internal-host-5")),
+                           ("message", ("ok", "3\n", "fix\n\n# internal-host-5")),
+                           ("content", ("ok", "ghp_" + "a" * 30 + "\n")),
+                           ("content", ("ok", "\0internal-host-5\n")),
+                           ("content", ("ok", "++ internal-host-5\n"))):
+            with self.subTest(kind, args=args):
+                self.g("checkout", "-q", "--detach", clean)
+                blocked(add(*args), kind)
+        with self.subTest("non-ASCII"):
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n^Ørsted\n", encoding="utf-8")
+            self.g("config", "i18n.logOutputEncoding", "ISO-8859-1")
+            for kind, args in (("message", ("ok", "5\n", "Ørsted")), ("file name", ("Ørsted.txt", "x\n"))):
+                self.g("checkout", "-q", "--detach", clean)
+                blocked(add(*args), kind)
+            self.g("config", "--unset", "i18n.logOutputEncoding")
+        with self.subTest("anchored pattern"):
+            (self.dir / "pp-blocklist").write_text("internal-host-3$\n^internal-host-4\n")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add('internal-host-4 "x".txt', "x\n"), "file name")
+            self.g("checkout", "-q", "--detach", clean)
+            blocked(add("ok", "7\n", "on internal-host-3\r\n", "--cleanup=verbatim"), "message")
+            self.g("checkout", "-q", "--detach", clean)
+            start = add(".gitattributes", "*.lock -diff\n")
+            left = add("m.lock", "left\n")
+            self.g("checkout", "-q", "--detach", start)
+            add("m.lock", "right\n")
+            self.g("merge", "-q", left, check=False)
+            blocked(add("m.lock", "on internal-host-3\r\n", "merge"), "content")
+            (self.dir / "pp-blocklist").write_text("internal-host-[0-9]+\n")
+        with self.subTest("hidden by git replace"):
+            self.g("checkout", "-q", "--detach", clean)
+            self.g("replace", side, clean)
+            blocked(side, "content")
+            self.g("replace", "-d", side)
+        with self.subTest("removing a published name"):
+            self.g("checkout", "-q", "--detach", clean)
+            published = add(name, "x\n")
+            self.g("update-ref", "refs/remotes/origin/pub", published)
+            passes(add(name, "edited\n"))
+            self.g("rm", "-q", name)
+            passes(add("ok", "4\n"))
+            self.g("update-ref", "-d", "refs/remotes/origin/pub")
+        with self.subTest("git config that changes the output"):
+            for key, value in (("color.ui", "always"), ("diff.external", "true"), ("log.showRoot", "false"),
+                               ("log.diffMerges", "off"), ("log.showSignature", "true")):
+                self.g("config", key, value)
+            blocked(side, "content")
+            self.g("checkout", "-q", "--orphan", "root")
+            blocked(add("f", bad), "content")
+        with self.subTest("no blocklist"):
+            self.g("checkout", "-q", "--detach", clean)
+            self.env["DOT_AGENTS_BLOCKLIST"] = str(self.dir / "missing")
+            self.assertIn("unreadable", self.pre_push(self.line(clean), code=1))
+            passes(self.base)
+            self.env["DOT_AGENTS_ALLOW_NO_BLOCKLIST"] = "1"
+            passes(clean)
 
     def test_pre_push_input_sha256(self):
         self.fixture(init=("--object-format=sha256",))
@@ -3471,6 +4252,9 @@ class HookTest(unittest.TestCase):
 
     def test_pre_commit(self):
         for text, rc in (("hello\n", 0), ("on internal-host-3\n", 1),
+                         ("PuTTY-User-Key-File-" + "3: ssh-ed25519\n", 1),
+                         ("PuTTY-User-Key-File-" + "3: ecdsa-sha2-nistp256\n", 1),
+                         ("-----" + "BEGIN PGP PRIVATE KEY BLOCK-----\n", 1),
                          ("tok github_pat_" + "a" * 30 + "\n", 1)):
             (self.repo / "f.txt").write_text(text)
             self.git("add", "f.txt")
@@ -3500,6 +4284,129 @@ class HookTest(unittest.TestCase):
         res = self.hook_result("pre-commit", env=base_env)
         self.assertEqual(res.returncode, 1)
         self.assertIn("sandbox-secret-7", res.stderr)
+
+    def test_pre_commit_ignores_git_output_config(self):
+        (self.repo / "f.dat").write_text("on internal-host-3\n")
+        self.git("add", "f.dat")
+        for key, value in (("color.diff", "always"), ("color.ui", "always"), ("diff.external", "true"),
+                           ("diff.hide.textconv", "true"), ("diff.hide.command", "true")):
+            with self.subTest(key):
+                (self.repo / ".git" / "info" / "attributes").write_text("*.dat diff=hide\n")
+                self.git("config", key, value)
+                self.assertEqual(self.hook("pre-commit"), 1)
+                self.git("config", "--unset", key)
+        self.assertEqual(self.hook_result("pre-commit", env={"GIT_EXTERNAL_DIFF": "true"}).returncode, 1)
+
+    def test_pre_commit_ignores_submodule_content(self):
+        inner = self.repo / "inner"
+        inner.mkdir()
+        (inner / "f").write_text("on internal-host-3\n")
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        for args in (("init", "-q", "inner"), ("-C", "inner", "add", "f"),
+                     ("-C", "inner", *identity, "commit", "-q", "-m", "x"), ("add", "inner"),
+                     ("config", "diff.submodule", "diff")):
+            self.git(*args)
+        self.assertEqual(self.hook("pre-commit"), 0)
+
+    def test_pre_commit_file_names(self):
+        name = "internal-host-3 é.txt"
+        (self.repo / name).write_text("ok\n")
+        self.git("add", name)
+        res = self.hook_result("pre-commit")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(name, res.stderr)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x")
+        (self.repo / name).write_text("edited\n")
+        self.git("add", name)
+        self.assertEqual(self.hook("pre-commit"), 0)
+        self.git("rm", "-qf", name)
+        self.assertEqual(self.hook("pre-commit"), 0)
+
+    def test_blocklist_file_format(self):
+        blocklist = self.repo / ".blocklist"
+        (self.repo / "f.txt").write_text("on zz-host here\n")
+        self.git("add", "f.txt")
+        for text in ("zz-host", "other\r\nzz-host\r\n", "\r\nzz-host\r\n", "^on zz-host here$\n",
+                     "\N{ZERO WIDTH NO-BREAK SPACE}zz-host\n"):
+            with self.subTest(text):
+                blocklist.write_bytes(text.encode())
+                self.assertEqual(self.hook("pre-commit"), 1)
+        (self.repo / "f.txt").write_text("fine\n")
+        self.git("add", "f.txt")
+        blocklist.write_bytes(b"# note\r\n\r\nzz-host\r\n")
+        self.assertEqual(self.hook("pre-commit"), 0)
+        for text in ("", "# only a comment\n", "\r\n\r\n"):
+            blocklist.write_text(text, newline="")
+            res = self.hook_result("pre-commit")
+            self.assertEqual(res.returncode, 1, text)
+            self.assertIn("empty", res.stderr)
+        fifo = self.repo / ".fifo"
+        os.mkfifo(fifo)
+        (self.repo / "f.txt").write_text("on zz-host\n")
+        self.git("add", "f.txt")
+        writer = subprocess.Popen(["sh", "-c", 'echo zz-host > "$1"', "-", str(fifo)])
+        res = self.hook_result("pre-commit", env={"DOT_AGENTS_BLOCKLIST": str(fifo)})
+        writer.wait(timeout=10)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("staged changes match", res.stderr)
+        blocklist.write_text("^zz-host\n")
+        (self.repo / "f.txt").write_text("fine\n")
+        (self.repo / 'zz-host "x".txt').write_text("fine\n")
+        self.git("add", "f.txt", 'zz-host "x".txt')
+        self.assertEqual(self.hook("pre-commit"), 1)
+        self.git("rm", "-qf", 'zz-host "x".txt')
+        self.assertEqual(self.hook("pre-commit"), 0)
+        blocklist.write_bytes("zz-host\n".encode("utf-16"))
+        self.assertIn("UTF-16", self.hook_result("pre-commit").stderr)
+        blocklist.write_text("zz-host$\n")
+        (self.repo / "f.txt").write_bytes(b"on zz-host\r\n")
+        self.git("add", "f.txt")
+        self.assertEqual(self.hook("pre-commit"), 1)
+        msg = self.repo / "MSG"
+        msg.write_text("fine\n")
+        for text in ("bad(\nzz-host\n", "a(\nb)\n", "(internal)-\\1-host\n"):
+            blocklist.write_text(text)
+            for hook, args in (("pre-commit", ()), ("commit-msg", (str(msg),))):
+                with self.subTest(text, hook=hook):
+                    res = self.hook_result(hook, *args)
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("line 1", res.stderr)
+
+    def test_mirror_follows_the_home_blocklist(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        source = home / ".config" / "dot-agents" / "blocked-patterns"
+        source.parent.mkdir(parents=True)
+        source.write_text("old-name\nnew-name\n")
+        mirror = self.repo / ".git" / "info" / "blocked-patterns"
+        (self.repo / "f.txt").write_text("hello\n")
+        self.git("add", "f.txt")
+        env = {"HOME": str(home), "DOT_AGENTS_BLOCKLIST": ""}
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 0)
+        self.assertFalse(mirror.exists())
+        mirror.write_text("old-name\n")
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 0)
+        self.assertEqual(mirror.read_text(), source.read_text())
+        self.assertEqual(stat.S_IMODE(mirror.stat().st_mode), 0o600)
+        # An empty home file, as when a sandbox masks it with /dev/null, neither counts nor empties the mirror.
+        (self.repo / "f.txt").write_text("on new-name\n")
+        self.git("add", "f.txt")
+        source.write_text("")
+        self.assertEqual(self.hook_result("pre-commit", env=env).returncode, 1)
+        self.assertEqual(mirror.read_text(), "old-name\nnew-name\n")
+
+    def test_pre_commit_warns_without_node(self):
+        script = self.repo / "workflows" / "full-review-fanout.js"
+        script.parent.mkdir()
+        script.write_text("x\n")
+        self.git("add", "workflows")
+        tools = self.repo / ".tools"
+        tools.mkdir()
+        for name in ("bash", "git", "grep", "awk", "tr", "mktemp", "rm", "dirname", "sort", "cat"):
+            (tools / name).symlink_to(shutil.which(name))
+        res = self.hook_result("pre-commit", env={"PATH": str(tools)})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("node not found on PATH", res.stderr)
 
     def test_pre_commit_ruff_and_shellcheck(self):
         if shutil.which("ruff"):
@@ -3634,6 +4541,11 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.hook("commit-msg", str(msg)), 1)
         msg.write_text("fix: a thing\n# internal-host-3 in a comment is ignored\n")
         self.assertEqual(self.hook("commit-msg", str(msg)), 0)
+        # `git commit -v` shows the diff below this line, and Git drops it all.
+        scissors = "# " + "-" * 24 + " >8 " + "-" * 24
+        for first, rc in (("fix: a thing", 0), ("on internal-host-3", 1)):
+            msg.write_text(f"{first}\n{scissors}\n-internal-host-3\n")
+            self.assertEqual(self.hook("commit-msg", str(msg)), rc)
 
 
 if __name__ == "__main__":
