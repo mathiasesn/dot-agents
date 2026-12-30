@@ -138,6 +138,8 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
   echo "==> ship-spec fixture/grader checks, part $1"
   export SHARD="$1"
   if command -v uv >/dev/null; then
+    # The eval runs orch.py offline, so its dependencies must be in uv's cache first.
+    uv run -q --no-config --script skills/orchestrate/scripts/orch.py --help >/dev/null
     uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
   else
     python3 -I evals/ship-spec/tests/check_cases.py
