@@ -26,6 +26,8 @@ COMPLETED = ("ok", "note")
 ATTEMPTED = ("ok", "note", "failed", "launched")
 REASONS = ("small-diff", "untrusted-pr", "fix-round", "replayed-start", "not-installed", "not-logged-in", "caller-left-out", "other")
 MEASURES = ("duration_s", "cost_usd")
+MODEL = re.compile(r"[a-z0-9._-]{1,64}")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 FLAGS = {"verify_failed": "Verification failed", "proof_check_failed": "Proof check failed", "second_look_failed": "Second look failed"}
 SEMGREP = ("ok", "failed", "skipped", "unknown")
 SEVERITIES = ("critical", "high", "medium", "low", "nit", "unknown")
@@ -112,6 +114,15 @@ def validate(data, stored):
             if state != "skipped":
                 raise ValueError("reason")
             clean["reason"] = pick(entry, "reason", REASONS)
+        if "model" in entry:
+            model = entry["model"]
+            if state not in ATTEMPTED or not isinstance(model, str) or not MODEL.fullmatch(model):
+                raise ValueError("model")
+            clean["model"] = model
+        if "effort" in entry:
+            if state not in ATTEMPTED:
+                raise ValueError("effort")
+            clean["effort"] = pick(entry, "effort", EFFORTS)
         for field in MEASURES:
             if field in entry:
                 if not is_amount(entry[field]):
@@ -345,6 +356,30 @@ def cohort_lines(runs):
         lines += table(["Severity", *columns], [[s, *(got[c] for c in columns)] for s, got in by_severity.items()])
         lines += ["", "### Unique verified by severity"]
         lines += table(["Reviewer", *SEVERITIES], unique)
+
+        if any("model" in entry or "effort" in entry for r in members for entry in r["reviewers"].values()):
+            groups = {}
+            for r in members:
+                for name, entry in r["reviewers"].items():
+                    if entry["state"] in ATTEMPTED:
+                        used = (REVIEWERS.index(name), entry.get("model", "unknown"), entry.get("effort", "unknown"))
+                        groups.setdefault(used, []).append((r, entry))
+            columns = ("Verified", "Unique verified", "Refuted")
+            rows = []
+            for (position, model, effort), pairs in sorted(groups.items()):
+                name = REVIEWERS[position]
+                entries = [entry for _, entry in pairs]
+                mine = [(f, who) for r, _ in pairs for f in r["findings"].values() if name in (who := reporters(r, f))]
+                got = tally(mine)
+                rows.append([
+                    name, model, effort, len(entries), sum(entry["state"] in COMPLETED for entry in entries), len(mine),
+                    *(got[c] for c in columns), *(measure(entries, field) for field in MEASURES),
+                ])
+            lines += ["", "### By reviewer model and effort"]
+            lines += table(
+                ["Reviewer", "Model", "Effort", "Attempted", "Completed", "Reported", *columns, "Runtime (s)", "Cost (USD)"],
+                rows,
+            )
     return lines
 
 
@@ -523,6 +558,10 @@ def report(decisions_path, run_paths):
         "- A planned skip does not make a run incomplete; each section's panel shows who ran.",
         "- Unique means the sole observed reporter, not that removing that reviewer would cause a miss.",
     ]
+    if "### By reviewer model and effort" in lines:
+        lines.append(
+            "- Rows by model and effort are not like for like: the live tester uses Opus only for web UI diffs and live checks that drive a browser, a name such as opus covers every version behind it, and codex names the agent that relays Codex's findings."
+        )
     print("\n".join(lines))
 
 
