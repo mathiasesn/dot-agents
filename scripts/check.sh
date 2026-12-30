@@ -52,14 +52,14 @@ check_lint() {
     exit 1
   fi
 
-  # Rules that tell a model to break grammar make newer models harder to read.
   echo "==> legacy prompt-compression rules"
-  gap='[*_]*\s+[*_]*' # allows bold and italics
-  directive="(?:sacrific(?:e|es|ing)${gap}grammar|(?:drop|omit)(?:s|ping|ting)?:?${gap}(?:(?:the|all)$gap)*articles|telegraphic$gap(?:fragments?|style)|like${gap}a${gap}caveman|caveman[*_]*[\s-]+[*_]*(?:mode|style|speak|english))(?![a-z0-9])"
-  # "Never drop articles" is the rule we want, so a negation covers the rest of its sentence.
-  # A dot inside a word (AGENTS.md, v2.5) or after "e.g" or "i.e" doesn't end one, unless a capital follows.
-  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])(?:[^.;:!?]|\.(?=\w)(?!(?-i:[A-Z][a-z]))|(?<=e\.g|i\.e)\.(?!$gap(?-i:[A-Z])))*$directive"
-  compression="$(grep -arniP "$negated(*SKIP)(*FAIL)|(?<![a-z0-9])$directive" \
+  markdown_gap='[*_]*\s+[*_]*'
+  directive="(?:sacrific(?:e|es|ing)${markdown_gap}grammar|(?:drop|omit)(?:s|ping|ting)?:?$markdown_gap(?:(?:the|all)$markdown_gap)*articles|telegraphic$markdown_gap(?:fragments?|style)|like${markdown_gap}a${markdown_gap}caveman|caveman[*_]*[\s-]+[*_]*(?:mode|style|speak|english))(?![a-z0-9])"
+  negation="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])"
+  dot_inside_word='\.(?=\w)(?!(?-i:[A-Z][a-z]))'
+  dot_after_abbreviation="(?<=e\.g|i\.e)\.(?!$markdown_gap(?-i:[A-Z]))"
+  rest_of_sentence="(?:[^.;:!?]|$dot_inside_word|$dot_after_abbreviation)*"
+  compression="$(grep -arniP "$negation$rest_of_sentence$directive(*SKIP)(*FAIL)|(?<![a-z0-9])$directive" \
       instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
   if [ -n "$compression" ]; then
     printf 'ERROR: remove these grammar-breaking compression rules (they hurt readability on newer models); prefer plain sentences and cut filler instead:\n%s\n' "$compression" >&2
