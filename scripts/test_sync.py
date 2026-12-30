@@ -88,7 +88,7 @@ class SyncTest(unittest.TestCase):
         self.repo = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.repo)
         for pattern in (
-            "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/address_review_post_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
+            "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/address_review_post_hook.py", "scripts/ui_screenshot_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
             "commands/*.md", "agents/*.md", "workflows/*.js",
         ):
             for src in REPO.glob(pattern):
@@ -856,6 +856,7 @@ class SyncTest(unittest.TestCase):
             ("SessionStart", None, guarded("git_identity_hook.py")),
             ("PreToolUse", "Bash", guarded("git_identity_hook.py")),
             ("PreToolUse", "Bash", guarded("address_review_post_hook.py")),
+            ("PreToolUse", "Bash", guarded("ui_screenshot_hook.py")),
             ("UserPromptSubmit", None, guarded("secret_mention_hook.py")),
         ]
         for name in ("fresh", "seeded"):
@@ -897,7 +898,7 @@ class SyncTest(unittest.TestCase):
                     else:
                         self.assertEqual(hooks.pop("Stop"), stop)
                     self.assertEqual({event: len(groups) for event, groups in hooks.items()},
-                                     {"SessionStart": 1, "PreToolUse": 2, "UserPromptSubmit": 1})
+                                     {"SessionStart": 1, "PreToolUse": 3, "UserPromptSubmit": 1})
                     self.assertCountEqual(
                         [(event, group.get("matcher"), h)
                          for event, groups in hooks.items() for group in groups for h in group["hooks"]],
@@ -912,7 +913,7 @@ class SyncTest(unittest.TestCase):
         self.sync("--only", "claude")
         hooks = json.loads(settings.read_text())["hooks"]
         self.assertEqual(len(hooks["UserPromptSubmit"]), 1)
-        for name in ("git_identity_hook.py", "address_review_post_hook.py", "secret_mention_hook.py"):
+        for name in ("git_identity_hook.py", "address_review_post_hook.py", "ui_screenshot_hook.py", "secret_mention_hook.py"):
             (self.repo / "scripts" / name).unlink()
         for entries in hooks.values():
             for h in (h for e in entries for h in e["hooks"]):
@@ -1108,6 +1109,7 @@ class SyncTest(unittest.TestCase):
             ("git_identity_hook.py", "Git identity hook", "Secret mention hook"),
             ("secret_mention_hook.py", "Secret mention hook", "Git identity hook"),
             ("address_review_post_hook.py", "Address-review submit hook", "Git identity hook"),
+            ("ui_screenshot_hook.py", "UI screenshot hook", "Git identity hook"),
         ):
             path = self.repo / "scripts" / script
             with self.subTest(moved=script), self.damaged(path):
@@ -1616,6 +1618,7 @@ class SyncTest(unittest.TestCase):
         inert = f"open({str(ran)!r}, 'w').close()\n"
         for path in (repo / "scripts" / "git_identity_hook.py",
                      repo / "scripts" / "address_review_post_hook.py",
+                     repo / "scripts" / "ui_screenshot_hook.py",
                      repo / "scripts" / "secret_mention_hook.py", out / "user_hook.py"):
             path.write_text(inert)
 
@@ -4236,6 +4239,212 @@ class InstructionsTest(unittest.TestCase):
             for name in ("AGENTS.md", "CLAUDE.md"))
         self.assertEqual(len(agents), 1, "instructions/AGENTS.md needs exactly one status-line rule")
         self.assertEqual(claude, agents, "change the status-line rule in both instruction files")
+
+
+class UiScreenshotHookTest(unittest.TestCase):
+    CREATE = "gh pr create --draft --title t --body "
+    ASKS = CREATE + "'Adds a card.'"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.repo = self.dir / "shop"
+        self.repo.mkdir()
+        self.g("init", "-q", "-b", "main")
+        self.g("remote", "add", "origin", "https://github.com/acme/shop.git")
+        self.commit("README.md")
+        self.g("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.g("switch", "-q", "-c", "feat/card")
+
+    def g(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(self.repo), *args],
+                       env=clean_env(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull), check=True, capture_output=True)
+
+    def commit(self, name):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", name)
+
+    def run_hook(self, command, cwd=None, raw=None):
+        payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd or self.repo), "tool_input": {"command": command}})
+        return subprocess.run([sys.executable, str(REPO / "scripts" / "ui_screenshot_hook.py")],
+                              input=payload if raw is None else raw, env=clean_env(),
+                              capture_output=True, text=True, check=False)
+
+    def assert_blocked(self, *commands, **kwargs):
+        for cmd in commands:
+            with self.subTest(blocked=cmd):
+                r = self.run_hook(cmd, **kwargs)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("app/Card.vue", r.stderr)
+
+    def assert_allowed(self, *commands, **kwargs):
+        for cmd in commands:
+            with self.subTest(allowed=cmd):
+                r = self.run_hook(cmd, **kwargs)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_ui_change_needs_a_screenshot_or_a_reason(self):
+        self.commit("app/Card.vue")
+        body = self.dir / "body.md"
+        body.write_text("Adds a card.\n")
+        self.assert_blocked(
+            self.ASKS,
+            f"gh pr create --draft --title t --body-file {body}",
+            f"cd {self.repo} && git push -u origin HEAD && rtk gh pr create -F {body}",
+            f"GH_TOKEN=x gh pr create -F{body}",
+            'url="$(gh pr create --fill)"',
+            "git push\ngh pr new --fill",
+            "gh pr create \\\n  --fill",
+            self.CREATE + "'Screenshots: n/a'",
+            self.CREATE + "'Screenshots: n/a, <reason>'",
+            self.CREATE + "'<!-- Screenshots: n/a, no change -->'",
+            self.CREATE + "'![card](./card.png)'",  # GitHub can't show a local file
+            self.CREATE + "'x' && echo --attach",
+            self.CREATE + "\"$(cat <<'EOF'\nIt's a \"card\". Uses --attach.\nEOF\n)\"",
+        )
+        self.assert_allowed(
+            self.ASKS + " --attach './card.png#The new card'",
+            self.ASKS + " --attach=./card.png",
+            self.CREATE + "\"$(cat <<'EOF'\nIt's a \"card\".\nEOF\n)\" --attach card.png",
+            self.CREATE + "'![card](https://github.com/user-attachments/assets/1)'",
+            self.CREATE + "'<img width=\"3\" src=\"https://example.com/card.png\">'",
+            self.CREATE + "'Screenshots: n/a, only types changed'",
+            self.CREATE + "'**Screenshots:** NOT DONE (needs a paid API)'",
+            self.CREATE + "'## Screenshots\n\nn/a: only types changed'",
+            "gh pr create --help",
+            "gh pr create --dry-run --fill",
+            "gh pr view 3",
+            "echo gh pr create",
+            "git commit -F - <<'EOF'\ngh pr create is checked now\nEOF",
+        )
+        body.write_text("Screenshots: n/a, only types changed\n")
+        self.assert_allowed(f"gh pr create --body-file {body}", f"B={self.dir}; gh pr create -F \"$B/body.md\"",
+                            f"cd {self.dir} && cd shop && gh pr create -F ../body.md")
+        r = self.run_hook("gh pr create -F missing.md")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("couldn't read the body file missing.md", r.stderr)
+
+    def test_only_ui_files_count(self):
+        for name in ("api/card.py", "app/Card.test.tsx", "tests/fixtures/page.html", "app/card.ts"):
+            self.commit(name)
+        self.assert_allowed(self.ASKS)
+        self.commit("app/Card.vue")
+        self.g("branch", "layer")
+        self.g("update-ref", "refs/remotes/origin/feat/below", "HEAD")
+        self.commit("api/more.py")
+        self.assert_blocked(self.ASKS, self.ASKS + " --base main", self.ASKS + " --head layer", self.ASKS + " -H me:layer")
+        self.assert_allowed(self.ASKS + " --base feat/below", self.ASKS + " -B feat/below")
+        self.g("switch", "-q", "main")
+        self.assert_allowed(self.ASKS)
+        self.assert_blocked(self.ASKS + " --head=feat/card")
+
+    def test_every_ui_file_type_counts(self):
+        for ext in ("vue", "svelte", "astro", "tsx", "jsx", "css", "scss", "sass", "less", "styl", "html", "htm"):
+            self.g("switch", "-q", "-C", "feat/card", "main")
+            self.commit(f"app/page.{ext}")
+            r = self.run_hook(self.ASKS)
+            self.assertEqual(r.returncode, 2, ext)
+            self.assertIn(f"app/page.{ext}", r.stderr)
+        for ext in ("a", "b", "c"):
+            self.commit(f"app/{ext}.css")
+        self.assertIn("and 1 more", self.run_hook(self.ASKS).stderr)
+
+    def test_finds_the_base_and_the_head(self):
+        self.commit("app/Card.vue")
+        self.g("update-ref", "refs/remotes/origin/pushed", "HEAD")
+        for ref in ("master", "HEAD"):
+            self.g("update-ref", "-d", "refs/remotes/origin/main" if ref == "master" else "refs/remotes/origin/master")
+            self.g("update-ref", f"refs/remotes/origin/{ref}", "main")
+            self.assert_blocked(self.ASKS)
+        self.g("switch", "-q", "main")
+        self.assert_blocked(self.ASKS + " --head pushed")
+        self.g("switch", "-q", "-C", "main", "feat/card")
+        self.g("update-ref", "refs/remotes/origin/HEAD", "HEAD")
+        self.g("mv", "app/Card.vue", "app/card.txt")
+        self.g("commit", "-q", "-m", "rename")
+        self.assert_blocked(self.ASKS)
+
+    def test_only_real_calls_count(self):
+        self.commit("app/Card.vue")
+        self.g("branch", "api-only", "main")
+        fill = "gh pr create --fill"
+        self.assert_blocked(
+            f"timeout -k 5 60s {fill}", f"if {fill}; then echo ok; fi", f"{{ {fill}; }}", f"({fill})", f"env A=1 command {fill}",
+            f"GH_TOKEN=$(gh auth token) {fill}", "gh -R acme/shop pr create --fill", "gh pr --repo=acme/shop create --fill",
+            f"bash -lc '{fill}'", f"echo \"`{fill}`\"", f"echo $((1<<2))\n{fill}", f"{fill} -R acme/other; {fill}", f"# don't\n{fill}", f"echo $'it\\'s'; {fill}",
+            f"gh pr create --dry-run --fill && {fill}", f"gh pr create --help; {fill}", f"gh pr create -H api-only -f; {fill}",
+            f"cat > x <<'E'\nit's\nE\n{fill}", f"{fill} 2>&1 | tail -1", f"cat x &>/dev/null; {fill}",
+        )
+        self.assert_allowed(
+            'grep -rnE "foo|gh pr create" .', 'git commit -m "docs: explain the hook (gh pr create)"',
+            "git commit -m 'docs: explain the `gh pr create` hook'", "git commit -m 'docs\n\ngh pr create asks'", "echo gh pr create",
+            "gh pr create-x", "gh pr list; echo create", f"# {fill}", f"cat > x <<'E'\n{fill}\nE", "gh pr create --web", "gh pr create -w",
+            "echo " + '"$(' * 2000 + " gh pr create",
+        )
+
+    def test_only_the_description_counts(self):
+        self.commit("app/Card.vue")
+        body, reason = self.dir / "body.md", "Screenshots: n/a, only types"
+        body.write_text(reason)
+        self.assert_blocked(
+            "gh pr create --title 'docs: screenshot n/a rule' --body x", f"git commit -m '{reason}' && {self.ASKS}",
+            f"git commit -F - <<'E' && gh pr create -t t -F {self.dir}/none.md\n{reason}\nE",
+            f"echo '![a](https://example.com/a.png)' && {self.ASKS}", self.CREATE + f"x --title --attach -m '{reason}'",
+        )
+        self.assert_allowed(
+            f"gh pr create -dF {body}", f"gh pr create -t t -F - <<'E'\n{reason}\nE", f"echo '{reason}' | gh pr create -t t -F -",
+            f"cat <<'E' | gh pr create -t t -F -\n{reason}\nE", f"gh pr create -t t -F - <<< '{reason}'",
+            f"B=$(mktemp -d)/b.md; cat > \"$B\" <<'E'\n{reason}\nE\ngh pr create -t t -F \"$B\"",
+            f"printf 'Adds a card.\\n{reason}\\n' > new.md && gh pr create -t t -F new.md",
+            f"BODY=\"$(cat <<'E'\nIt's.\n{reason}\nE\n)\"; gh pr create -t t -b \"$BODY\"",
+            f"export BODY='{reason}'; gh pr create -t t --body \"$BODY\"",
+        )
+        for cmd in (self.CREATE + f'"$(cat {body})"', f"B=$(cat {body}); " + self.CREATE + '"$B"', "gh pr create --fill",
+                    f"cat {body} | gh pr create -t t -F -"):
+            with self.subTest(cmd=cmd):
+                r = self.run_hook(cmd)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("The hook couldn't read", r.stderr)
+
+    def test_the_reason_is_on_the_same_line(self):
+        self.commit("app/Card.vue")
+        self.assert_blocked(*(self.CREATE + shlex.quote(body) for body in (
+            "Screenshots: n/a\n\nDeploy: none", "Screenshots: n/a\n\n**Merge danger:** two-way", "- Screenshots: NOT DONE\n- Tests: pass")))
+        self.assert_allowed(*(self.CREATE + shlex.quote(body) for body in (
+            "Screenshots: n/a — only types", "**Screenshots**: NOT DONE — needs a paid API", "Screenshots: `n/a`, `types.ts` only",
+            "## Screenshots\n\n- n/a: only types", '<video src="https://example.com/a.mp4"></video>')))
+
+    def test_a_subshell_keeps_its_directory(self):
+        self.commit("app/Card.vue")
+        (self.repo / "body.md").write_text("Screenshots: n/a, only types")
+        self.assert_allowed("(cd app && ls) && gh pr create -t t -F body.md", "x=$(cd app && ls); gh pr create -t t -F body.md")
+        self.assert_blocked(f"(cd {self.dir} && ls); {self.ASKS}", f"(cd app && {self.ASKS})")
+
+    def test_slow_git_does_not_block(self):
+        hook = "import subprocess as s, sys, ui_screenshot_hook as h\ndef slow(*a, **k): raise s.TimeoutExpired('git', 10)\ns.run = slow\nsys.exit(h.main())"
+        r = subprocess.run([sys.executable, "-B", "-c", hook], cwd=REPO / "scripts", env=clean_env(), capture_output=True, text=True, check=False,
+                           input=json.dumps({"cwd": str(self.repo), "tool_input": {"command": self.ASKS}}))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_unknown_change_warns_and_bad_input_passes(self):
+        self.commit("app/Card.vue")
+        self.assert_blocked(self.ASKS + " -R acme/shop")
+        for cmd, cwd in ((self.ASKS + " -R acme/other", None), (self.ASKS + " --base gone", None), (self.ASKS, self.dir)):
+            with self.subTest(cmd=cmd, cwd=cwd):
+                r = self.run_hook(cmd, cwd=cwd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("were not checked", json.loads(r.stdout)["systemMessage"])
+        for raw in ("", "{}", "[]", "nope", '{"tool_input": null}', '{"tool_input": {"command": 3}}'):
+            self.assert_allowed("", raw=raw)
+
+    def test_large_command_is_fast(self):
+        start = time.monotonic()
+        self.assert_allowed("cat > x <<'E'\n" + "a <<E gh pr\n" * 20_000 + "E", "echo " + "x" * 1_000_000, "<<A\n" * 5_000)
+        self.assertLess(time.monotonic() - start, 10)
 
 
 class HookTest(unittest.TestCase):

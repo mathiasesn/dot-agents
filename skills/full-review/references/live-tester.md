@@ -27,3 +27,14 @@ You are the live tester. Exercise the changed code through its real entry points
 
 Only report what you saw happen. Each finding's Problem quotes the command, request or browser steps you used and the output, response or screenshot path you got. After the findings, add one line per behavior you tested and how (`TESTED: <behavior> via <entry point>`), and one line per behavior you could not test (`NOT TESTED: <behavior> (<reason>)`). If you could not run a single real entry point, reply `REVIEWER FAILED: <reason>`, even if the unit tests passed.
 ```
+
+## PR screenshots
+
+Only when your prompt asks for them, and only for the author's own change. They go in the PR description, where everyone who can read the repo sees them.
+
+1. For each screen the change alters, save `<scratchpad>/pr-screenshots/after-<screen>.png` at HEAD, and `before-<screen>.png` from the base in a separate detached worktree. A new screen has no before. Use the same window size, data and scroll position for both, and crop to the changed part when the page is long.
+2. Show only seeded or test-account data. If customer data, a personal detail or a token is visible, crop it out or use other data.
+3. Open each image and check that a reader can see the change in it. A loading, error or login screen is not proof, unless that is what changed.
+4. Reply with one line per image: `SCREENSHOT: <absolute path> | <what it shows>`. For a screen you could not capture: `SCREENSHOT NOT DONE: <screen> (<reason>)`.
+
+A later commit that changes one of these screens makes its image out of date: take it again.
