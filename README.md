@@ -498,12 +498,13 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Draft PRs only** | An agent opens a PR | **Instruction only**: open it as a draft, you mark it ready. No hook here checks `gh pr create` or `gh pr ready` | Harnesses that load `AGENTS.md` ([Claude Code: not always](#claude-agents-md)); `/ship-spec` where commands are installed | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
-| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh` after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
+| **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh`, or a failed [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) run (job `verify-install`), after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
 | **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
-`./scripts/check.sh lint sync`. CI runs each group on its own machine. The ship-spec groups check
+`./scripts/check.sh lint sync`. CI runs each group on its own machine, and
+`verify-dot-agents`, which is not part of the local suite, on another. The ship-spec groups check
 the eval's fixture and grader with a scripted agent: the grader accepts a good record and rejects
 each broken one. It does not show that a model follows `/ship-spec`; see
 [evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
@@ -660,7 +661,7 @@ not refresh a finished run.
 
 </details>
 
-For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check: CI does not run it. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
+For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check before you push. CI runs it on every PR and every push to `main`, and the `check` job fails unless it passes. The log of the `verify-install` job shows why it failed: `verdict: broken` (exit 1) means that the install did not match what the check expects, or that the check could not clean up or write its report; `verdict: blocked, not tested` (exit 2) means that the setup stopped the test, so it says nothing about the install. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
 
 <a id="push-identity-check"></a>
 <details>
