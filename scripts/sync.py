@@ -227,6 +227,17 @@ def broken_link(path: Path) -> str | None:
     return None
 
 
+def unmovable(path: Path) -> Path | None:
+    """The first thing under path that a move to another disk, a copy and a delete, can't handle."""
+    if path.is_symlink():
+        return None
+    if not path.is_dir():
+        return None if os.access(path, os.R_OK) else path
+    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        return path
+    return next((bad for p in path.iterdir() if (bad := unmovable(p))), None)
+
+
 def dir_problem(path: Path) -> str | None:
     if os.path.exists(path) and not os.path.isdir(path):
         return "not a directory"
@@ -281,7 +292,7 @@ class Syncer:
         self.dry_run = dry_run
         self.quiet = quiet
         self.warned: set[str] = set()
-        self.problems: dict[Path, str] = {}
+        self.problems: dict[tuple[str, Path], str] = {}
         self.skip_dirs: list[Path] = []
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         self.backup_root = HOME / ".dot-agents-backup" / ts
@@ -303,21 +314,34 @@ class Syncer:
         if not self.dry_run:
             raise e
         self.warn(f"cannot inspect {path}: {e}")
-        self.problems.setdefault(path.parent, f"cannot inspect {path}: {type(e).__name__}: {e}")
+        # One error for a locked folder, not one for everything in it.
+        where = path if os.access(path.parent, os.X_OK) else path.parent
+        self.problems.setdefault(
+            ("inspect", where), f"cannot inspect {path}: {type(e).__name__}: {e}; fix the permissions")
 
-    def _can_write(self, *paths: Path) -> bool:
-        """Whether a real sync could create or replace these; preview warns when not."""
-        for path in paths:
-            folders = [next(p for p in path.parents if os.path.exists(p))]
-            if os.path.isdir(path) and not os.path.islink(path):
-                folders.append(path)  # Moving a folder also writes in it.
-            for folder in folders:
-                if not os.access(folder, os.W_OK | os.X_OK):
-                    if folder not in self.problems:
-                        self.problems[folder] = f"cannot write in {folder}, needed for {path}"
-                        self.warn(self.problems[folder])
-                    return False
-        return True
+    def _can_write(self, dst: Path, backup: Path | None = None) -> bool:
+        """Whether a real sync could create or replace dst, after a backup; preview warns when not."""
+        needed = [(next(p for p in path.parents if os.path.lexists(p)), path)
+                  for path in (dst, backup) if path]
+        moved = needed[1][0] if backup else None
+        if os.path.isdir(dst) and not os.path.islink(dst):
+            needed.append((dst, dst))  # Moving a folder also writes in it.
+        found = []
+        for folder, path in needed:
+            if reason := dir_problem(folder):
+                fix = "fix or remove that link" if folder.is_symlink() else "move that file"
+                found.append((folder, f"{folder} is {reason}, needed for {path}", fix))
+            elif not os.access(folder, os.W_OK | os.X_OK):
+                found.append((folder, f"cannot write in {folder}, needed for {path}", "fix the permissions"))
+        if not found and moved and os.path.lexists(dst) and dst.lstat().st_dev != moved.stat().st_dev:
+            if bad := unmovable(dst):
+                found.append((bad, f"cannot move {bad} to the backup folder on another disk",
+                              "fix the permissions"))
+        for where, text, fix in found:
+            if ("write", where) not in self.problems:
+                self.warn(text)
+                self.problems["write", where] = f"{text}; {fix}"
+        return not found
 
     def _backup_path(self, dst: Path) -> Path:
         # Mirror the full path for destinations outside HOME so same-named files
@@ -411,8 +435,8 @@ class Syncer:
         old = dst.readlink() if dst.is_symlink() else None
         if old == src or self.same_entry(dst, src):
             return
-        replaced = [self._backup_path(dst)] if old is None and dst.exists() else []
-        if self.dry_run and not self._can_write(dst, *replaced):
+        replaced = self._backup_path(dst) if old is None and dst.exists() else None
+        if self.dry_run and not self._can_write(dst, replaced):
             return
         if old is not None:
             if self.dry_run:
@@ -445,7 +469,7 @@ class Syncer:
             return
         was = f" (was -> {dst.readlink()})" if target == dst and dst.is_symlink() else ""
         if self.dry_run:
-            if not self._can_write(target, *([self._backup_path(target)] if exists else [])):
+            if not self._can_write(target, self._backup_path(target) if exists else None):
                 return
             self.log(f"  [dry-run] write {dst}{was}")
             return
@@ -477,6 +501,9 @@ class Syncer:
                 return {}
             data = json.loads(path.read_text())
         except PermissionError as e:
+            if path == REPO / "mcp.json":
+                print(f"error: {path}: cannot read: {e}", file=sys.stderr)
+                raise SystemExit(1) from None
             self._cannot_inspect(path, e)
             return {}
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
@@ -613,7 +640,8 @@ class Syncer:
             self.ensure_symlink(dst, src)
 
     def _is_broken_link(self, link: Path) -> bool:
-        return broken_link(link) is not None  # A link into a locked folder may be fine.
+        # Counts a link into a locked folder too; Path.exists would raise on it before Python 3.14.
+        return os.path.islink(link) and not os.path.exists(link)
 
     def pi_old_roots(self) -> set[Path]:
         roots = set()
@@ -1615,7 +1643,7 @@ def main():
         print("Done.")
         return
     for problem in dict.fromkeys(syncer.problems.values()):
-        print(f"error: {problem}; fix the permissions, then preview and sync", file=sys.stderr)
+        print(f"error: {problem}, then preview and sync", file=sys.stderr)
     if syncer.problems:
         raise SystemExit(1)
 
