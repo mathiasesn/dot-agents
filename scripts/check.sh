@@ -54,10 +54,10 @@ check_lint() {
 
   # Rules that tell a model to break grammar make newer models harder to read.
   echo "==> legacy prompt-compression rules"
-  directive='(?:sacrific(?:e|es|ing)\s+grammar|(?:drop|omit)(?:s|ping|ting)?:?\s+(?:(?:the|all)\s+)?articles|telegraphic\s+(?:fragments?|style)|like\s+a\s+caveman|caveman[\s-]+(?:mode|style|speak|english))\b'
-  # "Never drop articles" is the rule we want, so skip a directive right after a negation.
-  negated="\b(?:never|no|not|without|avoid|\w+n(?:'|’)t)[\s*_]+(?:(?:use|write|talk|speak|in|a|the)\s+){0,3}$directive(?:\s+or\s+$directive)*"
-  compression="$(grep -rniP "$negated(*SKIP)(*FAIL)|\b$directive" \
+  directive='(?:sacrific(?:e|es|ing)\s+grammar|(?:drop|omit)(?:s|ping|ting)?:?\s+(?:(?:the|all)\s+)*articles|telegraphic\s+(?:fragments?|style)|like\s+a\s+caveman|caveman[\s-]+(?:mode|style|speak|english))\b'
+  # "Never drop articles" is the rule we want, so a negation covers the rest of its sentence.
+  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])[^.;:!?]*$directive"
+  compression="$(grep -arniP "$negated(*SKIP)(*FAIL)|\b$directive" \
       instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
   if [ -n "$compression" ]; then
     printf 'ERROR: remove these grammar-breaking compression rules (they hurt readability on newer models); prefer plain sentences and cut filler instead:\n%s\n' "$compression" >&2

@@ -4496,11 +4496,11 @@ class HookTest(unittest.TestCase):
             stub.chmod(0o755)
         env = {**self.env, "PATH": f"{self.repo / '.fake-bin'}:{self.env['PATH']}"}
 
-        def lint(folder, text):
+        def lint(folder, text, encoding="utf-8"):
             rule = self.repo / folder / "rule.md"
-            rule.write_text(text + "\n")
+            rule.write_text(text + "\n", encoding=encoding)
             res = subprocess.run(["bash", str(self.repo / "scripts" / "check.sh"), "lint"],
-                                 env=env, capture_output=True, text=True, check=False)
+                                 env=env, capture_output=True, text=True, errors="replace", check=False)
             rule.unlink()
             return res
 
@@ -4509,7 +4509,8 @@ class HookTest(unittest.TestCase):
             "Drop the articles.", "Omit all articles and filler words.", "Drop: articles, filler.",
             "Write telegraphic fragments.", "Use a telegraphic style.", "Talk like a caveman.",
             "Use caveman mode.", "Use caveman-speak.", "Do not use filler; drop articles.",
-            "Never drop articles. Sacrifice grammar instead.", "If not, drop articles.",
+            "Never drop articles. Sacrifice grammar instead.", "Drop all the articles.",
+            "Dropping articles is fine.", "Use caveman English.",
         )
         for text in banned:
             with self.subTest(banned=text):
@@ -4520,13 +4521,23 @@ class HookTest(unittest.TestCase):
         for folder in ("skills", "commands", "agents"):
             with self.subTest(folder=folder):
                 self.assertEqual(lint(folder, "Drop articles.").returncode, 1)
+        with self.subTest("invalid UTF-8"):
+            res = lint("instructions", "Caf\xe9: drop articles.", "latin-1")
+            self.assertEqual(res.returncode, 1, res.stderr)
+        with self.subTest("evals are not scanned"):
+            (self.repo / "skills/demo/evals").mkdir()
+            res = lint("skills/demo/evals", "Drop articles.")
+            self.assertEqual(res.returncode, 0, res.stderr)
 
         allowed = (
             "Never drop articles.", "Do not sacrifice grammar for brevity.", "Don't drop the articles.",
             "Don’t drop articles.", "**Never** drop articles.", "Never sacrifice grammar or drop articles.",
             "Be brief without sacrificing grammar.", "Never talk like a caveman.", "Avoid a telegraphic style.",
             "Skip grammar nits when reviewing.", "Ignore grammar errors in quoted text.",
-            "Be terse: lead with the answer. Tight, not terse: cut filler.",
+            "Be terse: lead with the answer. Tight, not terse: cut filler.", "No caveman mode.",
+            "Never write in a telegraphic style.", "_Never_ drop articles.", "Do not ever drop articles.",
+            "You cannot drop articles.", "Never sacrifice grammar, drop articles, or use caveman mode.",
+            "Cut filler instead of dropping articles.", "Keep articles rather than dropping the articles.",
         )
         for text in allowed:
             with self.subTest(allowed=text):
