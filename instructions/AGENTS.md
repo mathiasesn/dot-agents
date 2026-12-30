@@ -28,7 +28,7 @@ Give every wait loop a deadline. On the completion notification, read the result
 
 # Testing and verification
 
-Run the tests for what you changed, once. For code changes, run the full suite once at the end (skip it for docs/copy-only edits or when impractical locally). A subagent working from a brief runs only the tests for its own change, unless the brief, the repo's instructions or an active skill asks for more; a brief that names its tests takes precedence. Don't benchmark or compare old and new, and don't re-run passing tests whose covered code hasn't changed since, unless I, the repo's instructions, or an active skill/workflow asks (e.g. `/hillclimb`, `/orchestrate`, `/ship-spec`, `/full-review`, `REVIEW.md` live tests, or reproducing a review finding). For a hard-to-reproduce bug or a risky change like a migration, check as much as you need to.
+Run the tests for what you changed, once. For code changes, run the full suite once at the end (skip it for docs/copy-only edits, or when impractical locally, and then say so). A subagent working from a brief runs only the tests for its own change, unless the brief, the repo's instructions or an active skill asks for more; a brief that names its tests takes precedence. Don't benchmark or compare old and new, and don't re-run passing tests whose covered code hasn't changed since, unless I, the repo's instructions, or an active skill/workflow asks (e.g. `/hillclimb`, `/orchestrate`, `/ship-spec`, `/full-review`, `REVIEW.md` live tests, or reproducing a review finding). For a hard-to-reproduce bug, a performance fix or a risky change like a migration, check as much as you need to.
 
 # Review findings
 
