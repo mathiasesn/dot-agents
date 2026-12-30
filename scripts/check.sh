@@ -56,7 +56,8 @@ check_lint() {
   echo "==> legacy prompt-compression rules"
   directive='(?:sacrific(?:e|es|ing)\s+grammar|(?:drop|omit)(?:s|ping|ting)?:?\s+(?:(?:the|all)\s+)*articles|telegraphic\s+(?:fragments?|style)|like\s+a\s+caveman|caveman[\s-]+(?:mode|style|speak|english))\b'
   # "Never drop articles" is the rule we want, so a negation covers the rest of its sentence.
-  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])[^.;:!?]*$directive"
+  # A dot inside a word (AGENTS.md, v2.5) or after "e.g" or "i.e" doesn't end one.
+  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])(?:[^.;:!?]|\.(?=\w)|(?<=e\.g|i\.e)\.)*$directive"
   compression="$(grep -arniP "$negated(*SKIP)(*FAIL)|\b$directive" \
       instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
   if [ -n "$compression" ]; then
