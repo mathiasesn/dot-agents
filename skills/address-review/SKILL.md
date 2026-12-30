@@ -48,7 +48,7 @@ Check each item against the code at HEAD, all of them in as few calls as you can
 - **Defer:** real, but not for this PR, for one of the reasons below. Name the ticket or follow-up PR.
 - **Ask:** a trade-off or a product decision only the user can settle, a fact only they know (who approved it, what a console shows), or a bug you could not reproduce, with what you tried.
 
-**Optional items** (a reviewer calls it nit, optional or follow-up): check that each one is true first. **Fix the small ones without asking** and mark them `nit, fixed here` in the table. Small means a few lines, with no new package, guard, gate or behavior, and none of the reasons below. Every other one needs the user's yes, and a standing "take your recommendations" is not that yes: **recommend fixing it here**. Both hold outside the diff and after an approval too. In past rounds the user chose to fix 32 of the 33 times an agent recommended otherwise. Recommend deferring only when:
+**Optional items** (a reviewer calls it nit, optional or follow-up): check that each one is true first. **Fix every true one without asking** and mark it `nit, fixed here` in the table, unless one of the deferral reasons below applies. That holds outside the diff and after an approval too. Ask the user (a standing "take your recommendations" is not that yes), and recommend deferring, only when:
 
 - a ticket or open PR already covers it: name it;
 - it needs its own review or release: a new package, a migration, another team's code, or a change bigger than this PR;
@@ -58,7 +58,7 @@ Check each item against the code at HEAD, all of them in as few calls as you can
 
 Fix a cause that several threads share once. Before extracting a shared lib to answer a duplication comment, consider merging the code into one place instead.
 
-Show one table (item, author, `path:line`, decision, one-line reason) and put every **ask** and every optional item that needs a yes into one AskUserQuestion batch in the same message. Give each **ask** its own question. Put those optional items in one question that names each of them: fix all here, fix only some, defer all. If there are none of either, go on without waiting.
+Show one table (item, author, `path:line`, decision, one-line reason) and put every **ask** and every optional item you recommend deferring into one AskUserQuestion batch in the same message. Give each **ask** its own question. Put those deferred optional items in one question that names each of them: defer all, fix only some, fix all here. If there are none of either, go on without waiting.
 
 ## 3. Fix
 
@@ -81,7 +81,7 @@ Show one table (item, author, `path:line`, decision, one-line reason) and put ev
 
    Before you launch a reviewer, complete the review context file as `~/.claude/REVIEW.md` describes: `gather` only fills in the intent and the PR discussion.
 
-   Re-run the proof of each finding before acting on it. Fix the critical, high and medium ones the same way as in step 3.1 and report the rest. If those fixes add behavior, give only their commits to one agent from `references/round-reviewer.md` (after `/full-review` too), once; don't loop.
+   Re-run the proof of each finding before acting on it. Fix every confirmed finding (critical, high, medium, low and nit) the same way as in step 3.1. If those fixes add behavior, give only their commits to one agent from `references/round-reviewer.md` (after `/full-review` too), once; don't loop.
 3. Run the repo's CI lint, typecheck and tests for what changed since `MERGE_BASE`, and the changed path for real (`~/.claude/REVIEW.md`, live test), once, on the final commit. Check that CI runs each test a reply names as a guard; if not, fix the workflow or write `runs locally only`.
 4. Check every claim in the PR description against HEAD: counts, SHAs, command output, `Stacked on #N` after #N merged. Draft an update only if something is stale or this round changed what it describes. Correct the lines that are wrong and keep it as short as it was: it describes the PR, not its review rounds.
 
@@ -145,8 +145,8 @@ Never resolve threads on the user's own PR (the reviewer does). Never merge, and
 
 ## Examples
 
-- `/address-review` → this branch's PR. Two threads and a small nit: one table, all three fixed, one reviewer agent, the push, then one yes to submit both replies and the summary (and update the description if drafted) in one `post --submit` run, or choose **Stage only** to submit in GitHub.
-- A nit outside the diff that ticket APP-7 already covers → recommend deferring to APP-7. The same nit without a ticket → fix it without asking if it's small, otherwise recommend fixing it here.
+- `/address-review` → this branch's PR. Two threads and a nit: one table, all three fixed, one reviewer agent, the push, then one yes to submit both replies and the summary (and update the description if drafted) in one `post --submit` run, or choose **Stage only** to submit in GitHub.
+- A nit outside the diff that ticket APP-7 already covers → ask and recommend deferring to APP-7. The same nit without a ticket or other deferral reason → fix it without asking.
 - `/address-review https://github.com/OWNER/REPO/pull/42#pullrequestreview-123` → the same round, and that review is on the work list even if an earlier round came after it.
 - A thread claims a null bug the schema forbids → **push back** with the validator's `path:line`, and no code change.
 
