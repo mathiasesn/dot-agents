@@ -4510,7 +4510,12 @@ class HookTest(unittest.TestCase):
             "Write telegraphic fragments.", "Use a telegraphic style.", "Talk like a caveman.",
             "Use caveman mode.", "Use caveman-speak.", "Do not use filler; drop articles.",
             "Never drop articles. Sacrifice grammar instead.", "Drop all the articles.", "**Never pad.** Drop articles.",
-            "Dropping articles is fine.", "Use caveman English.",
+            "Dropping articles is fine.", "Use caveman English.", "Omitting articles.", "Drops articles.",
+            "A telegraphic fragment.", "Use caveman style.", "Now drop articles.", "Piano drop articles.",
+            "Do not pad: drop articles.", "No filler! Drop articles.", "Why not? Drop articles.",
+            "Never write i.e. or e.g. Drop articles.", "Never pad.Drop articles.",
+            "**Drop** articles.", "**Drop:** articles, filler.", "Drop **all** articles.", "_Drop articles._",
+            "__Sacrifice grammar__ for brevity.", "Use _caveman mode_.",
         )
         for text in banned:
             with self.subTest(banned=text):
@@ -4540,6 +4545,7 @@ class HookTest(unittest.TestCase):
             "Cut filler instead of dropping articles.", "Keep articles rather than dropping the articles.",
             "Never edit AGENTS.md to drop articles.", "Never (even at v2.5) drop articles.",
             "Never use shorthand, e.g. drop articles.", "Do not compress prose (i.e. sacrifice grammar).",
+            "Never **drop** articles.", "Snowdrop articles.", "Set drop_articles to false.",
         )
         for text in allowed:
             with self.subTest(allowed=text):

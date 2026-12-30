@@ -54,11 +54,12 @@ check_lint() {
 
   # Rules that tell a model to break grammar make newer models harder to read.
   echo "==> legacy prompt-compression rules"
-  directive='(?:sacrific(?:e|es|ing)\s+grammar|(?:drop|omit)(?:s|ping|ting)?:?\s+(?:(?:the|all)\s+)*articles|telegraphic\s+(?:fragments?|style)|like\s+a\s+caveman|caveman[\s-]+(?:mode|style|speak|english))\b'
+  gap='[*_]*\s+[*_]*' # allows bold and italics
+  directive="(?:sacrific(?:e|es|ing)${gap}grammar|(?:drop|omit)(?:s|ping|ting)?:?${gap}(?:(?:the|all)$gap)*articles|telegraphic$gap(?:fragments?|style)|like${gap}a${gap}caveman|caveman[*_]*[\s-]+[*_]*(?:mode|style|speak|english))(?![a-z0-9])"
   # "Never drop articles" is the rule we want, so a negation covers the rest of its sentence.
-  # A dot inside a word (AGENTS.md, v2.5) or after "e.g" or "i.e" doesn't end one.
-  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])(?:[^.;:!?]|\.(?=\w)|(?<=e\.g|i\.e)\.)*$directive"
-  compression="$(grep -arniP "$negated(*SKIP)(*FAIL)|\b$directive" \
+  # A dot inside a word (AGENTS.md, v2.5) or after "e.g" or "i.e" doesn't end one, unless a capital follows.
+  negated="(?<![a-z0-9])(?:never|no|not|cannot|without|avoid|instead\s+of|rather\s+than|[a-z]+n(?:'|’)t)(?![a-z0-9])(?:[^.;:!?]|\.(?=\w)(?!(?-i:[A-Z][a-z]))|(?<=e\.g|i\.e)\.(?!$gap(?-i:[A-Z])))*$directive"
+  compression="$(grep -arniP "$negated(*SKIP)(*FAIL)|(?<![a-z0-9])$directive" \
       instructions skills commands agents --include='*.md' --exclude-dir=evals || [ $? -eq 1 ])"
   if [ -n "$compression" ]; then
     printf 'ERROR: remove these grammar-breaking compression rules (they hurt readability on newer models); prefer plain sentences and cut filler instead:\n%s\n' "$compression" >&2
