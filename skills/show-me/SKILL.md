@@ -5,7 +5,6 @@ version: 1.1.0
 metadata:
   author: mathias
   tags: [diagram, visualization, explanation, mermaid]
-disable-model-invocation: true
 ---
 
 # Show Me

@@ -1,7 +1,6 @@
 ---
 name: diagnose
-description: Find and fix the root cause of a bug, flaky failure or performance regression, at a cost that matches how hard it is.
-disable-model-invocation: true
+description: "Find and fix the root cause of a bug, flaky failure or performance regression, at a cost that matches how hard it is. Use when something is wrong and the cause isn't known: 'this test is flaky', 'why does this fail', 'it hangs', 'it got slow since last week'. Not for a fix the user already spelled out, a new feature or a question about working code."
 ---
 
 # Diagnose

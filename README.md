@@ -87,6 +87,9 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | "I'm going to bed, finish this" | [`/overnight`](skills/overnight/SKILL.md) |
 | "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
 
+You rarely need to type `/diagnose`, `/how`, `/why` or `/show-me`: ask in plain words and the agent can start
+them itself. Most of the others wait for you to type them.
+
 <details>
 <summary><b>🛠️ All skills</b></summary>
 
@@ -489,7 +492,7 @@ This is what the repo supplies, not everything your client or GitHub can do.
 
 | Safeguard | Trigger | What happens | Where it applies | Source and [check](#check-a-safeguard) |
 |---|---|---|---|---|
-| **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting:** asks the client not to start it. Not access control: the model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. For Antigravity, sync drops the flag when it turns commands into skills. Not every skill is marked | [Claude Code flag](skills/diagnose/SKILL.md), [Codex flag](skills/diagnose/agents/openai.yaml) · check 1 |
+| **Manual-only skills** | A model wants to start a marked skill on its own | **Client setting:** asks the client not to start it. Not access control: the model can still read the file | Claude Code and Codex, each with its own flag. Unverified in Pi, OpenCode and Antigravity. For Antigravity, sync drops the flag when it turns commands into skills. Not every skill is marked | [Claude Code flag](skills/full-review/SKILL.md), [Codex flag](skills/full-review/agents/openai.yaml) · check 1 |
 | **Secret mention hook** | You send a prompt that `@`-attaches a file | **Blocks** the prompt when the path, symlinks resolved, is on a fixed list of names, such as `.bashrc`, `.env`, `.env.local`, `.env-prod`, `.netrc`, `.npmrc`, `.aws/credentials`, files directly in `~/.kube/`, `*.pem`, `id_rsa` and most files under `.ssh/`, also with a line range (`.env#L1-20`) or a common backup suffix (`.env.bak`), or when the file holds a private key (it reads the first MiB). Templates like `.env.example` and other names pass. Doesn't look for other secrets in the file, or see pasted text or files the agent reads | Claude Code, any repo | [`secret_mention_hook.py`](scripts/secret_mention_hook.py) · check 2 |
 | **Secret guard** | `git commit` (`pre-commit`, `commit-msg`) and `git push` (`pre-push`) | **Blocks** when an added line, a new file name or the message matches a generic secret shape or an internal name, or when no valid blocklist is readable (a missing one can be [bypassed](#blocklist)). The push scans every commit that is new to that remote, so it also covers merges, rebases and cherry-picks. It has [known gaps](#blocklist) | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit), [`commit-msg`](.githooks/commit-msg), [`pre-push`](.githooks/pre-push), [`patterns.sh`](.githooks/patterns.sh) · check 3 |
 | **Commit checks** | `git commit` (`pre-commit`) | **Blocks** when a check for the staged files fails: unit tests, `ruff`, `shellcheck`, offline `skillevaluator tier1`. **Warns** and skips a check when `ruff`, `shellcheck`, `skillevaluator` or `node` isn't installed; without `uv` it skips only the `orchestrate` tests | Git hooks, dot-agents only | [`pre-commit`](.githooks/pre-commit) · `./scripts/check.sh` |
@@ -526,9 +529,10 @@ repository rule.
 <details>
 <summary><b>Check a safeguard without real secrets or a real push</b></summary>
 
-1. `diagnose` has both flags (linked in the table), [`plan-task`](skills/plan-task/SKILL.md) has neither. The
-   `manual-only skills` section of [`check.sh`](scripts/check.sh) fails when a skill has the Claude Code
-   flag but not the Codex one. It doesn't check the reverse, commands or what a client does.
+1. `full-review` has both flags (linked in the table), [`plan-task`](skills/plan-task/SKILL.md) has neither. The
+   `manual-only skills` section of [`check.sh`](scripts/check.sh) fails when a skill has one
+   flag but not the other. It doesn't check commands or what a client does. To see which skills Claude
+   starts on its own, run [`evals/auto-trigger/run.py`](evals/auto-trigger/run.py). It uses your subscription.
 2. `SyncTest.test_secret_mention_hook`. Never try it with a real secrets file.
 3. `HookTest.test_pre_commit`, `HookTest.test_pre_commit_fail_closed_and_git_info_mirror`,
    `HookTest.test_commit_msg` and `GitIdentityHookTest.test_pre_push_scans_outgoing_commits`. The commit hooks print the lines they matched, so use made-up data only.

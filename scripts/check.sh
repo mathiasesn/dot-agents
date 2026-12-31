@@ -28,8 +28,14 @@ check_lint() {
   echo "==> manual-only skills"
   # Codex ignores disable-model-invocation, so it needs its own setting.
   for skill_md in skills/*/SKILL.md; do
-    grep -q '^disable-model-invocation: true' "$skill_md" || continue
     policy="$(dirname "$skill_md")/agents/openai.yaml"
+    if ! grep -q '^disable-model-invocation: true' "$skill_md"; then
+      if grep -qs '^  allow_implicit_invocation: false' "$policy"; then
+        echo "ERROR: Claude Code can start $skill_md, but Codex can't. Remove allow_implicit_invocation from $policy, or add disable-model-invocation: true to the skill" >&2
+        exit 1
+      fi
+      continue
+    fi
     if ! grep -qs '^  allow_implicit_invocation: false' "$policy"; then
       echo "ERROR: $skill_md is manual-only, but Codex can still start it. Add $policy with:" >&2
       printf 'policy:\n  allow_implicit_invocation: false\n' >&2
