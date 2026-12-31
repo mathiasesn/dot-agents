@@ -2,6 +2,8 @@
 """Lint for mistakes that reviews of this repo kept finding. Run from the repo root by check.sh.
 
 - A test file that check.sh, or for a skill's own scripts the pre-commit hook, never runs.
+- `uv run` of one of our scripts without --no-config: uv then reads the uv.toml of the current folder, which can be a
+  pull request's checkout. Without --script it needs --no-project too, for that folder's pyproject.toml and .venv.
 
 Exit 1: something to fix. Exit 2: the lint could not look.
 """
@@ -14,6 +16,7 @@ FIXTURES = re.compile(r"^skills/[^/]+/evals/files/|^evals/[^/]+/files/")
 TEST = re.compile(r"(^|/)(test_[^/]+\.py|check_cases\.py|[^/]+-harness\.mjs)$")
 # Tests that can't run on a developer's machine or in CI, with the reason.
 BY_HAND = {"skills/address-review/evals/test_post.py": "needs the fresh offline sandbox that EVAL.md describes"}
+UV_RUN = re.compile(r"\buv run\b(?P<rest>[^\n`|;&]*)")
 
 
 def tracked():
@@ -41,11 +44,32 @@ def unrun_tests(files, read):
     return found
 
 
+def unsafe_uv(files, read):
+    ours = {Path(f).name for f in files if f.endswith(".py")}
+    found = []
+    for f in files:
+        if TEST.search(f) or not (f.endswith((".md", ".py", ".sh", ".js", ".yml")) or f.startswith(".githooks/")) or f == "scripts/lint_repo.py":
+            continue
+        text = re.sub(r"\\\n", " \0", read(f))  # a continued command, its line still counted
+        for m in UV_RUN.finditer(text):
+            words = m["rest"].replace("\0", " ").split()
+            script = next((Path(w.strip("\"'()")).name for w in words if w.strip("\"'()").endswith(".py")), "")
+            shebang = text.startswith("#!") and "\n" not in text[: m.start()]
+            wrapper = '"$@"' in words
+            if not (script in ours or shebang or wrapper):
+                continue
+            missing = [o for o in ("--no-config", *(() if "--script" in words else ("--no-project",))) if o not in words]
+            if missing:
+                line = len(re.findall(r"[\n\0]", text[: m.start()])) + 1
+                found.append(f"{f}:{line}: uv run {script or 'wrapper'} needs {' and '.join(missing)}: uv reads settings and code from the current folder, which can be someone else's branch")
+    return found
+
+
 def main():
     try:
         files = tracked()
         texts = {f: Path(f).read_text(encoding="utf-8") for f in files if f.endswith((".md", ".py", ".sh", ".js", ".mjs", ".yml")) or f.startswith(".githooks/")}
-        found = [x for rule in (unrun_tests,) for x in rule(files, texts.__getitem__)]
+        found = [x for rule in (unrun_tests, unsafe_uv) for x in rule(files, texts.__getitem__)]
     except (OSError, UnicodeDecodeError, KeyError, subprocess.CalledProcessError) as e:
         print(f"ERROR: lint_repo.py could not look: {e!r}", file=sys.stderr)
         return 2

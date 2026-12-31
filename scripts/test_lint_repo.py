@@ -29,6 +29,31 @@ def test_unrun_tests():
     assert lint(lint_repo.unrun_tests, runners | dict.fromkeys(lint_repo.BY_HAND, "")) == []
 
 
+def test_unsafe_uv():
+    ours = {"skills/a/scripts/a.py": ""}
+    for text, missing in (
+        ("uv run --script ~/.claude/skills/a/scripts/a.py x", "--no-config"),
+        ("uv run scripts/a.py", "--no-config and --no-project"),
+        ("uv run --no-project python a.py", "--no-config"),
+        ("uv run --no-config python -I \"$dir/a.py\"", "--no-project"),
+        ("uv run -q \\\n  --script a.py", "--no-config"),
+        ("uv run --no-project python \"$@\"", "--no-config"),
+    ):
+        (found,) = lint(lint_repo.unsafe_uv, ours | {"commands/c.md": f"one\n\\\n{text}\n"})
+        assert found.startswith("commands/c.md:3: ") and f"needs {missing}:" in found, found
+    (found,) = lint(lint_repo.unsafe_uv, {"a.py": "#!/usr/bin/env -S uv run --script\n"})
+    assert "a.py:1: " in found
+    for text in (
+        "uv run --no-config --script a.py",
+        "uv run --offline --no-config --no-project --python '>=3.11' python -I a.py",
+        "uv run pytest",  # the project's own command
+        "uv run their.py",
+        "Not `uv run`: a.py must not read the folder's settings",
+    ):
+        assert lint(lint_repo.unsafe_uv, ours | {"commands/c.md": text}) == [], text
+    assert lint(lint_repo.unsafe_uv, ours | {"notes.txt": "uv run a.py", "test_a.py": "uv run a.py"}) == []
+
+
 def test_command(tmp):
     """The exit codes, on a repo with a name git would quote."""
     def run():

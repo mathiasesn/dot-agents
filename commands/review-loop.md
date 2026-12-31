@@ -42,7 +42,7 @@ For each PR, in queue order:
 1. **Claim** it right before launching, never the whole queue up front (skip with `--no-claim`). The `prs` skill's claim marker is the one the repo-level review queues read:
 
    ```bash
-   uv run --script ~/.claude/skills/prs/scripts/prs.py claim <n> --repo <repo>
+   uv run --no-config --script ~/.claude/skills/prs/scripts/prs.py claim <n> --repo <repo>
    ```
 
    Exit 4 with `{"claimed_by": [...]}` means someone else holds an active claim and nothing was posted: record `taken by <login>` and go to the next PR. Any other nonzero exit: show the error and ask whether to review without a claim. The claim comment is the only thing this command posts.
@@ -64,7 +64,7 @@ For each PR, in queue order:
 5. **Release** the claim unless a review was posted (a posted review ends it on its own) or I said I'll come back to the PR:
 
    ```bash
-   uv run --script ~/.claude/skills/prs/scripts/prs.py release <n> --repo <repo>
+   uv run --no-config --script ~/.claude/skills/prs/scripts/prs.py release <n> --repo <repo>
    ```
 
 6. **Refresh** before the next PR: re-run the list query and take the oldest PR not yet handled this session and not dropped by step 1.3. PRs added since the start join in age order. A blocked PR does not stop the loop.

@@ -9,7 +9,7 @@ groups=(lint sync skills orchestrate evals ship-spec-1 ship-spec-2)
 
 run_py() {
   if command -v uv >/dev/null; then
-    uv run -q --no-project --python '>=3.11' python "$@"
+    uv run -q --no-config --no-project --python '>=3.11' python "$@"
   else
     python3 "$@"
   fi
@@ -138,7 +138,7 @@ check_skills() {
 check_orchestrate() {
   echo "==> orchestrate tests"
   if command -v uv >/dev/null; then
-    uv run -q --script skills/orchestrate/scripts/test_orch.py
+    uv run -q --no-config --script skills/orchestrate/scripts/test_orch.py
   else
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
   fi
@@ -158,7 +158,7 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
   if command -v uv >/dev/null; then
     # The eval runs orch.py offline, directly and through orch.sh, which can pick another Python.
     # Each Python needs its own build of the dependencies in uv's cache first.
-    uv run -q --script skills/orchestrate/scripts/orch.py --help >/dev/null
+    uv run -q --no-config --script skills/orchestrate/scripts/orch.py --help >/dev/null
     skills/orchestrate/scripts/orch.sh --help >/dev/null
     uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
   else

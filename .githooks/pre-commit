@@ -28,7 +28,7 @@ without_git_env() (
 )
 run_py() {
   if command -v uv >/dev/null; then
-    without_git_env uv run -q --no-project --python '>=3.11' python "$@"
+    without_git_env uv run -q --no-config --no-project --python '>=3.11' python "$@"
   else
     without_git_env python3 "$@"
   fi
@@ -53,7 +53,7 @@ check '^skills/plan-task/scripts/' skills/plan-task/scripts/test_plan.py
 if grep -qE '^skills/orchestrate/scripts/' <<<"$staged_all"; then
   if ! command -v uv >/dev/null; then
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
-  elif ! uv run -q --script skills/orchestrate/scripts/test_orch.py >/dev/null; then
+  elif ! uv run -q --no-config --script skills/orchestrate/scripts/test_orch.py >/dev/null; then
     echo "ERROR: skills/orchestrate/scripts/test_orch.py failed" >&2
     exit 1
   fi
