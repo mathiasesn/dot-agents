@@ -1,0 +1,44 @@
+# Isolated eval runner
+
+Runs SkillEvaluator trials without giving them the model key or the network.
+
+```text
+trial container -- isolated Docker network -- proxy container -- normal network -- api.anthropic.com
+trial token only   no route, no host address   holds the real key
+```
+
+## What it protects
+
+- The trial gets a random token for this phase, never the real key. The key is mounted only in the proxy container.
+- The trial can reach the proxy and nothing else. Its network is internal and has no gateway address on the host. The `docker-isolated` mode checks this before and after the container starts.
+- The proxy allows only the Messages and token-count endpoints for the agent and judge models. It refuses server-side tools, remote MCP servers and URL sources, so the agent cannot read the web through the provider.
+- The proxy stops at a request limit and a token limit, and logs token counts but no bodies or keys.
+- Before the graders are copied in, the trial container restarts, which ends every process the agent left running.
+
+## What it does not protect
+
+- Container or kernel escapes.
+- Files that the agent changed as root in its own container, for example `/usr/local/bin/python3`. They stay changed when the graders run.
+- Trials that start at the same moment. They would share the network and reach each other. The mode refuses to start a trial while another one is attached, but use `--n-concurrent 1`.
+- The image build. It runs before the trial, with normal network access, so only build Dockerfiles you trust.
+- Spending. The proxy limits are a second stop. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
+
+## Use
+
+You need Docker 28 or newer, `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
+
+```bash
+python3 evals/runner/runner.py start ~/eval-runs/smoke --key-file ~/.config/eval-key \
+  --agent-model <exact ID> --judge-model <exact ID> --max-requests 200 --max-tokens 2000000
+
+env -i bash -c '. ~/eval-runs/smoke/env.sh; skillevaluator tier3 evaluate <staged skill> \
+  -a claude-code --agent-model claude-code=<exact ID> --env-mode docker-isolated --n-concurrent 1 ...'
+
+python3 evals/runner/runner.py stop ~/eval-runs/smoke
+```
+
+The run directory must be new and outside every Git work tree, and its parent must exist. SkillEvaluator also refuses to run when it is inside the staged skill's tree. `env -i` keeps your own keys and settings out of the run. Use one run directory per phase.
+
+`stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and removes the container and networks. Delete the run directory yourself.
+
+The case judges run inside the trial container and use the proxy. SkillEvaluator's report-level judges (insights and case findings) run on the host, where the proxy's name does not resolve, so the report shows fixed fallback text for them.

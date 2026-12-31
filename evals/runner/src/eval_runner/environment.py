@@ -1,0 +1,68 @@
+"""SkillEvaluator's secure Docker environment, on one pre-made isolated network."""
+
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from skillevaluator.tier3.harbor.secure_docker_environment import (
+    SkillEvaluatorSecureDockerEnvironment,
+)
+
+
+class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
+    def __init__(self, *args, **kwargs):
+        self._network = os.environ["EVAL_RUNNER_NETWORK"]
+        self._network_dir = tempfile.TemporaryDirectory()
+        self._network_file = Path(self._network_dir.name) / "network.json"
+        self._network_file.write_text(json.dumps({"networks": {"default": {"name": self._network, "external": True}}}))
+        super().__init__(*args, **kwargs)
+
+    @property
+    def _docker_compose_paths(self):
+        # Last, so that it decides what the default network is.
+        return [*super()._docker_compose_paths, self._network_file]
+
+    async def _inspect(self, kind: str, template: str, name: str):
+        result = await self._run_trusted_docker_command([kind, "inspect", "--format", template, "--", name])
+        if result.return_code != 0:
+            raise RuntimeError(f"could not inspect Docker {kind} {name}")
+        return json.loads(result.stdout)
+
+    async def start(self, force_build: bool) -> None:
+        if (self.environment_dir / "docker-compose.yaml").exists():
+            raise RuntimeError("docker-isolated cannot run a task with its own docker-compose.yaml")
+        net = await self._inspect("network", "{{json .}}", self._network)
+        # --internal alone still lets the container reach the host through the network's gateway.
+        if not (
+            net.get("Name") == self._network
+            and net.get("Driver") == "bridge"
+            and net.get("Internal") is True
+            and (net.get("Options") or {}).get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated"
+            and net.get("EnableIPv6") is False
+        ):
+            raise RuntimeError(
+                f"network {self._network} is not isolated: it must be an internal bridge with "
+                "gateway_mode_ipv4=isolated and no IPv6"
+            )
+        if len(net.get("Containers") or {}) != 1:
+            raise RuntimeError("only the proxy may be on the network when a trial starts: use --n-concurrent 1")
+        await super().start(force_build)
+        try:
+            containers = await self._raw_service_container_ids("main")
+            if len(containers) != 1:
+                raise RuntimeError("expected exactly one main container")
+            attached = await self._inspect("container", "{{json .NetworkSettings.Networks}}", containers[0])
+            if set(attached or {}) != {self._network}:
+                raise RuntimeError(f"the main container is not attached to exactly {self._network}")
+        except BaseException:
+            await self.stop(delete=True)
+            raise
+
+    async def upload_dir(self, source_dir, target_dir):
+        if str(target_dir).rstrip("/") == "/tests":
+            # The agent ran as root: end whatever it left running before the graders arrive.
+            result = await self._run_docker_compose_command(["restart", "-t", "0", "main"], check=False)
+            if result.return_code != 0:
+                raise RuntimeError("could not restart the main container before uploading the tests")
+        await super().upload_dir(source_dir, target_dir)

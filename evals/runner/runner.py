@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Start and stop the isolated eval runner. See README.md."""
+
+import argparse
+import json
+import os
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PROXY = HERE / "proxy.py"
+IMAGE = "python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+UPSTREAM = "https://api.anthropic.com"
+PORT = 8080
+TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+PURELIB = "import sysconfig; print(sysconfig.get_path('purelib'))"
+
+
+def sh(*cmd, check=True):
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+    if check and done.returncode:
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {done.stderr.strip()}")
+    return done
+
+
+def make_venv(venv):
+    """The installed SkillEvaluator plus our env mode, without changing the installed tool."""
+    tool = Path(shutil.which("skillevaluator")).resolve().parent
+    python = venv / "bin" / "python"
+    sh("uv", "venv", "-q", "--offline", "--no-python-downloads", "--python", str(tool / "python"), str(venv))
+    tool_site = sh(str(tool / "python"), "-I", "-B", "-c", PURELIB).stdout.strip()
+    own_site = sh(str(python), "-I", "-c", PURELIB).stdout.strip()
+    # The first line keeps Python from writing bytecode into the installed tool.
+    Path(own_site, "tool.pth").write_text(f"import sys; sys.dont_write_bytecode = True\n{tool_site}\n")
+    sh("uv", "pip", "install", "-q", "--offline", "--no-cache", "--no-deps", "--python", str(python), str(HERE))
+    for name in ("skillevaluator", "harbor"):
+        script = venv / "bin" / name
+        script.write_text(f"#!{python}\n" + (tool / name).read_text().split("\n", 1)[1])
+        script.chmod(0o700)
+
+
+def remove(names):
+    """Remove our container and networks by name. Returns what Docker would not remove."""
+    errors = []
+    for args in (
+        ("rm", "-f", names["proxy"]),
+        ("network", "rm", names["isolated_network"]),
+        ("network", "rm", names["network"]),
+    ):
+        done = sh("docker", *args, check=False)
+        message = done.stderr.strip()
+        if done.returncode and "not found" not in message.lower() and "no such" not in message.lower():
+            errors.append(message)
+    return errors
+
+
+def wait_listening(proxy, seconds=30):
+    deadline = time.monotonic() + seconds
+    while True:
+        logs = sh("docker", "logs", proxy)
+        try:
+            if "listening" in json.loads(logs.stdout.split("\n", 1)[0]):
+                return
+        except ValueError:
+            pass
+        running = sh("docker", "inspect", "--format", "{{.State.Running}}", proxy).stdout.strip()
+        if running != "true" or time.monotonic() > deadline:
+            raise RuntimeError(f"the proxy did not start listening: {logs.stderr.strip()[-2000:]}")
+        time.sleep(0.2)
+
+
+def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens, upstream=UPSTREAM):
+    """Set up a phase in the new directory run_dir. Returns the Docker names it made."""
+    run_dir, key_file = Path(run_dir).resolve(), Path(key_file).resolve()
+    # Only stat: this script never reads the key.
+    info = key_file.stat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+        raise RuntimeError("the key file must be a regular file with mode 0600")
+    # A .git file (linked worktree) or a .git directory with a HEAD; an empty .git directory is not a work tree.
+    if any((p / ".git").is_file() or (p / ".git" / "HEAD").exists() for p in run_dir.parents):
+        raise RuntimeError("the run dir must not be inside a Git work tree")
+    if any(c.isspace() or c in ":," for c in str(run_dir)):
+        raise RuntimeError("the run dir path must not contain spaces, ':' or ','")
+    if min(max_requests, max_tokens) < 1:
+        raise RuntimeError("the limits must be positive")
+    if not PROXY.is_file():
+        raise RuntimeError(f"{PROXY} is missing")
+    docker = shutil.which("docker")
+    if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
+        raise RuntimeError("docker, uv and skillevaluator must be on PATH")
+
+    os.umask(0o077)
+    run_dir.mkdir(mode=0o700)
+    for name in ("home", "tmp", "state"):
+        (run_dir / name).mkdir()
+    make_venv(run_dir / "venv")
+
+    tag = secrets.token_hex(4)
+    names = {
+        "proxy": f"eval-runner-{tag}-proxy",
+        "isolated_network": f"eval-runner-{tag}-isolated",
+        "network": f"eval-runner-{tag}-upstream",
+    }
+    (run_dir / "runner.json").write_text(json.dumps(names) + "\n")
+    token = secrets.token_urlsafe(32)
+    config = run_dir / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "listen_host": "0.0.0.0",
+                "listen_port": PORT,
+                "upstream": upstream,
+                "key_file": "/eval/key",
+                "token": token,
+                "models": sorted({agent_model, judge_model}),
+                "max_requests": max_requests,
+                "max_tokens": max_tokens,
+            }
+        )
+    )
+    try:
+        sh(
+            "docker", "network", "create", "--internal", "--ipv6=false",
+            "-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated", names["isolated_network"],
+        )  # fmt: skip
+        sh("docker", "network", "create", names["network"])
+        mounts = []
+        for source, target in ((PROXY, "proxy.py"), (config, "config.json"), (key_file, "key")):
+            mounts += ["--mount", f"type=bind,source={source},target=/eval/{target},readonly"]
+        sh(
+            "docker", "create", "--pull=never", "--name", names["proxy"], "--network", names["network"],
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--user", f"{os.getuid()}:{os.getgid()}", *mounts,
+            IMAGE, "python3", "-I", "-u", "/eval/proxy.py", "/eval/config.json",
+        )  # fmt: skip
+        sh("docker", "network", "connect", "--alias", "eval-proxy", names["isolated_network"], names["proxy"])
+        sh("docker", "start", names["proxy"])
+        wait_listening(names["proxy"])
+
+        path = [str(run_dir / "venv" / "bin"), str(Path(docker).parent), "/usr/local/bin", "/usr/bin", "/bin"]
+        env = {
+            "PATH": ":".join(dict.fromkeys(path)),
+            "HOME": str(run_dir / "home"),
+            "TMPDIR": str(run_dir / "tmp"),
+            "XDG_STATE_HOME": str(run_dir / "state"),
+            "SKILL_EVAL_LLM_PROVIDER": "anthropic",
+            "SKILL_EVAL_LLM_MODEL": judge_model,
+            "LLM_JUDGE_MODEL": judge_model,
+            "ANTHROPIC_API_KEY": token,
+            "ANTHROPIC_BASE_URL": f"http://eval-proxy:{PORT}",
+            "EVAL_RUNNER_NETWORK": names["isolated_network"],
+        }
+        (run_dir / "env.sh").write_text("".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items()))
+    except BaseException:
+        for error in remove(names):
+            print(f"not removed: {error}", file=sys.stderr)
+        raise
+    return names
+
+
+def stop(run_dir):
+    """Save the proxy's log, print token totals per model and remove what start made."""
+    os.umask(0o077)
+    run_dir = Path(run_dir)
+    names = json.loads((run_dir / "runner.json").read_text())
+    usage = run_dir / "usage.jsonl"
+    # Stopped first, so no line can arrive after the log is saved.
+    sh("docker", "stop", "-t", "1", names["proxy"], check=False)
+    logs = sh("docker", "logs", names["proxy"], check=False)
+    if logs.returncode == 0:
+        usage.write_text(logs.stdout)
+    if usage.exists():
+        totals = {}
+        for line in usage.read_text().splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or "status" not in entry:
+                continue
+            total = totals.setdefault(str(entry.get("model")), Counter())
+            total["requests"] += 1
+            total["refused"] += "reason" in entry
+            for kind in TOKENS:
+                total[kind] += entry.get(kind) or 0
+        for model, total in sorted(totals.items()):
+            counts = " ".join(f"{key}={total[key]}" for key in ("requests", "refused", *TOKENS))
+            print(f"{json.dumps(model)}: {counts}")
+        if not totals:
+            print("no requests")
+    else:
+        print("no proxy log to save", file=sys.stderr)
+    if errors := remove(names):
+        raise RuntimeError("not removed: " + "; ".join(errors))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    start_args = commands.add_parser("start", help="set up one phase")
+    start_args.add_argument("run_dir", help="a new directory outside every Git work tree")
+    start_args.add_argument("--key-file", required=True, help="the provider key, mode 0600")
+    start_args.add_argument("--agent-model", required=True)
+    start_args.add_argument("--judge-model", required=True)
+    start_args.add_argument("--max-requests", required=True, type=int)
+    start_args.add_argument("--max-tokens", required=True, type=int)
+    commands.add_parser("stop", help="save the usage log and clean up").add_argument("run_dir")
+    args = vars(parser.parse_args())
+    command = args.pop("command")
+    try:
+        if command == "stop":
+            stop(**args)
+            return
+        start(**args)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"error: {error}")
+    env_file = shlex.quote(str(Path(args["run_dir"]).resolve() / "env.sh"))
+    print("Ready. Run the study with:")
+    print(f"  env -i bash -c '. \"$1\"; skillevaluator tier3 evaluate ... --env-mode docker-isolated' _ {env_file}")
+
+
+if __name__ == "__main__":
+    main()
