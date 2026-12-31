@@ -3,7 +3,7 @@ name: address-review
 description: Handles a new reviewer round on the author's own PR by checking every unresolved thread and review-body item against HEAD, fixing it or pushing back with proof, self-reviewing the fixes, submitting one review (and description update) after approval or staging only, and re-requesting review. Use when a PR has new review comments, a changes-requested review or unresolved threads to answer. Not for reviewing another author's PR (use /review-pr) and not for triaging local findings (use /triage-findings).
 argument-hint: "<#PR | PR URL> (default: this branch's PR)"
 disable-model-invocation: true
-version: 2.3.0
+version: 2.4.0
 metadata:
   author: mathias
   tags: [review, pr-comments, github]
@@ -138,6 +138,8 @@ On yes, in this order:
 4. Request only whom the user picked: `gh api -X POST repos/{owner}/{repo}/pulls/<n>/requested_reviewers -f 'reviewers[]=<login>'` or `-f 'team_reviewers[]=<team slug>'`. Never someone who stands at `APPROVED`, even after later code commits: name them in the report with what changed beyond their comments, and the user re-requests them.
 
 Then report in at most five lines: the review's link, the pushed SHA, checks and merge state, what is deferred and where, and **the one thing that has to happen next and who does it** (a reviewer's approval, a check, the user's merge).
+
+If the log was written, look for a mistake that reviewers also raised on an earlier PR: run `sed -n '/^### Repeated mistakes/,/^## /p' ~/.claude/skills/triage-findings/SKILL.md` and follow it for this round's `applied` items. Its offer is one extra line after the report. A round started by `/address-loop` or `/pr-steward` may name the repeat, but never starts `/correct`.
 
 Never resolve threads on the user's own PR (the reviewer does). Never merge, and never call an approval from before this round's code commits a review of them.
 
