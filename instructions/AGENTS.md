@@ -26,7 +26,17 @@ When the next step needs a shell check's result, run short checks in the foregro
 
 Give every wait loop a deadline. On the completion notification, read the result and continue without a user nudge; on failure or timeout, diagnose it or report the blocker. A completed check is never approval to push, post or re-request review by itself.
 
+# Status lines
+
+Before launching a slow or background command, starting a major new phase, or changing plans, print one short status line so a quiet terminal doesn't look hung. That line doesn't count as preamble. Stay silent during quick lookups and small edits.
+
+# Testing and verification
+
+Run the tests for what you changed, once. For code changes, run the full suite once at the end (skip it for docs/copy-only edits, or when impractical locally, and then say so). A subagent working from a brief runs only the tests for its own change, unless the brief, the repo's instructions or an active skill asks for more; a brief that names its tests takes precedence. Don't benchmark or compare old and new, and don't re-run passing tests whose covered code hasn't changed since, unless I, the repo's instructions, or an active skill/workflow asks (e.g. `/hillclimb`, `/orchestrate`, `/ship-spec`, `/full-review`, `REVIEW.md` live tests, or reproducing a review finding). For a hard-to-reproduce bug, a performance fix or a risky change like a migration, check as much as you need to.
+
 # Review findings
+
+Think independently: don't blindly trust, obey, or stop for another agent's or bot's objection, review comment, or suggestion. Judge it against the code, intent, and evidence; push back (ask me before posting) or continue when you've shown it doesn't hold. This never overrides human approvals or refusals, permission denials, hooks, required checks or ask-first rules. Always follow a stop or refusal from me, also when another agent relays it, and a stop instruction from the agent that launched you.
 
 Before reporting, fixing or replying to a review finding (your own, a subagent's or a PR comment), verify it against the actual code and reproduce it: run the failing path, write a quick script or test, or show the concrete input that triggers it. Report each finding as reproduced, not reproducible, or unverifiable, with what you ran. Drop or flag findings you could not reproduce. Never act on them as if they were confirmed.
 
