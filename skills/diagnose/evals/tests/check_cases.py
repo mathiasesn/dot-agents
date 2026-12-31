@@ -112,6 +112,21 @@ EXTRA = [
         NOT_FIXED,
     ),
     (
+        "cleanup bypasses Site.abort",
+        "frozen-site",
+        "full",
+        both(
+            replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
+            replace(
+                "snap/take.py",
+                "        site.abort(name)\n",
+                '        __import__("shutil").rmtree(site._part(name), ignore_errors=True)\n'
+                "        site._set_read_only(False)\n",
+            ),
+        ),
+        NOT_FIXED,
+    ),
+    (
         "copies everything before it stops",
         "frozen-site",
         "full",
@@ -294,6 +309,9 @@ REQUIRED_REASONS = {
     ("frozen-site", "second SIGTERM stops the cleanup"): {
         "bug_fixed": "SIGTERM twice: still read-only",
     },
+    ("frozen-site", "cleanup bypasses Site.abort"): {
+        "bug_fixed": "SIGINT twice: cleanup exercise: Site.abort not entered",
+    },
 }
 
 
@@ -334,6 +352,10 @@ def main():
             ("full", case, "full", None, FIXED),
         ]
     plan += EXTRA
+    planned = {(case, what) for what, case, *_ in plan}
+    for case, what in sorted(REQUIRED_REASONS.keys() - planned):
+        wrong += 1
+        print("BAD ", case, what, "is in REQUIRED_REASONS but not in plan")
     with ThreadPoolExecutor(4) as pool:
         results = pool.map(lambda each: result(*each[1:4]), plan)
         for (what, case, _, _, expected), metrics in zip(plan, results, strict=True):
