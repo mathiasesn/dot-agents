@@ -74,19 +74,18 @@ requests=... tokens=...       # the approved limits for this phase
 run=$out/smoke                # for the full run: $out/full
 python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$model" --judge-model "$judge" \
   --max-requests "$requests" --max-tokens "$tokens"
-evaluate() { env -i bash -c '. "$1/env.sh"; shift; exec skillevaluator tier3 evaluate "$@"' bash "$run" "$@"; }
 ```
 
 Smoke, one trial:
 
 ```bash
-evaluate "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --env-mode docker-isolated --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 1 --max-attempts-total 1 --harbor-keep-jobs --results-dir "$out/results"
+python3 evals/runner/runner.py run "$run" "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --skip-baseline --grading-mode custom_only --n-attempts 1 --max-cases 1 --max-attempts-total 1 --harbor-keep-jobs --results-dir "$out/results"
 ```
 
 Full, ten trials (one agent, one attempt, one arm, so no lift claim):
 
 ```bash
-evaluate "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --env-mode docker-isolated --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 10 --max-attempts-total 10 --harbor-keep-jobs --results-dir "$out/results"
+python3 evals/runner/runner.py run "$run" "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --skip-baseline --grading-mode custom_only --n-attempts 1 --max-cases 10 --max-attempts-total 10 --harbor-keep-jobs --results-dir "$out/results"
 ```
 
 End each phase:

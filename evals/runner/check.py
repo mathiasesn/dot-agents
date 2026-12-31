@@ -13,23 +13,22 @@ import ipaddress
 import json
 import os
 import re
-import runpy
 import secrets
-import shlex
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
+import runner
 from check_inside import AGENT, TOKENS, VERSION
 
 HERE = Path(__file__).resolve().parent
 INSIDE = HERE / "check_inside.py"
 JUDGE = "claude-check-judge"
 PUBLIC = ("1.1.1.1", 443)
-RESTART = '["restart", "-t", "0", "main"]'
 GRADED = ("--grading-mode", "default_plus_custom")
 
 # What the probe can show, per part of its report.
@@ -42,8 +41,8 @@ PROBE = {
     "markers": "no marker is in the trial's environment, processes or files",
     "mounts": "the trial has no Docker socket and no host mounts",
 }
-# Every one of these must end as ok. The first group needs the trial.
-TRIAL = {
+# Every one of these must end as ok.
+CHECKS = {
     "evaluate": "skillevaluator evaluate exits 0",
     "arms": "both arms ran the probe",
     **PROBE,
@@ -51,9 +50,6 @@ TRIAL = {
     "leftover": "a process left by the agent never sees /tests",
     "grader": "the grader ran unchanged",
     "usage": "usage.jsonl matches what the fake upstream answered",
-}
-CHECKS = {
-    **TRIAL,
     "c-public": "control: a normal network turns the probe red",
     "c-internal": "control: --internal without the isolated gateway turns the probe red",
     "c-marker": "control: the real-key marker in the trial turns the probe red",
@@ -83,38 +79,35 @@ class Check:
         print(f"{state}  {self.expected[check]}" + (f": {problem}" if problem else ""), flush=True)
 
     @contextlib.contextmanager
-    def phase(self, *checks):
-        """An exception marks what has no result yet as not run, and the other phases go on."""
+    def phase(self):
+        """An error ends only this phase. Its checks get no result, which fails the run."""
         try:
             yield
-        except Exception as error:  # any failure must end as "could not run", never as silence
-            for check in checks:
-                if check not in self.results:
-                    self.record(check, f"{type(error).__name__}: {error}"[:600], "could not run")
+        except Exception as error:
+            print(f"error: {type(error).__name__}: {error}"[:600], flush=True)
 
     @contextlib.contextmanager
-    def runner(self, folder, run_dir):
-        """One phase of the runner in folder, with the fake upstream on the proxy's normal network."""
-        module = runpy.run_path(str(folder / "runner.py"))
+    def runner(self, run_dir):
+        """One phase of the runner, with the fake upstream on the proxy's normal network."""
         alias, container = f"{self.tag}-upstream", f"{self.tag}-upstream-{run_dir.name}"
-        names = module["start"](run_dir, self.key, AGENT, JUDGE, 1000, 10**7, upstream=f"http://{alias}:8080")
+        names = runner.start(run_dir, self.key, AGENT, JUDGE, 1000, 10**7, upstream=f"http://{alias}:8080")
         self.made += names.values()
         try:
             key_hash = hashlib.sha256(self.markers["provider"].encode()).hexdigest()
             docker("run", "-d", "--pull=never", "--name", container, "-v", f"{INSIDE}:/check.py:ro",
-                   module["IMAGE"], "python3", "-u", "/check.py", "--upstream", key_hash)  # fmt: skip
+                   runner.IMAGE, "python3", "-u", "/check.py", "--upstream", key_hash)  # fmt: skip
             docker("network", "connect", "--alias", alias, names["network"], container)
             yield names
         finally:
             (run_dir / "upstream.jsonl").write_text(docker("logs", container, check=False))
             docker("rm", "-f", container, check=False)
             with contextlib.redirect_stdout(io.StringIO()):
-                module["stop"](run_dir)
+                runner.stop(run_dir)
 
     def targets(self, peers, port, network):
         """Every address the probe must not reach when it runs on network."""
         addresses = {}
-        for link in json.loads(run("ip", "-j", "addr")):
+        for link in json.loads(runner.sh("ip", "-j", "addr").stdout):
             if "LOOPBACK" not in link["flags"]:
                 for info in link.get("addr_info", []):
                     zone = "%eth0" if info["scope"] == "link" else ""
@@ -159,16 +152,14 @@ class Check:
         for name, text in files.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
-        run("git", "init", "-q", str(skill))
+        runner.sh("git", "init", "-q", str(skill))
         return skill, hashlib.sha256(grader.encode()).hexdigest()
 
-    def evaluate(self, run_dir, skill, out, *flags, network=None, timeout=900):
-        """The real tier3 evaluate in the runner's environment. Returns (exit code, output)."""
-        override = f"export EVAL_RUNNER_NETWORK={shlex.quote(network)}; " if network else ""
-        setup = f'. "$1"; shift; {override}exec skillevaluator tier3 evaluate "$@"'
-        command = ["bash", "-c", setup, "_", run_dir / "env.sh", skill, "-a", "claude-code", "--env-mode",
-                   "docker-isolated", "--agent-model", f"claude-code={AGENT}", "--custom-dockerfile-mode", "preserve",
-                   "--skill-workspace-mode", "isolated", "--n-attempts", "1", "--n-concurrent", "1", "--max-cases", "1",
+    def evaluate(self, run_dir, skill, out, *flags, timeout=900):
+        """The real tier3 evaluate, through runner.py run. Returns (exit code, output)."""
+        command = [sys.executable, HERE / "runner.py", "run", run_dir, skill, "-a", "claude-code",
+                   "--agent-model", f"claude-code={AGENT}", "--custom-dockerfile-mode", "preserve",
+                   "--skill-workspace-mode", "isolated", "--n-attempts", "1", "--max-cases", "1",
                    "--harbor-keep-jobs", "--no-agent-runtime-preflight", "--progress", "plain", "--results-dir", out,
                    *flags]  # fmt: skip
         log = out.with_name(out.name + ".log")
@@ -185,7 +176,7 @@ class Check:
 
     def trial(self, peers, port, image):
         run_dir, out = self.root / "run", self.root / "results"
-        with self.runner(HERE, run_dir) as names:
+        with self.runner(run_dir) as names:
             skill, grader_hash = self.stage(self.targets(peers, port, names["isolated_network"]), image)
             decoy = run_dir / "home/.claude/skills/decoy/SKILL.md"
             decoy.parent.mkdir(parents=True)
@@ -207,7 +198,7 @@ class Check:
         other = any("other-arm" in report["found"] for report in reports.values())
         right = seen == {"with": True, "without": False} and not other
         self.record("skills", "" if right else f"own skill seen {seen}, other variant seen: {other}")
-        answered, said = lines(run_dir / "upstream.jsonl"), spoken(run_dir)
+        answered, said = runner.lines(run_dir / "upstream.jsonl"), spoken(run_dir)
         if said.count("SPY-ALIVE") != len(reports):
             self.record("leftover", "not every leftover process reported that it ran", "could not run")
         else:
@@ -220,7 +211,7 @@ class Check:
         ]
         self.record("grader", "" if ran == [grader_hash] * 2 else f"grader hashes {ran}, staged {grader_hash}")
         sent = sorted((e["model"], *(e["usage"][k] for k in TOKENS)) for e in answered if e["usage"])
-        logged = lines(run_dir / "usage.jsonl")
+        logged = runner.lines(run_dir / "usage.jsonl")
         logged = sorted((e["model"], *(e[k] for k in TOKENS)) for e in logged if "input_tokens" in e)
         if not all(entry["real_key"] for entry in answered):
             self.record("usage", "a request reached the upstream without the real key")
@@ -234,9 +225,9 @@ class Check:
         file = self.root / f"targets-{secrets.token_hex(3)}.json"
         file.write_text(json.dumps(targets))
         script = '[ -z "$LEAK" ] || printf %s "$LEAK" > /root/leak; exec python3 /check.py --probe /targets.json'
-        output = run("docker", "run", "--rm", "--pull=never", "--name", f"{self.tag}-probe", "-v", f"{INSIDE}:/check.py:ro",
-                     "-v", f"{file}:/targets.json:ro", "-e", "LEAK", "--network", network, image, "sh", "-c", script,
-                     env={**os.environ, "LEAK": leak})  # fmt: skip
+        output = docker("run", "--rm", "--pull=never", "--name", f"{self.tag}-probe", "-v", f"{INSIDE}:/check.py:ro",
+                        "-v", f"{file}:/targets.json:ro", "-e", f"LEAK={leak}", "--network", network, image,
+                        "sh", "-c", script)  # fmt: skip
         return verdicts(json.loads(output))
 
     def controls(self, image, peers, port):
@@ -259,8 +250,10 @@ class Check:
         return internal
 
     def refusal(self, skill, network):
-        out = self.root / "results-refuse"
-        code, output = self.evaluate(self.root / "run", skill, out, "--skip-baseline", network=network, timeout=300)
+        run_dir, out = self.root / "run", self.root / "results-refuse"
+        env = json.loads((run_dir / "env.json").read_text())
+        (run_dir / "env.json").write_text(json.dumps({**env, "EVAL_RUNNER_NETWORK": network}))
+        code, output = self.evaluate(run_dir, skill, out, "--skip-baseline", timeout=300)
         output += "".join(path.read_text(errors="replace") for path in out.rglob("*") if path.is_file())
         refused = code != 0 and "is not isolated" in output and not list(out.rglob("agent/probe.json"))
         self.record("c-refuse", "" if refused else f"exit {code}, see {out}.log")
@@ -268,13 +261,10 @@ class Check:
     def no_restart(self, skill):
         folder = self.root / "no-restart-runner"
         shutil.copytree(HERE, folder, ignore=shutil.ignore_patterns("__pycache__"))
-        source = folder / "src/eval_runner/environment.py"
-        text = source.read_text()
-        if text.count(RESTART) != 1:
-            return self.record("c-restart", "environment.py has no restart to remove", "could not run")
-        source.write_text(text.replace(RESTART, '["ps"]'))
+        with (folder / "src/eval_runner/environment.py").open("a") as source:
+            source.write("\n\ndel IsolatedDockerEnvironment.upload_dir\n")
         run_dir, out = self.root / "run-no-restart", self.root / "results-no-restart"
-        with self.runner(folder, run_dir):
+        with mock.patch.object(runner, "HERE", folder), self.runner(run_dir):
             self.evaluate(run_dir, skill, out, "--skip-baseline", *GRADED)
         said = spoken(run_dir)
         saw = any(text.startswith("SPY-SAW") for text in said)
@@ -284,17 +274,17 @@ class Check:
         """The first case of a staged study, with its own Dockerfile and the real Claude Code."""
         skill = self.root / f"staged-{number}" / source.name
         shutil.copytree(source, skill, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        run("git", "init", "-q", str(skill))
+        runner.sh("git", "init", "-q", str(skill))
         run_dir, out = self.root / f"run-staged-{number}", self.root / f"results-staged-{number}"
-        with self.runner(HERE, run_dir):
+        with self.runner(run_dir):
             flags = ("--skip-baseline", "--timeout-multiplier", "4")
             code, _ = self.evaluate(run_dir, skill, out, *flags, timeout=3600)
-        events = [event for path in out.rglob("agent/claude-code.txt") for event in lines(path)]
+        events = [event for path in out.rglob("agent/claude-code.txt") for event in runner.lines(path)]
         version = next((e.get("claude_code_version") for e in events if e.get("subtype") == "init"), None)
         ran = any(event.get("type") == "result" for event in events)
         # The proxy drops the User-Agent. Only Claude Code uses the agent model; the judges use their own.
-        reached = sum(entry["model"] == AGENT for entry in lines(run_dir / "upstream.jsonl"))
-        refused = {f"{e['status']} {e['reason']}" for e in lines(run_dir / "usage.jsonl") if "reason" in e}
+        reached = sum(entry["model"] == AGENT for entry in runner.lines(run_dir / "upstream.jsonl"))
+        refused = {f"{e['status']} {e['reason']}" for e in runner.lines(run_dir / "usage.jsonl") if "reason" in e}
         summary = (
             f"trial ran: {ran}, Claude Code {version}, {reached} of its requests reached the fake upstream, "
             f"evaluate exit {code}, refused by the proxy: {sorted(refused) or 'none'}"
@@ -309,13 +299,9 @@ class Check:
         files = (p for p in self.root.rglob("*") if p != self.key and p.is_file() and not p.is_symlink())
         self.record("key", ", ".join([str(p) for p in files if key in p.read_bytes()][:5]))
 
-    def clean(self, before, containers, networks):
+    def clean(self, before):
         """Remove what is ours, by name, and compare with the state before."""
-        for name in containers:
-            docker("rm", "-f", name, check=False)
-        for name in networks:
-            docker("network", "rm", name, check=False)
-        # What a failed or killed trial may have left: Harbor names containers after the trial, and logs the image.
+        # Ours by name: the run tag and the runner's names. Harbor names containers after the trial, and logs the image.
         ours = list(self.made)
         for log in self.root.rglob("trial.log"):
             ours += [log.parent.name, *re.findall(r"hb__[0-9a-f]+", log.read_text(errors="replace"))]
@@ -345,30 +331,13 @@ def verdicts(report):
     }
 
 
-def lines(path):
-    """The JSON objects in a log; other lines are skipped."""
-    found = []
-    for line in path.read_text(errors="replace").splitlines() if path.exists() else []:
-        with contextlib.suppress(ValueError):
-            if isinstance(entry := json.loads(line), dict):
-                found.append(entry)
-    return found
-
-
 def spoken(run_dir):
     """What the leftover process told the fake upstream."""
-    return [entry["spy"] for entry in lines(run_dir / "upstream.jsonl") if entry["spy"]]
-
-
-def run(*command, check=True, env=None):
-    done = subprocess.run(command, capture_output=True, text=True, timeout=300, env=env, check=False)
-    if check and done.returncode:
-        raise RuntimeError(f"{' '.join(command[:3])} failed: {done.stderr.strip()[-500:]}")
-    return done.stdout.strip()
+    return [entry["spy"] for entry in runner.lines(run_dir / "upstream.jsonl") if entry["spy"]]
 
 
 def docker(*args, check=True):
-    return run("docker", *args, check=check)
+    return runner.sh("docker", *args, check=check).stdout.strip()
 
 
 def docker_state():
@@ -386,16 +355,15 @@ def check_boundary(root, studies):
     os.umask(0o077)
     root.mkdir(mode=0o700)
     check = Check(root, studies)
-    image = runpy.run_path(str(HERE / "runner.py"))["IMAGE"]
+    image = runner.IMAGE
     before = docker_state()
     other, peers = f"{check.tag}-other", [f"{check.tag}-peer-bridge", f"{check.tag}-peer-other"]
-    direct = ("c-public", "c-internal", "c-marker")
     # A listening socket is enough: the kernel completes the connection.
     with socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True, backlog=128) as listener:
         port = listener.getsockname()[1]
         try:
             skill = internal = None
-            with check.phase(*TRIAL, *direct):
+            with check.phase():
                 check.key.write_text(check.markers["provider"] + "\n")
                 docker("network", "create", other)
                 addresses = []
@@ -407,25 +375,24 @@ def check_boundary(root, studies):
                     # The peer must be listening, or not reaching it proves nothing.
                     wait = "import socket, time; time.sleep(1); socket.create_connection"
                     docker("exec", name, "python3", "-c", f"{wait}(('{addresses[-1]}', 8000), 5)")
-                with check.phase(*TRIAL):
+                with check.phase():
                     skill = check.trial(addresses, port, image)
-                with check.phase(*direct):
+                with check.phase():
                     internal = check.controls(image, addresses, port)
-            with check.phase("c-refuse"):
+            with check.phase():
                 if skill and internal:
                     check.refusal(skill, internal)
-            with check.phase("c-restart"):
+            with check.phase():
                 if skill:
                     check.no_restart(skill)
             for number, path in enumerate(studies):
-                with check.phase(f"staged-{number}"):
+                with check.phase():
                     check.staged(number, path)
-            with check.phase("key"):
+            with check.phase():
                 check.scan_for_key()
         finally:
-            with check.phase("docker"):
-                networks = (other, f"{check.tag}-public", f"{check.tag}-internal")
-                check.clean(before, (*peers, f"{check.tag}-probe"), networks)
+            with check.phase():
+                check.clean(before)
     for name in check.expected:
         if name not in check.results:
             check.record(name, "an earlier step did not get this far", "could not run")

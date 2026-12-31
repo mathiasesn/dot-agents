@@ -188,11 +188,11 @@ python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$mo
   --max-requests "$requests" --max-tokens "$tokens"
 
 run_arm() {  # run_arm <staged skill> <arm flag> <private output>
-  env -i bash -c '. "$1/env.sh"; shift; exec skillevaluator tier3 evaluate "$@"' bash "$run" \
+  python3 evals/runner/runner.py run "$run" \
     "$1" -a claude-code --agent-model "claude-code=$model" \
-    --env-mode docker-isolated --custom-dockerfile-mode preserve --skill-workspace-mode isolated \
+    --custom-dockerfile-mode preserve --skill-workspace-mode isolated \
     --grading-mode default_plus_custom --no-stop-on-pass --no-agent-runtime-preflight \
-    --n-concurrent 1 --max-cases "$cases" --n-attempts "$attempts" --max-attempts-total "$cap" \
+    --max-cases "$cases" --n-attempts "$attempts" --max-attempts-total "$cap" \
     --timeout-multiplier 4 "$2" --harbor-keep-jobs --results-dir "$3"
 }
 run_arm "$root/staged/current/diagnose" --skip-baseline   "$root/out-$cases/A"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Start and stop the isolated eval runner. See README.md."""
+"""Start, use and stop the isolated eval runner. See README.md."""
 
 import argparse
+import contextlib
 import json
 import os
 import secrets
@@ -26,8 +27,18 @@ PURELIB = "import sysconfig; print(sysconfig.get_path('purelib'))"
 def sh(*cmd, check=True):
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
     if check and done.returncode:
-        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {done.stderr.strip()}")
+        raise RuntimeError(f"{' '.join(cmd[:3])} failed: {done.stderr.strip()[-500:]}")
     return done
+
+
+def lines(path):
+    """The JSON objects in a log; other lines are skipped."""
+    found = []
+    for line in path.read_text(errors="replace").splitlines() if path.exists() else []:
+        with contextlib.suppress(ValueError):
+            if isinstance(entry := json.loads(line), dict):
+                found.append(entry)
+    return found
 
 
 def make_venv(venv):
@@ -51,13 +62,12 @@ def remove(names):
     errors = []
     for args in (
         ("rm", "-f", names["proxy"]),
-        ("network", "rm", names["isolated_network"]),
-        ("network", "rm", names["network"]),
+        ("network", "rm", "-f", names["isolated_network"]),
+        ("network", "rm", "-f", names["network"]),
     ):
         done = sh("docker", *args, check=False)
-        message = done.stderr.strip()
-        if done.returncode and "not found" not in message.lower() and "no such" not in message.lower():
-            errors.append(message)
+        if done.returncode:
+            errors.append(done.stderr.strip())
     return errors
 
 
@@ -90,8 +100,6 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
         raise RuntimeError("the run dir path must not contain spaces, ':' or ','")
     if min(max_requests, max_tokens) < 1:
         raise RuntimeError("the limits must be positive")
-    if not PROXY.is_file():
-        raise RuntimeError(f"{PROXY} is missing")
     docker = shutil.which("docker")
     if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
         raise RuntimeError("docker, uv and skillevaluator must be on PATH")
@@ -157,12 +165,22 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
             "ANTHROPIC_BASE_URL": f"http://eval-proxy:{PORT}",
             "EVAL_RUNNER_NETWORK": names["isolated_network"],
         }
-        (run_dir / "env.sh").write_text("".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items()))
+        (run_dir / "env.json").write_text(json.dumps(env) + "\n")
     except BaseException:
         for error in remove(names):
             print(f"not removed: {error}", file=sys.stderr)
         raise
     return names
+
+
+def run(run_dir, args):
+    """Replace this process with tier3 evaluate, in exactly the phase's environment."""
+    run_dir = Path(run_dir).resolve()
+    env = json.loads((run_dir / "env.json").read_text())
+    evaluator = str(run_dir / "venv" / "bin" / "skillevaluator")
+    # Ours go last, so that they win over earlier values.
+    command = [evaluator, "tier3", "evaluate", *args, "--env-mode", "docker-isolated", "--n-concurrent", "1"]
+    os.execve(evaluator, command, env)
 
 
 def stop(run_dir):
@@ -178,12 +196,8 @@ def stop(run_dir):
         usage.write_text(logs.stdout)
     if usage.exists():
         totals = {}
-        for line in usage.read_text().splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict) or "status" not in entry:
+        for entry in lines(usage):
+            if "status" not in entry:
                 continue
             total = totals.setdefault(str(entry.get("model")), Counter())
             total["requests"] += 1
@@ -211,19 +225,23 @@ def main():
     start_args.add_argument("--judge-model", required=True)
     start_args.add_argument("--max-requests", required=True, type=int)
     start_args.add_argument("--max-tokens", required=True, type=int)
+    run_args = commands.add_parser("run", help="run tier3 evaluate in the phase's environment")
+    run_args.add_argument("run_dir")
+    run_args.add_argument("args", nargs=argparse.REMAINDER, help="passed to skillevaluator tier3 evaluate")
     commands.add_parser("stop", help="save the usage log and clean up").add_argument("run_dir")
     args = vars(parser.parse_args())
     command = args.pop("command")
     try:
-        if command == "stop":
+        if command == "run":
+            run(**args)
+        elif command == "stop":
             stop(**args)
-            return
-        start(**args)
+        else:
+            start(**args)
+            print("Ready. Run the study with:")
+            print(f"  python3 {shlex.quote(__file__)} run {shlex.quote(args['run_dir'])} <staged skill> ...")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         sys.exit(f"error: {error}")
-    env_file = shlex.quote(str(Path(args["run_dir"]).resolve() / "env.sh"))
-    print("Ready. Run the study with:")
-    print(f"  env -i bash -c '. \"$1\"; skillevaluator tier3 evaluate ... --env-mode docker-isolated' _ {env_file}")
 
 
 if __name__ == "__main__":

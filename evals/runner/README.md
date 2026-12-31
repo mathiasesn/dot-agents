@@ -19,7 +19,7 @@ trial token only   no route, no host address   holds the real key
 
 - Container or kernel escapes.
 - Files that the agent changed as root in its own container, for example `/usr/local/bin/python3`. They stay changed when the graders run.
-- Trials that start at the same moment. They would share the network and reach each other. The mode refuses to start a trial while another one is attached, but use `--n-concurrent 1`.
+- Trials that start at the same moment. They would share the network and reach each other. The mode refuses to start a trial while another one is attached, and `run` passes `--n-concurrent 1`.
 - The image build. It runs before the trial, with normal network access, so only build Dockerfiles you trust.
 - Spending. The proxy limits are a second stop. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
 
@@ -31,13 +31,15 @@ You need Docker 28 or newer, `uv`, an installed `skillevaluator`, and the proxy 
 python3 evals/runner/runner.py start ~/eval-runs/smoke --key-file ~/.config/eval-key \
   --agent-model <exact ID> --judge-model <exact ID> --max-requests 200 --max-tokens 2000000
 
-env -i bash -c '. ~/eval-runs/smoke/env.sh; skillevaluator tier3 evaluate <staged skill> \
-  -a claude-code --agent-model claude-code=<exact ID> --env-mode docker-isolated --n-concurrent 1 ...'
+python3 evals/runner/runner.py run ~/eval-runs/smoke <staged skill> \
+  -a claude-code --agent-model claude-code=<exact ID> ...
 
 python3 evals/runner/runner.py stop ~/eval-runs/smoke
 ```
 
-The run directory must be new and outside every Git work tree, and its parent must exist. SkillEvaluator also refuses to run when it is inside the staged skill's tree. `env -i` keeps your own keys and settings out of the run. Use one run directory per phase.
+The run directory must be new and outside every Git work tree, and its parent must exist. SkillEvaluator also refuses to run when it is inside the staged skill's tree. Use one run directory per phase.
+
+`run` starts `skillevaluator tier3 evaluate` with your arguments and only the phase's environment, so your own keys and settings stay out. It adds `--env-mode docker-isolated --n-concurrent 1` last, so they win over earlier values.
 
 `stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and removes the container and networks. Delete the run directory yourself.
 
