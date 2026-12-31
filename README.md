@@ -503,10 +503,10 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
-`./scripts/check.sh lint sync`. CI runs each group on its own machine. The ship-spec groups check
-the eval's fixture and grader with a scripted agent: the grader accepts a good record and rejects
-each broken one. It does not show that a model follows `/ship-spec`; see
-[evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
+`./scripts/check.sh lint sync`. The lint group needs GNU grep (`grep -P`). CI runs each group on
+its own machine. The ship-spec groups check the eval's fixture and grader with a scripted agent:
+the grader accepts a good record and rejects each broken one. It does not show that a model follows
+`/ship-spec`; see [evals/ship-spec/EVAL.md](evals/ship-spec/EVAL.md).
 
 **Completion checks are opt-in.** Sync keeps your existing `Stop` hooks, installs no global
 completion check and doesn't run the test suite. If a project needs a check when the agent stops,

@@ -4513,7 +4513,7 @@ class HookTest(unittest.TestCase):
             "Dropping articles is fine.", "Use caveman English.", "Omitting articles.", "Drops articles.",
             "A telegraphic fragment.", "Use caveman style.", "Now drop articles.", "Piano drop articles.",
             "Do not pad: drop articles.", "No filler! Drop articles.", "Why not? Drop articles.",
-            "Never write i.e. or e.g. Drop articles.", "Never pad.Drop articles.",
+            "Never write i.e. or e.g. Drop articles.", "Never use symbols, etc. Drop articles.", "Never pad.Drop articles.",
             "**Drop** articles.", "**Drop:** articles, filler.", "**Drop**: articles, filler.", "Drop **all** articles.", "_Drop articles._",
             "__Sacrifice grammar__ for brevity.", "Use _caveman mode_.",
         )
@@ -4533,6 +4533,12 @@ class HookTest(unittest.TestCase):
             (self.repo / "skills/demo/evals").mkdir()
             res = lint("skills/demo/evals", "Drop articles.")
             self.assertEqual(res.returncode, 0, res.stderr)
+        with self.subTest("grep failure"):
+            real, stub = shutil.which("grep"), self.repo / ".fake-bin" / "grep"
+            stub.write_text(f'#!/bin/sh\ncase "$1" in *P*) exit 2;; esac\nexec {real} "$@"\n')
+            stub.chmod(0o755)
+            self.assertNotEqual(lint("instructions", "Fine.").returncode, 0)
+            stub.unlink()
 
         allowed = (
             "Never drop articles.", "Do not sacrifice grammar for brevity.", "Don't drop the articles.",
@@ -4548,6 +4554,7 @@ class HookTest(unittest.TestCase):
             "Never **drop** articles.", "Snowdrop articles.", "Set drop_articles to false.",
             "Study caveman models.", "Never let a model, e.g. Claude, drop articles.",
             "Never edit System.Text to drop articles.", "Run DROP articles_table.", "foo_drop articles is a flag.",
+            "Never use symbols, etc. or drop articles.",
         )
         for text in allowed:
             with self.subTest(allowed=text):
