@@ -80,9 +80,23 @@ jobs:
           GROUP: ${{ matrix.group }}
         run: ./scripts/check.sh "$GROUP"
 
+  verify-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Verify what ./sync.sh installs
+        run: |
+          home=$(mktemp -d "$RUNNER_TEMP/verify-home.XXXXXXXX")
+          env -i PATH="$PATH" HOME="$home" TMPDIR="$RUNNER_TEMP" python3 -I .agents/skills/verify-dot-agents/verify.py
+
   # The branch rules require this job by name.
   check:
-    needs: [report, run]
+    needs: [report, run, verify-install]
     if: always() # a skipped job would count as passed
     runs-on: ubuntu-latest
     steps:
@@ -90,5 +104,5 @@ jobs:
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "report and run: $RESULTS"
-          [ "$RESULTS" = "success success" ]
+          echo "report, run and verify-install: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
