@@ -35,6 +35,9 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
     async def start(self, force_build: bool) -> None:
         if (self.environment_dir / "docker-compose.yaml").exists():
             raise RuntimeError("docker-isolated cannot run a task with its own docker-compose.yaml")
+        # upload_dir empties /tests, so a step's own tests would delete the shared ones uploaded before them.
+        if (self.environment_dir.parent / "steps").exists():
+            raise RuntimeError("docker-isolated cannot run a multi-step task")
         net = await self._inspect("network", "{{json .}}", self._network)
         # --internal alone still lets the container reach the host through the network's gateway.
         if not (
@@ -65,6 +68,14 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
             attached = await self._inspect("container", "{{json .NetworkSettings.Networks}}", containers[0])
             if set(attached or {}) != {self._network}:
                 raise RuntimeError(f"the main container is not attached to exactly {self._network}")
+            # Another trial can join while this one builds its image.
+            net = await self._inspect("network", "{{json .}}", self._network)
+            others = [c["Name"] for i, c in (net.get("Containers") or {}).items() if not i.startswith(containers[0])]
+            if others != [proxy]:
+                raise RuntimeError(
+                    f"only the proxy may share the network with this trial, but found {sorted(others)}: another trial "
+                    "joined while this one was starting, or the proxy stopped"
+                )
         except BaseException:
             await self.stop(delete=True)
             raise

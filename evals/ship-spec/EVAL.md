@@ -72,6 +72,7 @@ Live runs use only the [isolated runner](../runner/README.md). Each phase gets i
 model=... judge=... key=...   # the approved model IDs and the key file
 requests=... tokens=...       # the approved limits for this phase
 run=$out/smoke                # for the full run: $out/full
+git init -q "$out/ship-spec"  # else SkillEvaluator can take a parent folder for the skill's repo
 python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$model" --judge-model "$judge" \
   --max-requests "$requests" --max-tokens "$tokens"
 ```

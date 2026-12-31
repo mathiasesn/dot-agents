@@ -183,6 +183,8 @@ key=...                              # the key file
 requests=... tokens=...              # the approved limits for this phase
 cases=1 attempts=1 cap=1             # smoke; pilot: cases=4 attempts=3 cap=12
 run=$root/runner-$cases
+git init -q "$root/staged/current/diagnose"   # else SkillEvaluator can take a parent folder for the skill's repo
+git init -q "$root/staged/shorter/diagnose"
 
 python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$model" --judge-model "$judge" \
   --max-requests "$requests" --max-tokens "$tokens"

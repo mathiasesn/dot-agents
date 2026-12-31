@@ -271,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
         if streamed:
             self.server.log(status, model, usage, reason)
         elif data is None:
-            self.server.log(502, model, reason=f"no answer: counted {spent} tokens")
+            self.server.log(502, model, reason=reason or f"no answer: counted {spent} tokens")
             self.fail(502, "upstream connection failed")
         else:
             self.server.log(status, model, usage, reason)

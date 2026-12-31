@@ -130,7 +130,10 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     run_dir.mkdir(mode=0o700)
     for name in ("home", "tmp", "state"):
         (run_dir / name).mkdir()
-    make_venv(run_dir / "venv", tool)
+    try:
+        make_venv(run_dir / "venv", tool)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"{error}\n{run_dir} is incomplete: delete it or use a new run dir") from error
 
     tag = secrets.token_hex(4)
     names = {
@@ -166,7 +169,7 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
             mounts += ["--mount", f"type=bind,source={source},target=/eval/{target},readonly"]
         sh(
             "docker", "create", "--pull=never", "--name", names["proxy"], "--network", names["network"],
-            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "1g",
             "--user", f"{os.getuid()}:{os.getgid()}", *mounts,
             IMAGE, "python3", "-I", "-u", "/eval/proxy.py", "/eval/config.json",
         )  # fmt: skip
@@ -209,6 +212,9 @@ def stop(run_dir):
     run_dir = Path(run_dir)
     names = json.loads((run_dir / "runner.json").read_text())
     usage = run_dir / "usage.jsonl"
+    state = sh("docker", "inspect", "--format", "{{.State.Running}}", names["proxy"], check=False)
+    if state.stdout.strip() == "false":
+        print("the proxy had already stopped: requests that were open then are missing from the totals", file=sys.stderr)
     sh("docker", "stop", "-t", "1", names["proxy"], check=False)
     logs = sh("docker", "logs", names["proxy"], check=False)
     if logs.returncode == 0:

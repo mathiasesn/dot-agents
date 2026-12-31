@@ -239,7 +239,15 @@ class ProxyGuards(unittest.TestCase):
         self.assertEqual(entry, expected)
 
     def test_the_answer_that_stops_the_phase_says_so(self):
+        def cut(h, body):
+            h.send_response(200)
+            h.send_header("content-type", "application/json")
+            h.send_header("content-length", "99")
+            h.end_headers()
+            h.wfile.write(b"{")
+
         for body, reply in ((msg(), lambda h, body: test_proxy.answer(h, body={})),
+                            (msg(), cut),
                             (msg(stream=True), lambda h, body: test_proxy.sse(h, test_proxy.START))):
             with self.subTest(body=body):
                 self.proxy.up.reply = reply
@@ -310,27 +318,51 @@ class RunnerGuards(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Compose must be installed system-wide"):
             self.start(compose=1)
 
-    def test_start_isolates_the_network_and_keeps_the_key_out(self):
+    @contextlib.contextmanager
+    def phase(self, fail=None, venv=None):
         calls = []
 
         def sh(*cmd, check=True):
             calls.append(cmd)
+            if cmd[1] == fail:
+                raise RuntimeError("no luck")
             out = {"version": "28.3.3", "context": "default", "logs": '{"listening": 8080}'}.get(cmd[1], runner.VERSIONS)
             return SimpleNamespace(stdout=out, stderr="", returncode=0)
 
         with (tempfile.TemporaryDirectory() as parent, mock.patch.dict(os.environ, DOCKER_HOST=""),
-              mock.patch.object(runner, "sh", sh), mock.patch.object(runner, "make_venv"),
+              mock.patch.object(runner, "sh", sh), mock.patch.object(runner, "make_venv", side_effect=venv),
               mock.patch.object(runner.shutil, "which", "/usr/bin/{}".format), mock.patch.object(runner.os, "umask")):
             key, run_dir = Path(parent, "key"), Path(parent, "run")
             key.write_text(KEY)
             key.chmod(0o600)
-            names = runner.start(run_dir, key, "agent", "judge", 1, 1)
+            yield calls, run_dir, lambda: runner.start(run_dir, key, "agent", "judge", 1, 1)
+
+    def test_start_isolates_the_network_and_keeps_the_key_out(self):
+        with self.phase() as (calls, run_dir, start):
+            names = start()
             for path in run_dir.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(KEY, path.read_text())
         create = next(cmd for cmd in calls if cmd[1:3] == ("network", "create") and names["isolated_network"] in cmd)
         gateway = "com.docker.network.bridge.gateway_mode_ipv4=isolated"
         self.assertLessEqual({"--internal", "--ipv6=false", gateway}, set(create))
+        proxy = " ".join(next(cmd for cmd in calls if cmd[1] == "create"))
+        for option in ("--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--memory 1g"):
+            self.assertIn(f" {option} ", proxy)
+
+    def test_a_failed_start_removes_what_it_made(self):
+        with self.phase(fail="start") as (calls, run_dir, start):
+            with self.assertRaisesRegex(RuntimeError, "no luck"):
+                start()
+            names = json.loads((run_dir / "runner.json").read_text())
+        self.assertTrue(any(cmd[1] == "rm" and names["proxy"] in cmd for cmd in calls))
+        for network in (names["isolated_network"], names["network"]):
+            self.assertTrue(any(cmd[1:3] == ("network", "rm") and network in cmd for cmd in calls), network)
+
+    def test_a_failed_venv_says_what_to_do(self):
+        with self.phase(venv=RuntimeError("no luck")) as (_, run_dir, start):
+            with self.assertRaisesRegex(RuntimeError, f"no luck\n{run_dir} is incomplete: delete it"):
+                start()
 
     def test_run_uses_only_the_phase_environment(self):
         env = {"PATH": "/phase/bin", "ANTHROPIC_API_KEY": TOKEN}
@@ -376,6 +408,27 @@ class RunnerGuards(unittest.TestCase):
         self.assertIn("requests=8 refused=2 ", printed.getvalue())
         self.assertIn("3x upstream status 401\n2x token limit\n1x no answer\n1x no usage\n", printed.getvalue())
 
+    def stop(self, running="true", removed=0):
+        def sh(*cmd, check=True):
+            out = {"inspect": running, "context": "default"}.get(cmd[1], "")
+            code = removed if "rm" in cmd else 0
+            return SimpleNamespace(stdout=out + "\n", stderr="in use", returncode=code)
+
+        with (tempfile.TemporaryDirectory() as run_dir, mock.patch.object(runner, "sh", sh),
+              mock.patch.dict(os.environ, DOCKER_HOST=""), contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO()) as printed):
+            Path(run_dir, "runner.json").write_text('{"proxy": "p", "isolated_network": "i", "network": "n"}')
+            runner.stop(run_dir)
+        return printed.getvalue()
+
+    def test_stop_says_what_it_could_not_remove(self):
+        with self.assertRaisesRegex(RuntimeError, "not removed: .*in use"):
+            self.stop(removed=1)
+
+    def test_stop_says_that_the_proxy_was_gone(self):
+        self.assertEqual(self.stop(), "")
+        self.assertIn("had already stopped", self.stop(running="false"))
+
     def test_docker_version(self):
         for version in ("28.0.0", "28.3.3", "29.0.0-rc.1", "100.1"):
             with self.subTest(version=version), self.assertRaises(PastGuards):
@@ -412,13 +465,14 @@ class NetworkGuards(unittest.TestCase):
         self.env.environment_dir = Path("/nonexistent")
         self.env.stop = self.base.stop
 
-    def start(self, *attached, networks=("x-isolated",), **changes):
+    def start(self, *attached, networks=("x-isolated",), later=("x-proxy", "trial"), **changes):
         network = {
             "Name": "x-isolated", "Driver": "bridge", "Internal": True, "EnableIPv6": False,
             "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
             "Containers": {name: {"Name": name} for name in attached}, **changes}
-        self.env._inspect = mock.AsyncMock(side_effect=[network, dict.fromkeys(networks)])
-        self.env._raw_service_container_ids = mock.AsyncMock(return_value=["id"])
+        joined = {"Containers": {name + "-id": {"Name": name} for name in later}}
+        self.env._inspect = mock.AsyncMock(side_effect=[network, dict.fromkeys(networks), joined])
+        self.env._raw_service_container_ids = mock.AsyncMock(return_value=["trial-id"])
         asyncio.run(self.env.start(False))
 
     def test_only_the_proxy_is_attached(self):
@@ -443,6 +497,20 @@ class NetworkGuards(unittest.TestCase):
             with self.subTest(networks=networks), self.assertRaisesRegex(RuntimeError, "not attached to exactly"):
                 self.start("x-proxy", networks=networks)
         self.assertEqual(self.base.stop.call_count, 3)
+
+    def test_no_other_trial_joined_during_the_start(self):
+        for later in (("x-proxy", "trial", "other"), ("trial", "other"), ("trial",)):
+            with self.subTest(later=later), self.assertRaisesRegex(RuntimeError, "another trial joined"):
+                self.start("x-proxy", later=later)
+        self.assertEqual(self.base.stop.call_count, 3)
+
+    def test_a_multi_step_task(self):
+        with tempfile.TemporaryDirectory() as task:
+            self.env.environment_dir = Path(task, "environment")
+            Path(task, "steps").mkdir()
+            with self.assertRaisesRegex(RuntimeError, "multi-step"):
+                self.start("x-proxy")
+        self.base.start.assert_not_called()
 
     def test_a_compose_file_in_the_task(self):
         with tempfile.TemporaryDirectory() as task:
@@ -470,6 +538,8 @@ class NetworkGuards(unittest.TestCase):
         for target in ("/tests", "/tests/"):
             self.upload(target, 0, 0)
             self.assertEqual(self.done, ["restart", "exec", "upload"])
+            clear = self.env._run_docker_compose_command.call_args_list[1].args[0]
+            self.assertEqual(clear, ["exec", "-T", "-u", "root", "main", "rm", "-rf", "/tests"])
         self.upload("/skills")
         self.assertEqual(self.done, ["upload"])
         for codes, error in (((1,), "restart"), ((0, 1), "clear")):
