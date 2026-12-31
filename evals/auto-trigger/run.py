@@ -8,16 +8,24 @@ approval are refused. This uses your Claude subscription, or with --api-key the 
 CI doesn't run it.
 
 Your own settings, instructions, hooks and plugins are left out, and they can change when a skill starts.
+If your environment selects Bedrock, Vertex or Foundry, that provider is used and billed instead, also with --api-key.
+
+Some misses are normal, so a FAIL and exit code 1 don't always mean that something broke. On 2026-12-31, with Claude Code
+2.1.358 and claude-opus-5-6, a skill started in 37 of the 42 sessions where one should, never the wrong one, and in none
+of the 36 where none should. That was before ISSUE.md and PR_BODY.md were left out of the test repo, refused skills
+stopped counting and the reply limit was fixed. A wrong skill, or any skill where none should start, is worth a look.
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,6 +34,9 @@ FIXTURE = ROOT / "skills/show-me/evals/files/exporter"
 SKILLS = {"blast-radius", "diagnose", "how", "show-me", "teach", "why"}
 TURNS = 3
 TIMEOUT = 180
+# What a session started from Claude Code passes on, except your login and provider.
+SESSION_ENV = re.compile(
+    r"CLAUDECODE|CLAUDE_CODE_(?!OAUTH_TOKEN$|USE_(BEDROCK|VERTEX|FOUNDRY)$|SKIP_(BEDROCK|VERTEX|FOUNDRY)_AUTH$)")
 
 # (skill that must start, or None for none of SKILLS, prompt)
 CASES = [
@@ -59,28 +70,37 @@ CASES = [
 
 
 def make_repo(path):
-    shutil.copytree(FIXTURE, path)
+    # These two files describe the bug.
+    shutil.copytree(FIXTURE, path, ignore=shutil.ignore_patterns("ISSUE.md", "PR_BODY.md"))
     shutil.copytree(ROOT / "skills", path / ".claude/skills", ignore=shutil.ignore_patterns("evals", "tests"))
-    git = ["git", "-c", "user.name=eval", "-c", "user.email=eval@example.com", "-c", f"core.hooksPath={os.devnull}"]
+    git = ["git", "-c", "user.name=eval", "-c", "user.email=eval@example.com", "-c", f"core.hooksPath={os.devnull}",
+           "-c", "commit.gpgsign=false"]
     for args in (["init", "-q"], ["add", "exporter", "tests", "README.md"], ["commit", "-qm", "Add the CSV export"]):
         subprocess.run([*git, *args], cwd=path, check=True)
 
 
-def started(event):
-    """The skills that one stream-json event starts."""
-    if event.get("type") != "assistant":
-        return []
-    blocks = event["message"]["content"]
-    return [b["input"].get("skill", "") for b in blocks if b.get("type") == "tool_use" and b["name"] == "Skill"]
+def started(event, calls):
+    """The skill in SKILLS that one stream-json event shows as started, or "". `calls` keeps the open Skill calls."""
+    if event.get("type") not in ("assistant", "user"):
+        return ""
+    for block in event["message"]["content"]:
+        if not isinstance(block, dict):  # plain text
+            continue
+        if block.get("type") == "tool_use" and block["name"] == "Skill":
+            calls[block["id"]] = block["input"].get("skill", "")
+        elif block.get("type") == "tool_result" and not block.get("is_error"):
+            if (name := calls.get(block["tool_use_id"])) in SKILLS:
+                return name
+    return ""
 
 
 def run(prompt, model, api_key):
-    """The name of the first skill that starts, "" for none, or "ERROR: ..."."""
+    """The first of SKILLS that starts, "" for none, or "ERROR: ..."."""
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "exporter"
         make_repo(repo)
-        # A session started from Claude Code passes its own settings on.
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_"))}
+        env = {k: v for k, v in os.environ.items() if not SESSION_ENV.match(k)}
+        env.pop("ANTHROPIC_AUTH_TOKEN", None)  # it would be used before the login and the API key
         if not api_key:
             env.pop("ANTHROPIC_API_KEY", None)  # `claude -p` would bill it even when you are logged in
         command = ["claude", "-p", prompt, "--model", model, "--setting-sources", "project", "--strict-mcp-config",
@@ -89,8 +109,9 @@ def run(prompt, model, api_key):
         process = subprocess.Popen(command, cwd=repo, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True)
         timer = threading.Timer(TIMEOUT, process.kill)
+        deadline = time.monotonic() + TIMEOUT
         timer.start()
-        replies, last = set(), ""
+        replies, calls, last = set(), {}, ""
         try:
             for line in process.stdout:
                 last = line.strip() or last
@@ -98,19 +119,28 @@ def run(prompt, model, api_key):
                     event = json.loads(line)
                 except ValueError:
                     continue
-                if names := started(event):
-                    return names[0]
+                if name := started(event, calls):
+                    return name
                 if event.get("type") == "assistant":
                     replies.add(event["message"]["id"])
                     if len(replies) > TURNS:
                         return ""
                 if event.get("type") == "result":
                     return f"ERROR: {event.get('result')}" if event.get("is_error") else ""
+            if time.monotonic() >= deadline:
+                return f"ERROR: timed out after {TIMEOUT}s"
             return f"ERROR: no result: {last[:200]}"
         finally:
             timer.cancel()
             process.kill()
             process.wait()
+
+
+def outcome(future):
+    try:
+        return future.result()
+    except (OSError, subprocess.CalledProcessError) as error:  # one broken session must not lose the other results
+        return f"ERROR: {error}"
 
 
 def main():
@@ -123,13 +153,17 @@ def main():
     cases = [c for c in CASES if args.only.lower() in c[1].lower()]
     if not cases or args.trials < 1:
         parser.error("nothing to run")
+    if args.api_key and not os.environ.get("ANTHROPIC_API_KEY"):
+        parser.error("--api-key needs ANTHROPIC_API_KEY")
+    if not shutil.which("claude"):
+        parser.error("claude is not on PATH")
 
     with ThreadPoolExecutor(4) as pool:
         runs = [[pool.submit(run, prompt, args.model, args.api_key) for _ in range(args.trials)] for _, prompt in cases]
     failed = 0
     for (want, prompt), futures in zip(cases, runs, strict=True):
-        got = [f.result() for f in futures]
-        good = sum(g == want if want else g not in SKILLS and not g.startswith("ERROR") for g in got)
+        got = [outcome(f) for f in futures]
+        good = got.count(want or "")
         failed += good < len(got)
         mark = "ok  " if good == len(got) else "FAIL"
         print(f"{mark} {good}/{len(got)}  want {want or 'none':8}  got {', '.join(g or '-' for g in got)}  | {prompt}")
