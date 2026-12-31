@@ -25,6 +25,9 @@ check_lint() {
   )
   shellcheck -x -P .githooks .githooks/pre-commit .githooks/pre-push .githooks/commit-msg .githooks/patterns.sh sync.sh "${sh_files[@]}"
 
+  echo "==> mistakes that reviews kept finding"
+  run_py scripts/lint_repo.py
+
   echo "==> manual-only skills"
   # Codex ignores disable-model-invocation, so it needs its own setting.
   for skill_md in skills/*/SKILL.md; do
@@ -122,6 +125,7 @@ check_sync() {
 check_skills() {
   echo "==> unit tests"
   run_py -I scripts/test_verification_changes.py
+  run_py scripts/test_lint_repo.py
   run_py skills/retro/scripts/test_mine_sessions.py
   run_py skills/recall/scripts/test_recall.py
   run_py skills/prs/scripts/test_prs.py
@@ -154,7 +158,7 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
   if command -v uv >/dev/null; then
     # The eval runs orch.py offline, directly and through orch.sh, which can pick another Python.
     # Each Python needs its own build of the dependencies in uv's cache first.
-    uv run -q --no-config --script skills/orchestrate/scripts/orch.py --help >/dev/null
+    uv run -q --script skills/orchestrate/scripts/orch.py --help >/dev/null
     skills/orchestrate/scripts/orch.sh --help >/dev/null
     uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
   else

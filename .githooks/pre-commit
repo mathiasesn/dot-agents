@@ -41,6 +41,7 @@ check() {  # check <path regex> <test file>
     exit 1
   fi
 }
+check '^scripts/(test_)?lint_repo\.py$' scripts/test_lint_repo.py
 check '^skills/prs/scripts/' skills/prs/scripts/test_prs.py
 check '^skills/learn-from-prs/scripts/' skills/learn-from-prs/scripts/test_dump.py
 check '^skills/retro/scripts/' skills/retro/scripts/test_mine_sessions.py
