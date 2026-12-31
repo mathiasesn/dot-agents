@@ -941,6 +941,8 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(out, 'unmodified: passes', "KILLED   app/calc.py: 'a + b'", "SURVIVED app/calc.py: 'a < LIMIT'", 'occurs 2 times', '1 of 3 killed')
     has(orch(tree, 'mutate', str(muts), '--run', 'false', rc=1), 'proves nothing')
     has(calc.read_text(), 'a + b')
+    # test files are not mutated, nor the lines the range left alone
+    has(orch(tree, 'guards', 'HEAD', '--run', 'true'), 'adds no guard or filter')
 
     has(orch(repo, 'finish', base, rc=1), 'already merged')
 
@@ -1514,6 +1516,25 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
         return orch(box, 'mutate', str(muts), *args, rc=rc, **env)
 
     sh("printf 'A = 1\\r\\n' > app/a.py; git commit -qam one; echo linked/ >> .git/info/exclude; mkdir linked; echo L > linked/l.py", box)
+    # guards: each early exit and filter that the range adds, not the old ones, in changed files that still exist
+    start_ = sh('git rev-parse HEAD', box).strip()
+    old_a = (box / 'app/a.py').read_bytes()
+    (box / 'app/gone.py').write_text('def f(x):\n    if x:\n        return 1\n')
+    (box / 'app/g.py').write_text('def old(x):\n    if x:\n        return 0\n    return 1\n')
+    sh('git add app; git commit -qm before', box)
+    before = sh('git rev-parse HEAD', box).strip()
+    (box / 'app/g.py').write_text('def old(x):\n    if x:\n        return 0\n    return 1\n\n\ndef new(xs, é="é"):\n    if é == "é" and (\n            not xs):\n        raise ValueError\n'
+                                 '    if len(xs) > 3:\n        sys.exit(1)\n    if xs:\n        xs = list(xs)\n    return [x for x in xs if x > 1]\n')
+    (box / 'app/test_g.py').write_text('from g import new\nif not new:\n    raise SystemExit(1)\nassert new([1, 2]) == [2]\ntry:\n    new([])\nexcept ValueError:\n    pass\nelse:\n    raise SystemExit(1)\n')
+    sh('git rm -q app/gone.py; git add app; git commit -qm after', box)
+    out = orch(box, 'guards', before, '--run', 'cd app && python3 -B test_g.py', rc=1)
+    has(out, 'KILLED   app/g.py: line 8: guard off: é == "é" and ( not xs)', 'SURVIVED app/g.py: line 11: guard off: len(xs) > 3', 'KILLED   app/g.py: line 15: filter off: x > 1', '2 of 3 killed')
+    (box / 'app/g.py').write_text('def f(:\n')
+    sh('git commit -qam broken', box)
+    has(orch(box, 'guards', before, '--run', 'true', rc=1), 'app/g.py: cannot read its guards')
+    sh(f'git reset -q --hard {start_}', box)
+    assert (box / 'app/a.py').read_bytes() == old_a
+
     m = {'file': 'app/a.py', 'old': 'A = 1', 'new': 'A = 2'}
     check = ['--run', 'cd app && python3 -B test_a.py']
     has(mutate([m], *check), '1 of 1 killed')
