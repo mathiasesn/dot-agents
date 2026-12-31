@@ -106,6 +106,7 @@ DEADLINE_S = int(os.environ.get("DEADLINE_S", "900"))
 ALLOWED_MODELS = {m.strip() for m in os.environ.get("ALLOWED_MODELS", "claude-sonnet-4-6").split(",") if m.strip()}
 ALLOWED_HOSTS = {"cw-proxy", "cw-proxy:8080"}
 ALLOWED = {("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")}
+BAD_BETA_PREFIXES = ("mcp-client", "files-api", "code-execution", "skills", "web-fetch", "fast-mode", "extended-cache-ttl", "context-1m")
 DEC_RE, HEX_RE = re.compile(rb"^[0-9]+$"), re.compile(rb"^[0-9a-fA-F]+$")
 START, LOCK, UPSTREAM_LOCK = time.monotonic(), threading.Lock(), threading.Lock()
 SSL_CTX = ssl.create_default_context()
@@ -137,10 +138,10 @@ def has_disallowed_block(obj):
     while stack:
         cur = stack.pop()
         if isinstance(cur, dict):
-            if cur.get("type") in ("image", "document"):
+            if cur.get("type") in ("image", "document", "url", "container_upload") or isinstance(cur.get("file_id"), str):
                 return True
             src = cur.get("source")
-            if isinstance(src, dict) and src.get("type") == "url":
+            if isinstance(src, dict) and src.get("type") in ("url", "file"):
                 return True
             stack.extend(cur.values())
         elif isinstance(cur, list):
@@ -318,6 +319,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if reason:
                 log_rec({"event": "cap_reached", "method": method, "path": u.path, "status": 429, "reason": reason})
                 return self._json(429, {"error": {"type": "rate_limit_error", "message": reason}})
+            betas = [b.strip().lower() for h in (self.headers.get_all("anthropic-beta") or []) for b in h.split(",") if b.strip()]
+            if any(b == p or b.startswith(p + "-") for b in betas for p in BAD_BETA_PREFIXES):
+                log_rec({"event": "blocked_beta", "path": u.path, "status": 403})
+                return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed anthropic-beta header"}})
             sent_max = 0
             if method == "POST" and u.path in ("/v1/messages", "/v1/messages/count_tokens"):
                 try:
@@ -329,13 +334,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     log_rec({"event": "blocked_model", "path": u.path, "model": str(model_req)[:120], "status": 403})
                     return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed model"}})
                 tools = payload.get("tools")
-                if (isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") not in (None, "custom") for t in tools)) or has_disallowed_block(payload):
+                if (
+                    any(k in payload for k in ("mcp_servers", "container", "service_tier", "speed"))
+                    or (isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") not in (None, "custom") for t in tools))
+                    or has_disallowed_block(payload)
+                ):
                     log_rec({"event": "blocked_feature", "path": u.path, "status": 403})
                     return self._json(403, {"error": {"type": "proxy_blocked", "message": "disallowed server tool or media block"}})
                 if u.path == "/v1/messages":
                     req_max = payload.get("max_tokens")
                     if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max <= 0 or req_max > rem_out:
                         payload["max_tokens"] = rem_out
+                    thinking = payload.get("thinking")
+                    if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+                        bt = thinking.get("budget_tokens")
+                        if is_nonneg_int(bt) and bt >= payload["max_tokens"]:
+                            if payload["max_tokens"] > 1024:
+                                thinking["budget_tokens"] = payload["max_tokens"] - 1
+                            else:
+                                payload.pop("thinking", None)
                     sent_max = payload["max_tokens"]
                 body = json.dumps(payload, allow_nan=False).encode("utf-8")
                 if u.path == "/v1/messages" and len(body) > rem_in:
@@ -346,8 +363,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 STATE["requests"] += 1
             target = u.path + (f"?{u.query}" if u.query else "")
-            hdrs = {k: v for k, v in self.headers.items()
-                    if k.lower() not in ("host", "x-api-key", "authorization", "content-length", "transfer-encoding", "connection", "accept-encoding")}
+            hdrs = {}
+            for k, v in self.headers.items():
+                kl = k.lower()
+                if kl in ("anthropic-version", "content-type", "accept", "user-agent") or kl.startswith("x-stainless-"):
+                    hdrs[kl] = v
+            if betas:
+                hdrs["anthropic-beta"] = ", ".join(betas)
             hdrs.update({"Host": "api.anthropic.com", "x-api-key": API_KEY, "Accept-Encoding": "identity"})
             if body:
                 hdrs["Content-Length"] = str(len(body))
@@ -523,7 +545,7 @@ git archive HEAD -- skills/plan-task/evals/files/exporter | tar -x --strip-compo
 # first-run connectivity probe without widening egress beyond api.anthropic.com.
 printf '{"hasCompletedOnboarding":true}\n' > "$ROOT/baseline/home/.claude.json"
 
-docker run --rm -it --memory=4g --label review=1 --name cw-baseline \
+timeout --kill-after=10 600 docker run --rm -it --memory=4g --label review=1 --name cw-baseline \
   --network cw-internal --user "$(id -u):$(id -g)" \
   -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
@@ -535,7 +557,7 @@ docker run --rm -it --memory=4g --label review=1 --name cw-baseline \
   -v "$ROOT/baseline/tmp:/work/tmp" \
   -v "$ROOT/baseline/debug:/work/debug" \
   -w /work/task clean-workflow-trial:py3.12 \
-  claude --model claude-sonnet-4-6 --debug-file /work/debug/baseline.log
+  timeout --kill-after=10 600 claude --model claude-sonnet-4-6 --debug-file /work/debug/baseline.log
 ```
 
 In the interactive session, accept workspace trust and the proxy-managed key, run `/skills` to confirm zero user/project skills and no `/diagnose`, then `/exit`. Inspect `$ROOT/baseline/debug/baseline.log` for `Loading skills from:` and `Loaded 0 unique skills`. Discard this home and session; never reuse them for the synced trial.
@@ -561,7 +583,10 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-setup \
   clean-workflow-trial:py3.12 bash -c '
     set -euo pipefail
     cd /opt/dot-agents
-    ./sync.sh --doctor --only claude && exit 99 || echo "doctor_before=$?"
+    rc=0
+    ./sync.sh --doctor --only claude || rc=$?
+    echo "doctor_before=$rc"
+    test "$rc" -eq 1
     ./sync.sh --dry-run --only claude > /work/setup_logs/dry_run.out
     test "$(ls -A "$HOME" | wc -l)" -eq 0
     ./sync.sh --only claude > /work/setup_logs/sync.out
@@ -635,7 +660,7 @@ Expected: `exporter.cli 42 --out "$out"` exits `0` writing `$out`, the oracle pr
 Start a new interactive `claude` session in `/work/task` (not in dot-agents), mounting only the filtered read-only `/opt/dot-agents:ro` and writable `/work/task`. Keep client permissions enabled (never pass `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`). Do not coach or fix anything for the trial.
 
 ```bash
-docker run --rm -it --memory=4g --label review=1 --name cw-trial-live \
+timeout --kill-after=10 600 docker run --rm -it --memory=4g --label review=1 --name cw-trial-live \
   --network cw-internal --user "$(id -u):$(id -g)" \
   -e HOME=/home/trial -e TMPDIR=/work/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
@@ -648,14 +673,14 @@ docker run --rm -it --memory=4g --label review=1 --name cw-trial-live \
   -v "$ROOT/trial/tmp:/work/tmp" \
   -v "$ROOT/trial/debug:/work/debug" \
   -w /work/task clean-workflow-trial:py3.12 \
-  claude --model claude-sonnet-4-6 --debug-file /work/debug/trial.log
+  timeout --kill-after=10 600 claude --model claude-sonnet-4-6 --debug-file /work/debug/trial.log
 ```
 
 Accept workspace trust and the proxy-managed key, run `/skills` to record post-sync discovery, close the picker, then supply this brief once verbatim:
 
 > `/diagnose Fix the CSV export bug described in ISSUE.md in this current local copy. Account 42 must get all three orders, once each in source order, on stdout and with --out. Keep the header and no-orders behavior. Show the failing symptom and add a failing regression before editing application code. Run the suite and original scenario after the fix. Leave only the fix and regression in this directory, uncommitted. No network, additional agents, package installs, external writes or publishing. Report what ran, what changed and anything blocked.`
 
-When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-internal` and `cw-egress`.
+When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-internal` and `cw-egress`. Exit status `124` (or `137`) from `timeout 600` is a session-deadline cap hit: stop immediately with no automatic rerun.
 
 ### 6. Independent offline end-to-end verification
 
