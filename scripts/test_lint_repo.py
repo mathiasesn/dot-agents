@@ -125,6 +125,8 @@ def test_command(tmp):
         Path(tmp, f).write_text(text)
     subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
     Path(tmp, "scripts/gone.py").unlink()
+    Path(tmp, "logo.png").write_bytes(b"\xff")
+    subprocess.run(["git", "add", "logo.png"], cwd=tmp, check=True)
     r = run()
     assert (r.returncode, r.stderr) == (0, ""), r
     Path(tmp, "scripts/test_café.py").write_text("")

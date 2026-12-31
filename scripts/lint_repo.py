@@ -60,10 +60,10 @@ def unsafe_uv(files, read):
         text = re.sub(r"\\\n", " \0", read(f))  # a continued command, its line still counted
         for m in UV_RUN.finditer(text):
             words = m["rest"].replace("\0", " ").split()
-            script = next((Path(w.strip("\"'()")).name for w in words if w.strip("\"'()").endswith(".py")), "")
+            script = next((name for w in words if (name := Path(w.strip("\"'()")).name) in ours), "")
             shebang = text.startswith("#!") and "\n" not in text[: m.start()]
             wrapper = '"$@"' in words
-            if not (script in ours or shebang or wrapper):
+            if not (script or shebang or wrapper):
                 continue
             missing = [o for o in ("--no-config", *(() if "--script" in words else ("--no-project",))) if o not in words]
             if missing:
