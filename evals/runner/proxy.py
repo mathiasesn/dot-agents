@@ -23,6 +23,7 @@ BLOCKS = ("text", "image", "document", "search_result", "thinking", "redacted_th
 KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 HIDDEN = "[redacted]"
 TIMEOUT = 600  # seconds; slow model answers
+IN_FLIGHT = 4  # billed requests at once: their input is counted only when they are answered
 
 
 class Refused(Exception):
@@ -112,7 +113,7 @@ class Proxy(ThreadingHTTPServer):
         self.token = config["token"].encode()
         self.models = config["models"]
         self.max_requests, self.max_tokens = config["max_requests"], config["max_tokens"]
-        self.forwarded = self.used = self.reserved = 0
+        self.forwarded = self.used = self.reserved = self.in_flight = 0
         self.stopped = False
         self.lock = threading.Lock()
         super().__init__((config["listen_host"], config["listen_port"]), Handler)
@@ -125,13 +126,17 @@ class Proxy(ThreadingHTTPServer):
                 raise Refused(429, "request limit")
             if self.used + self.reserved + reserve > self.max_tokens:
                 raise Refused(429, "token limit")
+            if reserve and self.in_flight >= IN_FLIGHT:
+                raise Refused(429, "too many requests at once")
             self.forwarded += 1
             self.reserved += reserve
+            self.in_flight += reserve > 0
 
-    def settle(self, reserve, usage, missing):
+    def settle(self, reserve, spent, missing):
         with self.lock:
             self.reserved -= reserve
-            self.used += sum(usage.values())
+            self.in_flight -= reserve > 0
+            self.used += spent
             self.stopped = self.stopped or missing
 
     def log(self, status, model, usage=None, reason=None):
@@ -219,7 +224,10 @@ class Handler(BaseHTTPRequestHandler):
                    if (values := self.headers.get_all(name))}
         connection = self.server.connect(self.server.upstream, timeout=TIMEOUT)
         status, data, streamed, back, start, deltas = None, None, False, {}, None, []
+        sent = False
         try:
+            connection.connect()
+            sent = True
             connection.request("POST", self.path, payload, {**headers, "x-api-key": self.server.key})
             response = connection.getresponse()
             status = response.status
@@ -258,7 +266,9 @@ class Handler(BaseHTTPRequestHandler):
             elif deltas and isinstance(deltas[-1], dict) and deltas[-1].get("output_tokens") is not None:
                 usage = total(start, *deltas)
         # Settled and logged before the answer is complete, so the client's next request sees it.
-        self.server.settle(reserve, usage or {}, missing=billed and status == 200 and not usage)
+        # A request without any answer may still be billed, so it costs what it reserved.
+        spent = sum(usage.values()) if usage else reserve if sent and status is None else 0
+        self.server.settle(reserve, spent, missing=billed and status == 200 and not usage)
         if streamed:
             self.server.log(status, model, usage)
         elif data is None:

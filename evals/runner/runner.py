@@ -59,10 +59,13 @@ def make_venv(venv):
 
 
 def remove(names):
-    """Remove our container and networks by name. Returns what Docker would not remove."""
+    """Remove our containers and networks. Returns what Docker would not remove."""
     errors = []
+    # A killed run leaves its trial container on this phase's own network.
+    attached = ("network", "inspect", "--format", "{{range $id, $_ := .Containers}}{{$id}} {{end}}")
+    trials = sh("docker", *attached, names["isolated_network"], check=False).stdout.split()
     for args in (
-        ("rm", "-f", names["proxy"]),
+        ("rm", "-f", "-v", names["proxy"], *trials),
         ("network", "rm", "-f", names["isolated_network"]),
         ("network", "rm", "-f", names["network"]),
     ):

@@ -45,8 +45,12 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
                 f"network {self._network} is not isolated: it must be an internal bridge with "
                 "gateway_mode_ipv4=isolated and no IPv6"
             )
-        if len(net.get("Containers") or {}) != 1:
-            raise RuntimeError("only the proxy may be on the network when a trial starts: use --n-concurrent 1")
+        attached = sorted(container["Name"] for container in (net.get("Containers") or {}).values())
+        if len(attached) != 1:
+            raise RuntimeError(
+                f"only the proxy may be on the network when a trial starts, but found {attached}: another trial is "
+                "running, or a killed run left it behind. runner.py stop removes leftovers; then start a new phase"
+            )
         await super().start(force_build)
         try:
             containers = await self._raw_service_container_ids("main")

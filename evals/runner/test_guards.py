@@ -2,8 +2,10 @@
 Run: python3 evals/runner/test_guards.py"""
 
 import os
+import socket
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -100,6 +102,38 @@ class ProxyGuards(unittest.TestCase):
             self.refused(400, msg(context_management=value))
 
 
+    def test_requests_at_once(self):
+        proxy = self.proxy
+        proxy.up.reply = proxy.held
+        proxy.start()
+        with ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(proxy.send, msg(system="HOLD")) for _ in range(4)]
+            try:
+                self.assertTrue(all(proxy.arrived.acquire(timeout=5) for _ in jobs))
+                proxy.refused(429)
+                proxy.ok(path="/v1/messages/count_tokens")
+            finally:
+                proxy.release.set()
+            self.assertEqual([job.result()[0] for job in jobs], [200] * 4)
+        self.assertEqual([proxy.line()["status"] for _ in jobs], [200] * 4)
+        proxy.ok()
+
+    def test_a_lost_answer_costs_its_reservation(self):
+        self.proxy.up.reply = lambda h, body: None  # closes the connection without a status line
+        self.proxy.start(max_tokens=300)
+        self.assertEqual(self.proxy.post(path="/v1/messages/count_tokens")[0], 502)
+        for _ in range(3):
+            self.assertEqual(self.proxy.post(msg(max_tokens=100))[0], 502)
+        self.proxy.refused(429, msg(max_tokens=1))
+
+    def test_a_failed_connection_costs_nothing(self):
+        with socket.create_server(("127.0.0.1", 0)) as unused:
+            port = unused.getsockname()[1]
+        self.proxy.start(max_tokens=100, upstream=f"http://127.0.0.1:{port}")
+        for _ in range(2):
+            self.assertEqual(self.proxy.post(msg(max_tokens=100))[0], 502)
+
+
 class PastGuards(Exception):
     pass
 
@@ -122,6 +156,18 @@ class RunnerGuards(unittest.TestCase):
                 runner.start(run_dir, key.name, "agent", "judge", 1, 1)
             finally:
                 self.assertFalse(run_dir.exists())
+
+    def test_leftover_trials_are_removed(self):
+        calls = []
+
+        def sh(*cmd, check=True):
+            calls.append(cmd)
+            return SimpleNamespace(stdout="id1 id2 \n" if "inspect" in cmd else "", stderr="", returncode=0)
+
+        with mock.patch.object(runner, "sh", sh):
+            self.assertEqual(runner.remove({"proxy": "p", "isolated_network": "i", "network": "n"}), [])
+        self.assertEqual((calls[0][1:3], calls[0][-1]), (("network", "inspect"), "i"))
+        self.assertEqual(calls[1], ("docker", "rm", "-f", "-v", "p", "id1", "id2"))
 
     def test_docker_version(self):
         for version in ("28.0.0", "28.3.3", "29.0.0-rc.1", "100.1"):
