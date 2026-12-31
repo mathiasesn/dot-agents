@@ -130,7 +130,16 @@ Skip this in draft mode: a new check doesn't belong in someone else's PR. In fix
 jq -rR 'fromjson? | select((.repo // "" | split("/") | last) == "<repo>" and .decision == "applied") | [.target, .title] | @tsv' ~/.claude/review-log.jsonl | grep -iE '<word>|<word>'
 ```
 
-It is a repeat only when the same mistake was accepted on another target. The same category is not enough, and a branch and the PR opened from it are one target. If a type, lint rule, test or CI step could catch it, end your reply with one line: `Repeat: <mistake>, also in <earlier targets>. Want me to run /correct on it, on its own branch?` Otherwise say nothing about repeats. Offer one mistake per run, the one with the most targets, and never start `/correct` without a yes. On a yes, read `~/.claude/skills/correct/SKILL.md` and follow it with this mistake as its source, on a new branch from the default branch, so the check gets its own PR.
+It is a repeat only when the same mistake was accepted on another target. The same category is not enough, and a branch and the PR opened from it are one target. If a type, lint rule, test or CI step could catch it, end your reply with an offer that lists every repeat, the one with the most targets first:
+
+```text
+Repeats:
+1. <mistake>, also in <earlier targets>
+2. <mistake>, also in <earlier targets>
+Want me to run /correct on all of them, or only some, on a new branch?
+```
+
+Findings with the same mistake are one repeat. Without repeats, say nothing about them. Never start `/correct` without a yes. On a yes, read `~/.claude/skills/correct/SKILL.md` and follow it with the chosen mistakes as its source, on a new branch from the default branch, so the checks get their own PR.
 
 ## Draft mode
 
