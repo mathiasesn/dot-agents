@@ -629,15 +629,12 @@ if stop_sig:
         frozen = self.read_only()
         record("abort_entry", after_first=after_first, frozen=frozen)
         if after_first and frozen:
-            attempt_frozen = self.read_only()
-            record("second_signal_attempt", frozen=attempt_frozen)
-            if attempt_frozen:
-                try:
-                    os.kill(os.getpid(), stop_sig)
-                except OSError as error:
-                    record("second_signal_error", error=str(error))
-                    raise
-                record("second_signal_continued")
+            record("second_signal_attempt")
+            try:
+                os.kill(os.getpid(), stop_sig)
+            except OSError as error:
+                record("second_signal_error", error=str(error))
+                raise
         return real_abort(self, *args, **kwargs)
     Site.abort = traced_abort
 sys.argv = ["snap", str(root)]
@@ -686,7 +683,6 @@ for stop, twice in [(s, t) for s in (signal.SIGINT, signal.SIGTERM) for t in (Fa
             assert not errors, f"second signal send failed: {errors[0].get('error', 'unknown')}"
             attempts = [e for e in events if e.get("event") == "second_signal_attempt"]
             assert attempts, "cleanup exercise: second signal not attempted"
-            assert attempts[0].get("frozen") is True, "cleanup exercise: shop was not read-only before second signal"
         clean(root)
         copied = len(copied_file.read_text(encoding="utf-8"))
         assert copied < 200, f"copied {copied} of 400 tables before it stopped"
