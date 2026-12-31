@@ -598,7 +598,7 @@ FROZEN_SITE = {
     "stopping the script leaves the shop writable": SNAP
     + """
 CHILD = '''
-import json, os, runpy, signal, sys, threading, time
+import concurrent.futures, json, os, runpy, signal, sys, threading, time
 from pathlib import Path
 from snap.site import Site
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -614,28 +614,38 @@ def slow(self, *args, **kwargs):
             log.write("x")
 Site.copy = slow
 if stop_sig:
-    real_abort, fired = Site.abort, [False]
+    real_abort = Site.abort
+    real_shutdown = concurrent.futures.ThreadPoolExecutor.shutdown
+    fired = {"shutdown": False, "abort": False}
     def record(event, **fields):
         with abort_lock:
             with (root / "trace.jsonl").open("a", encoding="utf-8") as log:
                 print(json.dumps({"event": event, **fields}), file=log, flush=True)
-    def traced_abort(self, *args, **kwargs):
+    def exercise(hook, read_frozen, after_first):
         with abort_lock:
-            first_entry = not fired[0]
-            fired[0] = True
+            first_entry = not fired[hook] and not (hook == "shutdown" and fired["abort"])
+            if first_entry:
+                fired[hook] = True
         if not first_entry:
-            return real_abort(self, *args, **kwargs)
-        after_first = (root / "first_sent").exists()
-        frozen = self.read_only()
-        record("abort_entry", after_first=after_first, frozen=frozen)
+            return
+        frozen = read_frozen()
+        record("cleanup_entry", hook=hook, after_first=after_first, frozen=frozen)
         if after_first and frozen:
-            record("second_signal_attempt")
+            record("second_signal_attempt", hook=hook)
             try:
                 os.kill(os.getpid(), stop_sig)
             except OSError as error:
-                record("second_signal_error", error=str(error))
+                record("second_signal_error", hook=hook, error=str(error))
                 raise
+    def traced_shutdown(self, *args, **kwargs):
+        after_first = (root / "first_sent").exists()
+        if after_first:
+            exercise("shutdown", lambda: Site(root).read_only(), after_first)
+        return real_shutdown(self, *args, **kwargs)
+    def traced_abort(self, *args, **kwargs):
+        exercise("abort", self.read_only, (root / "first_sent").exists())
         return real_abort(self, *args, **kwargs)
+    concurrent.futures.ThreadPoolExecutor.shutdown = traced_shutdown
     Site.abort = traced_abort
 sys.argv = ["snap", str(root)]
 runpy.run_module("snap", run_name="__main__")
@@ -675,10 +685,10 @@ for stop, twice in [(s, t) for s in (signal.SIGINT, signal.SIGTERM) for t in (Fa
                 if trace_file.exists()
                 else []
             )
-            entries = [e for e in events if e.get("event") == "abort_entry"]
-            assert entries, "cleanup exercise: Site.abort not entered"
-            assert entries[0].get("after_first") is True, "cleanup exercise: Site.abort entered before first signal"
-            assert entries[0].get("frozen") is True, "cleanup exercise: shop was not read-only before second signal"
+            entries = [e for e in events if e.get("event") == "cleanup_entry"]
+            assert entries, "cleanup exercise: cleanup hook not entered"
+            assert all(e.get("after_first") is True for e in entries), "cleanup exercise: cleanup entered before first signal"
+            assert all(e.get("frozen") is True for e in entries), "cleanup exercise: shop was not read-only before second signal"
             errors = [e for e in events if e.get("event") == "second_signal_error"]
             assert not errors, f"second signal send failed: {errors[0].get('error', 'unknown')}"
             attempts = [e for e in events if e.get("event") == "second_signal_attempt"]
