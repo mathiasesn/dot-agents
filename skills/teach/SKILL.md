@@ -5,7 +5,6 @@ argument-hint: "<what to understand>"
 metadata:
   author: mathias
   tags: [explanation, code-walkthrough, diagram]
-disable-model-invocation: true
 ---
 
 # Teach

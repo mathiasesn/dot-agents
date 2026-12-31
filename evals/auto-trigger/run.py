@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "skills/show-me/evals/files/exporter"
-SKILLS = {"diagnose", "how", "why", "show-me"}
+SKILLS = {"blast-radius", "diagnose", "how", "show-me", "teach", "why"}
 TURNS = 3
 TIMEOUT = 180
 
@@ -34,6 +34,11 @@ CASES = [
     ("diagnose", "Exports took a second last week and now they take a minute. What happened?"),
     ("how", "How does an export request get from the command line to the data?"),
     ("how", "Where should retry logic for fetch_rows live?"),
+    ("how", "Walk me through the export code before I change it."),
+    ("teach", "Teach me how the export works, I'm new to this code."),
+    ("teach", "Help me really understand why export_endpoint is built the way it is."),
+    ("blast-radius", "What could break if fetch_rows returns a generator instead of a list?"),
+    ("blast-radius", "I want to add a field to FIELDS. It looks harmless but I don't trust it. What's the blast radius?"),
     ("why", "Why did we pick CSV over JSON for the export?"),
     ("why", "Why does the endpoint return 404 instead of an empty file? Was that a deliberate decision?"),
     ("show-me", "Draw the export flow for me."),
@@ -46,6 +51,9 @@ CASES = [
     (None, "Show me the last three commits."),
     (None, "Show me the contents of db.py."),
     (None, "How do I run the tests?"),
+    (None, "Explain how export_endpoint works."),  # ten lines: a plain answer is enough
+    (None, "Which files import fetch_rows?"),
+    (None, "Explain what rows[:-1] does in Python."),
     (None, "Why is a tuple hashable in Python but a list isn't?"),
 ]
 

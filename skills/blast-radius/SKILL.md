@@ -2,7 +2,6 @@
 name: blast-radius
 description: "Use for 'blast radius of X', 'what could this break', or a small diff you don't trust. Finds what a change could break beyond the diff, and proves the one fact that makes it safe by running real code."
 argument-hint: "[PR, commit range, or symbol; default: the current branch]"
-disable-model-invocation: true
 ---
 
 # Blast radius

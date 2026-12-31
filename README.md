@@ -87,8 +87,8 @@ can't be reproduced is listed as unverified, never dressed up as fact. The revie
 | "I'm going to bed, finish this" | [`/overnight`](skills/overnight/SKILL.md) |
 | "The agent did it AGAIN" | [`/correct`](skills/correct/SKILL.md) |
 
-You rarely need to type `/diagnose`, `/how`, `/why` or `/show-me`: ask in plain words and the agent can start
-them itself. Most of the others wait for you to type them.
+You rarely need to type `/diagnose`, `/how`, `/why`, `/show-me`, `/teach` or `/blast-radius`: ask in plain words
+and the agent can start them itself. Most of the others wait for you to type them.
 
 <details>
 <summary><b>🛠️ All skills</b></summary>
