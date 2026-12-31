@@ -46,7 +46,7 @@ def gh(*args):
 
 def git(*args, check=True):
     # User settings that change what log, grep and diff print
-    plain = ('log.showSignature=false', 'diff.relative=false', 'color.ui=false', 'color.grep=false')
+    plain = ('core.quotePath=false', 'log.showSignature=false', 'diff.relative=false', 'color.ui=false', 'color.grep=false')
     return run('git', '-c', 'core.hooksPath=/dev/null', *(a for s in plain for a in ('-c', s)), *args, check=check)
 
 

@@ -33,8 +33,8 @@ run_py() {
     without_git_env python3 "$@"
   fi
 }
-staged_all=$(git diff --cached --name-only)
-staged=$(git diff --cached --name-only --diff-filter=ACMR)
+staged_all=$(git -c core.quotePath=false diff --cached --name-only)
+staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
 check() {  # check <path regex> <test file>
   if grep -qE "$1" <<<"$staged_all" && ! run_py "$2" >/dev/null; then
     echo "ERROR: $2 failed" >&2

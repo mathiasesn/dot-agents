@@ -1108,7 +1108,7 @@ def finish(a):
 
     if not files:
         bad.append(f'no file differs from {base}: is this branch already merged, or the wrong base?')
-    m = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, 'HEAD')
+    m = run('git', '-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, 'HEAD')
     if m.returncode:
         bad.append('conflicts with the base: ' + ', '.join(m.stdout.split('\n')[1:]).strip(', '))
     for s, p in changed():
@@ -1131,7 +1131,7 @@ def finish(a):
             if run('git', 'fetch', '-q', 'origin', f"pull/{p['number']}/head").returncode:
                 state = 'NOT CHECKED: fetch failed'
             else:
-                t = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'FETCH_HEAD', 'HEAD')
+                t = run('git', '-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'FETCH_HEAD', 'HEAD')
                 state = 'merges cleanly' if t.returncode == 0 else 'CONFLICTS in ' + ', '.join(t.stdout.strip().split('\n')[1:][:5])
             print(f"  #{p['number']} {p['title'][:70]} | {', '.join(both[:4])}{f' (+{len(both) - 4})' if len(both) > 4 else ''} | {state}"
                   + ('' if p['mine'] else f" | {'OWNER NOT CHECKED' if p['mine'] is None else 'NOT YOURS'} (by {author(p)}): read its diff, do not run its code"))

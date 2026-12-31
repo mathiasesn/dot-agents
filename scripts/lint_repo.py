@@ -4,6 +4,7 @@
 - A test file that check.sh, or for a skill's own scripts the pre-commit hook, never runs.
 - `uv run` of one of our scripts without --no-config: uv then reads the uv.toml of the current folder, which can be a
   pull request's checkout. Without --script it needs --no-project too, for that folder's pyproject.toml and .venv.
+- git file lists read without -z or core.quotePath=false: git prints café.txt as "caf\\303\\251.txt".
 
 Exit 1: something to fix. Exit 2: the lint could not look.
 """
@@ -17,6 +18,8 @@ TEST = re.compile(r"(^|/)(test_[^/]+\.py|check_cases\.py|[^/]+-harness\.mjs)$")
 # Tests that can't run on a developer's machine or in CI, with the reason.
 BY_HAND = {"skills/address-review/evals/test_post.py": "needs the fresh offline sandbox that EVAL.md describes"}
 UV_RUN = re.compile(r"\buv run\b(?P<rest>[^\n`|;&]*)")
+LISTS = re.compile(r"--name-only|--name-status|\bls-files\b|\bls-tree\b|\bstatus\b.*--porcelain")
+SAFE_LIST = re.compile(r"core\.quotePath=false|(?<![\w-])-z\b|-coz\b|--error-unmatch")
 
 
 def tracked():
@@ -65,11 +68,34 @@ def unsafe_uv(files, read):
     return found
 
 
+def quoted_names(files, read):
+    found = []
+    sets_it = re.compile(r"['\"]core\.quotePath=false['\"]")
+    for f in files:
+        if TEST.search(f) or f.startswith("evals/") or "/evals/" in f or f == "scripts/lint_repo.py":
+            continue
+        if not (f.endswith((".py", ".sh")) or f.startswith(".githooks/")):
+            continue
+        text = read(f)
+        # A git() helper that always sets it, here or in a script of ours that this one imports, covers its calls, not a direct run("git", ...).
+        imported = set(re.findall(r"^(?:from|import) (\w+)", text, re.MULTILINE))
+        helper = f.endswith(".py") and any(sets_it.search(read(x)) for x in files if x == f or x.endswith(".py") and Path(x).stem in imported)
+        for n, line in enumerate(text.splitlines(), 1):
+            if not LISTS.search(line) or SAFE_LIST.search(line) or line.lstrip().startswith("#") or "# names not read" in line:
+                continue
+            if f.endswith(".py") and not re.search(r"['\"](--name-only|--name-status|ls-files|ls-tree|status)['\"]", line):
+                continue  # text, not a call
+            if helper and not re.search(r"\brun\(['\"]git['\"]", line):
+                continue
+            found.append(f"{f}:{n}: git quotes names like café.txt here. Use -z, or -c core.quotePath=false (\"# names not read\" when only emptiness counts)")
+    return found
+
+
 def main():
     try:
         files = tracked()
         texts = {f: Path(f).read_text(encoding="utf-8") for f in files if f.endswith((".md", ".py", ".sh", ".js", ".mjs", ".yml")) or f.startswith(".githooks/")}
-        found = [x for rule in (unrun_tests, unsafe_uv) for x in rule(files, texts.__getitem__)]
+        found = [x for rule in (unrun_tests, unsafe_uv, quoted_names) for x in rule(files, texts.__getitem__)]
     except (OSError, UnicodeDecodeError, KeyError, subprocess.CalledProcessError) as e:
         print(f"ERROR: lint_repo.py could not look: {e!r}", file=sys.stderr)
         return 2

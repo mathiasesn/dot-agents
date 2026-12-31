@@ -54,6 +54,37 @@ def test_unsafe_uv():
     assert lint(lint_repo.unsafe_uv, ours | {"notes.txt": "uv run a.py", "test_a.py": "uv run a.py"}) == []
 
 
+def test_quoted_names():
+    for path, text in (
+        (".githooks/pre-commit", "staged=$(git diff --cached --name-only)"),
+        ("a.sh", "git ls-files | while read -r f; do :; done"),
+        ("a.sh", "git status --porcelain"),
+        ("a.py", "run('git', 'diff', '--name-status', x)"),
+        ("a.py", 'subprocess.run(["git", "ls-tree", "HEAD"])'),
+        ("a.py", "GIT = ['-c', 'core.quotePath=false']\nrun('git', 'ls-files')"),  # not through the helper
+    ):
+        found = lint(lint_repo.quoted_names, {path: text})
+        assert len(found) == 1 and found[0].startswith(f"{path}:{text.count(chr(10)) + 1}: "), (text, found)
+    for path, text in (
+        (".githooks/pre-commit", "git diff --cached --name-only -z | tr '\\0' '\\n'"),
+        ("a.sh", "git -c core.quotePath=false diff --name-only"),
+        ("a.sh", "git ls-files -coz --exclude-standard"),
+        ("a.sh", "git ls-files --error-unmatch x"),
+        ("a.sh", "# git diff --name-only"),
+        ("a.sh", "[ -z \"$(git status --porcelain)\" ] # names not read"),
+        ("a.py", "print('see git ls-files')"),
+        ("a.py", "GIT = ['-c', 'core.quotePath=false']\ngit('ls-files')"),
+        ("notes.md", "git diff --name-only"),
+        ("test_a.py", "git('ls-files')"),
+        ("evals/x/grader.py", "git('ls-files')"),
+        ("skills/a/evals/grade.py", "git('ls-files')"),
+    ):
+        assert lint(lint_repo.quoted_names, {path: text}) == [], text
+    helper = {"skills/b/scripts/shared.py": "def git(*a): run('git', '-c', 'core.quotePath=false', *a)"}
+    assert lint(lint_repo.quoted_names, helper | {"skills/a/scripts/a.py": "from shared import git\ngit('ls-files')"}) == []
+    assert len(lint(lint_repo.quoted_names, helper | {"skills/a/scripts/a.py": "git('ls-files')"})) == 1
+
+
 def test_command(tmp):
     """The exit codes, on a repo with a name git would quote."""
     def run():
