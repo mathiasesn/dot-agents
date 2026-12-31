@@ -85,6 +85,34 @@ def test_quoted_names():
     assert len(lint(lint_repo.quoted_names, helper | {"skills/a/scripts/a.py": "git('ls-files')"})) == 1
 
 
+def test_old_python(tmp):
+    def load(**files):
+        for name, text in files.items():
+            Path(tmp, f"{name}.py").write_text(text)
+        return lint(lint_repo.old_python, {f"{name}.py": text for name, text in files.items()})
+
+    os.chdir(tmp)
+    assert load(ok="import sys\nif __name__ == '__main__':\n    sys.exit(3)\n", helper="", user="import helper\n") == []
+    for text, why in (
+        ("from datetime import UTC\n", "UTC"),
+        ("import tomllib\n", "tomllib"),
+        ("def f(x: int | None): pass\n", "TypeError"),
+        ("match 1:\n    case 1: pass\n", "SyntaxError"),
+    ):
+        (found,) = load(new=text)
+        assert found.startswith("new.py: does not load on Python 3.9") and why in found, found
+    # uv picks the Python for these
+    assert load(ok="", new="#!/usr/bin/env -S uv run --no-config --script\nimport tomllib\n") == []
+    assert lint(lint_repo.old_python, {"ok.py": "", "evals/x/a.py": "", "skills/a/evals/b.py": "", "test_a.py": ""}) == []
+    assert "file filter" in lint(lint_repo.old_python, {"a.sh": ""})[0]
+    path = os.environ["PATH"]
+    try:
+        os.environ["PATH"] = tmp
+        assert "is not installed" in lint(lint_repo.old_python, {"ok.py": ""})[0]
+    finally:
+        os.environ["PATH"] = path
+
+
 def test_command(tmp):
     """The exit codes, on a repo with a name git would quote."""
     def run():

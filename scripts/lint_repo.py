@@ -5,14 +5,17 @@
 - `uv run` of one of our scripts without --no-config: uv then reads the uv.toml of the current folder, which can be a
   pull request's checkout. Without --script it needs --no-project too, for that folder's pyproject.toml and .venv.
 - git file lists read without -z or core.quotePath=false: git prints café.txt as "caf\\303\\251.txt".
+- A script that is started with plain python3 but doesn't load on Python 3.9, the oldest python3 our machines have.
 
 Exit 1: something to fix. Exit 2: the lint could not look.
 """
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+OLDEST = "3.9"
 FIXTURES = re.compile(r"^skills/[^/]+/evals/files/|^evals/[^/]+/files/")
 TEST = re.compile(r"(^|/)(test_[^/]+\.py|check_cases\.py|[^/]+-harness\.mjs)$")
 # Tests that can't run on a developer's machine or in CI, with the reason.
@@ -20,6 +23,7 @@ BY_HAND = {"skills/address-review/evals/test_post.py": "needs the fresh offline 
 UV_RUN = re.compile(r"\buv run\b(?P<rest>[^\n`|;&]*)")
 LISTS = re.compile(r"--name-only|--name-status|\bls-files\b|\bls-tree\b|\bstatus\b.*--porcelain")
 SAFE_LIST = re.compile(r"core\.quotePath=false|(?<![\w-])-z\b|-coz\b|--error-unmatch")
+LOAD = "import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name='loaded')"
 
 
 def tracked():
@@ -91,11 +95,34 @@ def quoted_names(files, read):
     return found
 
 
+def old_python(files, read):
+    scripts = [
+        f for f in files
+        if f.endswith(".py") and not TEST.search(f) and not re.match(r"evals/|.*/evals/", f)
+        and not re.match(r"#!.*\buv run\b", read(f))
+    ]
+    if not scripts:
+        return ["no script to load on Python " + OLDEST + ": is the file filter wrong?"]
+    python = shutil.which("python" + OLDEST)
+    if not python and shutil.which("uv"):
+        r = subprocess.run(["uv", "python", "find", "--no-config", "--no-project", OLDEST], capture_output=True, text=True, check=False)
+        python = r.stdout.strip() if r.returncode == 0 else None
+    if not python:
+        return [f"Python {OLDEST} is not installed, so no script was loaded on it: uv python install {OLDEST}"]
+    found = []
+    for f in scripts:
+        r = subprocess.run([python, "-B", "-c", LOAD, str(Path(f).parent), f], capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            why = (r.stderr.strip().splitlines() or ["no output"])[-1]
+            found.append(f"{f}: does not load on Python {OLDEST}, which plain python3 still is on some machines: {why}")
+    return found
+
+
 def main():
     try:
         files = tracked()
         texts = {f: Path(f).read_text(encoding="utf-8") for f in files if f.endswith((".md", ".py", ".sh", ".js", ".mjs", ".yml")) or f.startswith(".githooks/")}
-        found = [x for rule in (unrun_tests, unsafe_uv, quoted_names) for x in rule(files, texts.__getitem__)]
+        found = [x for rule in (unrun_tests, unsafe_uv, quoted_names, old_python) for x in rule(files, texts.__getitem__)]
     except (OSError, UnicodeDecodeError, KeyError, subprocess.CalledProcessError) as e:
         print(f"ERROR: lint_repo.py could not look: {e!r}", file=sys.stderr)
         return 2
