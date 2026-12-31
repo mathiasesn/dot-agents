@@ -110,7 +110,9 @@ class ProxyGuards(unittest.TestCase):
             jobs = [pool.submit(proxy.send, msg(system="HOLD")) for _ in range(4)]
             try:
                 self.assertTrue(all(proxy.arrived.acquire(timeout=5) for _ in jobs))
-                proxy.refused(429)
+                status, headers, _, entry = proxy.post()
+                self.assertEqual((status, headers["retry-after"]), (429, "20"), entry)
+                self.assertEqual(len(proxy.up.seen), 4)
                 proxy.ok(path="/v1/messages/count_tokens")
             finally:
                 proxy.release.set()
@@ -162,12 +164,12 @@ class RunnerGuards(unittest.TestCase):
 
         def sh(*cmd, check=True):
             calls.append(cmd)
-            return SimpleNamespace(stdout="id1 id2 \n" if "inspect" in cmd else "", stderr="", returncode=0)
+            return SimpleNamespace(stdout="p\ntrial\n" if "ps" in cmd else "", stderr="", returncode=0)
 
         with mock.patch.object(runner, "sh", sh):
             self.assertEqual(runner.remove({"proxy": "p", "isolated_network": "i", "network": "n"}), [])
-        self.assertEqual((calls[0][1:3], calls[0][-1]), (("network", "inspect"), "i"))
-        self.assertEqual(calls[1], ("docker", "rm", "-f", "-v", "p", "id1", "id2"))
+        self.assertEqual(calls[0][1:5], ("ps", "-a", "--filter", "network=i"))
+        self.assertEqual(calls[1], ("docker", "rm", "-f", "-v", "p", "trial"))
 
     def test_docker_version(self):
         for version in ("28.0.0", "28.3.3", "29.0.0-rc.1", "100.1"):
@@ -183,6 +185,8 @@ class RunnerGuards(unittest.TestCase):
         for context in ("rootless", "desktop-linux", ""):
             with self.subTest(context=context), self.assertRaisesRegex(RuntimeError, "context"):
                 self.start(context=context)
+        with mock.patch.dict(os.environ, DOCKER_HOST="tcp://x"), self.assertRaisesRegex(RuntimeError, "DOCKER_HOST"):
+            runner.stop("/nonexistent")
 
 
 if __name__ == "__main__":

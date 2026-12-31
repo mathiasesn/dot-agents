@@ -25,7 +25,7 @@ trial token only   no route, no host address   holds the real key
 
 ## Use
 
-You need Docker 28 or newer on the default local socket (no `DOCKER_HOST` and no other Docker context, because trials would not find it; `start` refuses both), `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
+You need Docker 28 or newer on the default local socket (no `DOCKER_HOST` and no other Docker context, because trials would not find it; `start` and `stop` refuse both), `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
 
 ```bash
 python3 evals/runner/runner.py start ~/eval-runs/smoke --key-file ~/.config/eval-key \

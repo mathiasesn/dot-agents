@@ -27,8 +27,10 @@ IN_FLIGHT = 4  # billed requests at once: their input is counted only when they 
 
 
 class Refused(Exception):
-    def __init__(self, status, reason):
+    def __init__(self, status, reason, retry_after=None):
         self.status, self.reason = status, reason
+        # Without it, clients use up their quick retries while slow answers hold every slot.
+        self.headers = {"retry-after": str(retry_after)} if retry_after else {}
 
 
 def finite(text):
@@ -127,7 +129,7 @@ class Proxy(ThreadingHTTPServer):
             if self.used + self.reserved + reserve > self.max_tokens:
                 raise Refused(429, "token limit")
             if reserve and self.in_flight >= IN_FLIGHT:
-                raise Refused(429, "too many requests at once")
+                raise Refused(429, "too many requests at once", retry_after=20)
             self.forwarded += 1
             self.reserved += reserve
             self.in_flight += reserve > 0
@@ -215,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.admit(reserve)
         except Refused as refusal:
             self.server.log(refusal.status, model, reason=refusal.reason)
-            self.fail(refusal.status, refusal.reason)
+            self.fail(refusal.status, refusal.reason, refusal.headers)
             return
         self.forward(payload, model, reserve, billed)
 
@@ -296,9 +298,9 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self.gone = True
 
-    def fail(self, status, reason):
+    def fail(self, status, reason, headers=None):
         data = json.dumps({"type": "error", "error": {"type": "proxy_error", "message": reason}}).encode()
-        self.head(status, {"content-type": "application/json", "content-length": str(len(data))})
+        self.head(status, {**(headers or {}), "content-type": "application/json", "content-length": str(len(data))})
         self.write(data)
 
 

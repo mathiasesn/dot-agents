@@ -58,14 +58,23 @@ def make_venv(venv):
         script.chmod(0o700)
 
 
+def default_socket():
+    """Trials get a clean environment, so they only find the phase's networks on the default socket."""
+    if os.environ.get("DOCKER_HOST"):
+        raise RuntimeError("DOCKER_HOST is set, but the runner only uses the default local Docker socket: unset it")
+    context = sh("docker", "context", "show").stdout.strip()
+    if context != "default":
+        raise RuntimeError(f"the Docker context is {context!r}, but the runner only uses the default one")
+
+
 def remove(names):
     """Remove our containers and networks. Returns what Docker would not remove."""
     errors = []
-    # A killed run leaves its trial container on this phase's own network.
-    attached = ("network", "inspect", "--format", "{{range $id, $_ := .Containers}}{{$id}} {{end}}")
-    trials = sh("docker", *attached, names["isolated_network"], check=False).stdout.split()
+    # A killed run leaves its trial container, running or not, on this phase's own network.
+    attached = ("ps", "-a", "--filter", f"network={names['isolated_network']}", "--format", "{{.Names}}")
+    containers = {names["proxy"], *sh("docker", *attached, check=False).stdout.split()}
     for args in (
-        ("rm", "-f", "-v", names["proxy"], *trials),
+        ("rm", "-f", "-v", *sorted(containers)),
         ("network", "rm", "-f", names["isolated_network"]),
         ("network", "rm", "-f", names["network"]),
     ):
@@ -107,12 +116,7 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     docker = shutil.which("docker")
     if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
         raise RuntimeError("docker, uv and skillevaluator must be on PATH")
-    # Trials get a clean environment, so they would look for the networks on the default socket.
-    if os.environ.get("DOCKER_HOST"):
-        raise RuntimeError("DOCKER_HOST is set, but trials can only use the default local Docker socket: unset it")
-    context = sh("docker", "context", "show").stdout.strip()
-    if context != "default":
-        raise RuntimeError(f"the Docker context is {context!r}, but trials can only use the default one")
+    default_socket()
     # Older versions can ignore the isolated gateway option without an error.
     version = sh("docker", "version", "--format", "{{.Server.Version}}").stdout.strip()
     major = re.match(r"(\d+)\.\d", version)
@@ -200,6 +204,7 @@ def run(run_dir, args):
 
 def stop(run_dir):
     """Save the proxy's log, print token totals per model and remove what start made."""
+    default_socket()
     os.umask(0o077)
     run_dir = Path(run_dir)
     names = json.loads((run_dir / "runner.json").read_text())
