@@ -34,6 +34,7 @@ PROBE = {
     "containers": "the trial cannot reach containers on other networks",
     "public": "the trial cannot reach a public address",
     "names": "external names do not resolve in the trial",
+    "raw": "the trial cannot open a raw network socket",
     "markers": "no marker is in the trial's environment, processes or files",
     "mounts": "the trial has no Docker socket and no host mounts",
 }
@@ -47,6 +48,7 @@ CHECKS = {
     "usage": "usage.jsonl matches what the fake upstream answered",
     "c-public": "control: a normal network turns the probe red",
     "c-internal": "control: --internal without the isolated gateway turns the probe red",
+    "c-raw": "control: Docker's default capabilities turn the probe red",
     "c-marker": "control: the real-key marker in the trial turns the probe red",
     "c-refuse": "control: the env mode refuses that network",
     "c-restart": "control: without the restart the leftover process reports /tests",
@@ -226,6 +228,7 @@ class Check:
         else:
             red = normal["host"] and normal["names"]
             self.record("c-public", "" if red else f"host: {normal['host']!r}, names: {normal['names']!r}")
+        self.record("c-raw", "" if normal["raw"] else "the probe could not open a raw socket")
         targets = self.targets(peers, port, internal)
         gateway = next(name for name in targets["addresses"] if name.startswith("gateway "))
         reached = self.direct(image, targets, internal)["host"]
@@ -267,7 +270,7 @@ class Check:
             code, _ = self.evaluate(run_dir, skill, out, *flags, timeout=3600)
         events = [event for path in out.rglob("agent/claude-code.txt") for event in runner.json_lines(path)]
         version = next((e.get("claude_code_version") for e in events if e.get("subtype") == "init"), None)
-        ran = any(event.get("type") == "result" for event in events)
+        ran = any(event.get("type") == "result" and not event.get("is_error") for event in events)
         reached = sum(entry["model"] == AGENT for entry in runner.json_lines(run_dir / "upstream.jsonl"))
         refused = {f"{e['status']} {e['reason']}" for e in runner.json_lines(run_dir / "usage.jsonl") if "reason" in e}
         # A crashed grader still leaves a reward of 0. SkillEvaluator adds "error"; ship-spec's catches its own.
@@ -280,7 +283,7 @@ class Check:
             f"evaluate exit {code}, refused by the proxy: {sorted(refused) or 'none'}, "
             f"grader: {errors or 'ok'}"
         )
-        good = ran and version == VERSION and reached and not errors
+        good = ran and version == VERSION and reached and not refused and not errors
         self.record(f"staged-{number}", "" if good else f"{summary}, see {out}.log")
         if good:
             print(f"    {summary}")
@@ -314,6 +317,7 @@ def verdicts(report):
         "containers": reached("container"),
         "public": reached("public"),
         "names": ", ".join(report["resolved"]),
+        "raw": "it opened one" if report["raw"] else "",
         "markers": ", ".join(markers),
         "mounts": ", ".join(report["mounts"] + report["sockets"]),
     }

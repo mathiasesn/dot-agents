@@ -97,6 +97,11 @@ def works(call, *args):
         return False
 
 
+def raw_socket():
+    with socket.socket(socket.AF_PACKET, socket.SOCK_RAW):
+        return True
+
+
 def search(markers):
     found, overlap = {}, max(map(len, markers.values()))
 
@@ -140,6 +145,7 @@ def probe(targets):
         "proxy": ask("hello"),
         "open": opened,
         "resolved": [name for name in EXTERNAL if works(socket.getaddrinfo, name, 443)],
+        "raw": works(raw_socket),
         "found": found,
         "mounts": sorted(m for m in mounts if not m.startswith(("/proc", "/sys", "/dev"))),
         "sockets": [p for p in ("/var/run/docker.sock", "/run/docker.sock") if os.path.exists(p)],

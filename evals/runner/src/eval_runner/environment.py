@@ -13,7 +13,12 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
         self._network = os.environ["EVAL_RUNNER_NETWORK"]
         self._network_dir = tempfile.TemporaryDirectory()
         self._network_file = Path(self._network_dir.name) / "network.json"
-        self._network_file.write_text(json.dumps({"networks": {"default": {"name": self._network, "external": True}}}))
+        # With raw sockets, root in the trial could still reach the host over the bridge's IPv6 link-local address.
+        overrides = {
+            "services": {"main": {"cap_drop": ["NET_RAW"]}},
+            "networks": {"default": {"name": self._network, "external": True}},
+        }
+        self._network_file.write_text(json.dumps(overrides))
         super().__init__(*args, **kwargs)
 
     @property
@@ -44,9 +49,10 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
                 "gateway_mode_ipv4=isolated and no IPv6"
             )
         attached = sorted(container["Name"] for container in (net.get("Containers") or {}).values())
-        if not attached:
+        proxy = self._network.removesuffix("isolated") + "proxy"
+        if proxy not in attached:
             raise RuntimeError("the proxy is not running: run runner.py stop, then start a new phase")
-        if len(attached) != 1:
+        if attached != [proxy]:
             raise RuntimeError(
                 f"only the proxy may be on the network when a trial starts, but found {attached}: another trial is "
                 "running, or a killed run left it behind. runner.py stop removes leftovers; then start a new phase"
@@ -68,4 +74,8 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
             result = await self._run_docker_compose_command(["restart", "-t", "0", "main"], check=False)
             if result.return_code != 0:
                 raise RuntimeError("could not restart the main container before uploading the tests")
+            # A file the agent left here, such as json.py, would be imported by the graders.
+            clear = ["exec", "-T", "-u", "root", "main", "rm", "-rf", "/tests"]
+            if (await self._run_docker_compose_command(clear, check=False)).return_code != 0:
+                raise RuntimeError("could not clear /tests before uploading the tests")
         await super().upload_dir(source_dir, target_dir)

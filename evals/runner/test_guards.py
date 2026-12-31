@@ -1,9 +1,11 @@
 import asyncio
 import contextlib
+import http.client
 import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import check
 import proxy as proxy_module
 import runner
 import test_proxy
@@ -213,15 +216,58 @@ class ProxyGuards(unittest.TestCase):
             self.assertEqual(self.proxy.post(msg(max_tokens=100))[0], 502)
 
 
+    def test_stopping_logs_open_requests(self):
+        proxy = self.proxy
+
+        def held(h, body):
+            with contextlib.suppress(OSError):
+                proxy.held(h, body)
+
+        proxy.up.reply = held
+        proxy.start()
+
+        def send():
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                proxy.send(msg(system="HOLD"))
+
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(send)
+            self.assertTrue(proxy.arrived.acquire(timeout=5))
+            proxy.proc.terminate()
+            entry = proxy.line()
+        expected = {"status": 502, "model": MODEL, "reason": "stopped before the answer: usage unknown"}
+        self.assertEqual(entry, expected)
+
+    def test_the_answer_that_stops_the_phase_says_so(self):
+        for body, reply in ((msg(), lambda h, body: test_proxy.answer(h, body={})),
+                            (msg(stream=True), lambda h, body: test_proxy.sse(h, test_proxy.START))):
+            with self.subTest(body=body):
+                self.proxy.up.reply = reply
+                self.proxy.start()
+                self.assertEqual(self.proxy.post(body)[3]["reason"], "no usage: phase stopped")
+
+    def test_a_key_file_holds_one_ascii_key(self):
+        for text in (f"{KEY}\nsecond", f"{KEY} second", f"{KEY}é", f"{KEY}\x7f"):
+            with self.subTest(text=text):
+                self.proxy.write_key(text)
+                done = subprocess.run(self.proxy.command(), capture_output=True, text=True, timeout=10, check=False)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertEqual(done.stderr, "error: the key file must hold one key in plain ASCII\n")
+
+
 class PastGuards(Exception):
     pass
 
 
 class RunnerGuards(unittest.TestCase):
-    def start(self, version="28.3.3", context="default", tool=runner.VERSIONS, **env):
+    def start(self, version="28.3.3", context="default", tool=runner.VERSIONS, compose=0, run_dir=None, mode=0o600,
+              models=("agent", "judge"), limits=(1, 1), **env):
         answers = {("docker", "version"): version, ("docker", "context"): context}
 
         def sh(*cmd, check=True):
+            if cmd[0] == "env":
+                self.assertEqual((cmd[1], cmd[3:]), ("-i", ("HOME=/nonexistent", "docker", "compose", "version")))
+                return SimpleNamespace(stdout="", stderr="", returncode=compose)
             out = tool if cmd[0].endswith("/python") else answers[cmd[:2]]
             return SimpleNamespace(stdout=out + "\n", stderr="", returncode=0)
 
@@ -230,11 +276,71 @@ class RunnerGuards(unittest.TestCase):
               mock.patch.object(runner.os, "umask", side_effect=PastGuards)):
             os.environ.pop("DOCKER_HOST", None)
             os.environ.update(env)
-            run_dir = Path(key.name + "-run")
+            os.chmod(key.name, mode)
+            run_dir = Path(run_dir or key.name + "-run")
             try:
-                runner.start(run_dir, key.name, "agent", "judge", 1, 1)
+                runner.start(run_dir, key.name, *models, *limits)
             finally:
                 self.assertFalse(run_dir.exists())
+
+    def test_bad_arguments(self):
+        for mode in (0o644, 0o640, 0o400):
+            with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, "mode 0600"):
+                self.start(mode=mode)
+        for limits in ((0, 1), (1, 0), (-1, 1)):
+            with self.subTest(limits=limits), self.assertRaisesRegex(RuntimeError, "limits must be positive"):
+                self.start(limits=limits)
+        for models in (("", "judge"), ("agent", " ")):
+            with self.subTest(models=models), self.assertRaisesRegex(RuntimeError, "model IDs"):
+                self.start(models=models)
+        with tempfile.TemporaryDirectory() as parent:
+            for name in ("a b", "a:b", "a,b"):
+                with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "must not contain"):
+                    self.start(run_dir=Path(parent, name))
+            Path(parent, ".git").write_text("gitdir: elsewhere")
+            with self.assertRaisesRegex(RuntimeError, "Git work tree"):
+                self.start(run_dir=Path(parent, "run"))
+            Path(parent, ".git").unlink()
+            Path(parent, ".git").mkdir()
+            Path(parent, ".git/HEAD").touch()
+            with self.assertRaisesRegex(RuntimeError, "Git work tree"):
+                self.start(run_dir=Path(parent, "sub/run"))
+
+    def test_compose_is_installed_system_wide(self):
+        with self.assertRaisesRegex(RuntimeError, "Compose must be installed system-wide"):
+            self.start(compose=1)
+
+    def test_start_isolates_the_network_and_keeps_the_key_out(self):
+        calls = []
+
+        def sh(*cmd, check=True):
+            calls.append(cmd)
+            out = {"version": "28.3.3", "context": "default", "logs": '{"listening": 8080}'}.get(cmd[1], runner.VERSIONS)
+            return SimpleNamespace(stdout=out, stderr="", returncode=0)
+
+        with (tempfile.TemporaryDirectory() as parent, mock.patch.dict(os.environ, DOCKER_HOST=""),
+              mock.patch.object(runner, "sh", sh), mock.patch.object(runner, "make_venv"),
+              mock.patch.object(runner.shutil, "which", "/usr/bin/{}".format), mock.patch.object(runner.os, "umask")):
+            key, run_dir = Path(parent, "key"), Path(parent, "run")
+            key.write_text(KEY)
+            key.chmod(0o600)
+            names = runner.start(run_dir, key, "agent", "judge", 1, 1)
+            for path in run_dir.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(KEY, path.read_text())
+        create = next(cmd for cmd in calls if cmd[1:3] == ("network", "create") and names["isolated_network"] in cmd)
+        gateway = "com.docker.network.bridge.gateway_mode_ipv4=isolated"
+        self.assertLessEqual({"--internal", "--ipv6=false", gateway}, set(create))
+
+    def test_run_uses_only_the_phase_environment(self):
+        env = {"PATH": "/phase/bin", "ANTHROPIC_API_KEY": TOKEN}
+        with (tempfile.TemporaryDirectory() as run_dir, mock.patch.dict(os.environ, ANTHROPIC_API_KEY=KEY, MINE="x"),
+              mock.patch.object(runner.os, "execve") as execve):
+            Path(run_dir, "env.json").write_text(json.dumps(env))
+            runner.run(run_dir, ["skill", "--env-mode", "docker", "--n-concurrent", "9"])
+        _, command, given = execve.call_args.args
+        self.assertEqual(given, env)
+        self.assertEqual(command[-4:], ["--env-mode", "docker-isolated", "--n-concurrent", "1"])
 
     def test_leftover_trials_are_removed(self):
         for listed in ("p\ntrial\n", "trial\n"):
@@ -256,6 +362,7 @@ class RunnerGuards(unittest.TestCase):
 
     def test_stop_says_why_requests_were_refused(self):
         log = [{"status": 200, "model": MODEL, **USAGE}, {"status": 502, "model": MODEL, "reason": "no answer"},
+               {"status": 200, "model": MODEL, "reason": "no usage"}, *[{"status": 401, "model": MODEL}] * 3,
                *[{"status": 429, "model": MODEL, "reason": "token limit"}] * 2]
 
         def sh(*cmd, check=True):
@@ -266,8 +373,8 @@ class RunnerGuards(unittest.TestCase):
               mock.patch.dict(os.environ, DOCKER_HOST=""), contextlib.redirect_stdout(io.StringIO()) as printed):
             Path(run_dir, "runner.json").write_text('{"proxy": "p", "isolated_network": "i", "network": "n"}')
             runner.stop(run_dir)
-        self.assertIn("requests=4 refused=2 ", printed.getvalue())
-        self.assertIn("2x token limit\n1x no answer\n", printed.getvalue())
+        self.assertIn("requests=8 refused=2 ", printed.getvalue())
+        self.assertIn("3x upstream status 401\n2x token limit\n1x no answer\n1x no usage\n", printed.getvalue())
 
     def test_docker_version(self):
         for version in ("28.0.0", "28.3.3", "29.0.0-rc.1", "100.1"):
@@ -288,30 +395,113 @@ class RunnerGuards(unittest.TestCase):
 
 
 class NetworkGuards(unittest.TestCase):
-    def start(self, *attached):
+    def setUp(self):
         name = "skillevaluator.tier3.harbor.secure_docker_environment"
         parts = name.split(".")
         fakes = {".".join(parts[:end]): mock.MagicMock() for end in range(1, len(parts) + 1)}
-        fakes[name].SkillEvaluatorSecureDockerEnvironment = type("Base", (), {})
+        self.base = SimpleNamespace(start=mock.AsyncMock(), stop=mock.AsyncMock(), upload_dir=mock.AsyncMock())
+        fakes[name].SkillEvaluatorSecureDockerEnvironment = type("Base", (), {
+            "__init__": lambda self: None, "start": self.base.start, "upload_dir": self.base.upload_dir})
         source = Path(runner.HERE, "src/eval_runner/environment.py").read_text()
         module = {}
         with mock.patch.dict(sys.modules, fakes):
             exec(compile(source, "environment.py", "exec"), module)
-        env = object.__new__(module["IsolatedDockerEnvironment"])
-        env._network, env.environment_dir = "n", Path("/nonexistent")
-        env._inspect = mock.AsyncMock(return_value={
-            "Name": "n", "Driver": "bridge", "Internal": True, "EnableIPv6": False,
+        with mock.patch.dict(os.environ, EVAL_RUNNER_NETWORK="x-isolated"):
+            self.env = module["IsolatedDockerEnvironment"]()
+        self.addCleanup(self.env._network_dir.cleanup)
+        self.env.environment_dir = Path("/nonexistent")
+        self.env.stop = self.base.stop
+
+    def start(self, *attached, networks=("x-isolated",), **changes):
+        network = {
+            "Name": "x-isolated", "Driver": "bridge", "Internal": True, "EnableIPv6": False,
             "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
-            "Containers": {name: {"Name": name} for name in attached}})
-        asyncio.run(env.start(False))
+            "Containers": {name: {"Name": name} for name in attached}, **changes}
+        self.env._inspect = mock.AsyncMock(side_effect=[network, dict.fromkeys(networks)])
+        self.env._raw_service_container_ids = mock.AsyncMock(return_value=["id"])
+        asyncio.run(self.env.start(False))
 
     def test_only_the_proxy_is_attached(self):
-        with self.assertRaisesRegex(RuntimeError, "proxy is not running"):
-            self.start()
+        for attached in ((), ("leftover",), ("x-proxy-2",)):
+            with self.subTest(attached=attached), self.assertRaisesRegex(RuntimeError, "proxy is not running"):
+                self.start(*attached)
         with self.assertRaisesRegex(RuntimeError, "another trial is running.*killed run"):
-            self.start("proxy", "leftover")
-        with self.assertRaises(AttributeError):
-            self.start("proxy")
+            self.start("x-proxy", "leftover")
+        self.base.start.assert_not_called()
+        self.start("x-proxy")
+        self.base.start.assert_called_once()
+
+    def test_the_network_is_isolated(self):
+        for change in ({"Name": "other"}, {"Driver": "macvlan"}, {"Internal": False}, {"EnableIPv6": True},
+                       {"Options": None}, {"Options": {"com.docker.network.bridge.gateway_mode_ipv4": "nat"}}):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "is not isolated"):
+                self.start("x-proxy", **change)
+        self.base.start.assert_not_called()
+
+    def test_the_trial_is_only_on_that_network(self):
+        for networks in ((), ("other",), ("x-isolated", "bridge")):
+            with self.subTest(networks=networks), self.assertRaisesRegex(RuntimeError, "not attached to exactly"):
+                self.start("x-proxy", networks=networks)
+        self.assertEqual(self.base.stop.call_count, 3)
+
+    def test_a_compose_file_in_the_task(self):
+        with tempfile.TemporaryDirectory() as task:
+            self.env.environment_dir = Path(task)
+            Path(task, "docker-compose.yaml").touch()
+            with self.assertRaisesRegex(RuntimeError, "its own docker-compose.yaml"):
+                self.start("x-proxy")
+
+    def test_the_trial_has_no_raw_sockets(self):
+        compose = json.loads(self.env._network_file.read_text())
+        self.assertEqual(compose["services"]["main"]["cap_drop"], ["NET_RAW"])
+
+    def upload(self, target, *codes):
+        steps = mock.Mock()
+        steps.compose = mock.AsyncMock(side_effect=[SimpleNamespace(return_code=code) for code in codes])
+        self.base.upload_dir.reset_mock()
+        steps.attach_mock(self.base.upload_dir, "upload")
+        self.env._run_docker_compose_command = steps.compose
+        try:
+            asyncio.run(self.env.upload_dir("/x", target))
+        finally:
+            self.done = [call.args[0][0] if call[0] == "compose" else call[0] for call in steps.mock_calls]
+
+    def test_restart_and_clear_before_the_graders(self):
+        for target in ("/tests", "/tests/"):
+            self.upload(target, 0, 0)
+            self.assertEqual(self.done, ["restart", "exec", "upload"])
+        self.upload("/skills")
+        self.assertEqual(self.done, ["upload"])
+        for codes, error in (((1,), "restart"), ((0, 1), "clear")):
+            with self.subTest(codes=codes), self.assertRaisesRegex(RuntimeError, error):
+                self.upload("/tests", *codes)
+            self.assertNotIn("upload", self.done)
+
+
+class StagedCheck(unittest.TestCase):
+    def test_a_failed_trial_is_not_ok(self):
+        refusal = {"status": 400, "reason": "body is not JSON"}
+        for is_error, logged, state in ((False, {}, "ok"), (True, {}, "FAIL"), (False, refusal, "FAIL")):
+            with (self.subTest(is_error=is_error, logged=logged), tempfile.TemporaryDirectory() as root,
+                  contextlib.redirect_stdout(io.StringIO())):
+                source = Path(root, "source")
+                source.mkdir()
+                checker = check.Check(Path(root), [source])
+                events = [{"subtype": "init", "claude_code_version": check.VERSION}, {"type": "result", "is_error": is_error}]
+
+                def evaluate(run_dir, skill, out, *flags, timeout, events=events, logged=logged):
+                    for name, lines in ((out / "agent/claude-code.txt", events),
+                                        (out / "verifier/custom_reward.json", [{"overall": 0}]),
+                                        (run_dir / "upstream.jsonl", [{"model": check.AGENT}]),
+                                        (run_dir / "usage.jsonl", [logged])):
+                        name.parent.mkdir(parents=True, exist_ok=True)
+                        name.write_text("\n".join(map(json.dumps, lines)))
+                    return 0, ""
+
+                with (mock.patch.object(checker, "runner", contextlib.nullcontext),
+                      mock.patch.object(checker, "evaluate", evaluate), mock.patch.object(runner, "sh")):
+                    checker.staged(0, source)
+                self.assertEqual(checker.results["staged-0"], state)
 
 
 if __name__ == "__main__":

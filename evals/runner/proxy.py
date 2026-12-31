@@ -98,12 +98,14 @@ class Proxy(ThreadingHTTPServer):
     request_queue_size = 64
 
     def __init__(self, config):
-        with open(config["key_file"], encoding="ascii") as file:
+        with open(config["key_file"], encoding="ascii", errors="replace") as file:
             if os.fstat(file.fileno()).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
                 sys.exit("error: the key file is open to group or others")
             self.key = file.read().strip()
         if not self.key:
             sys.exit("error: the key file is empty")
+        if not re.fullmatch("[!-~]+", self.key):
+            sys.exit("error: the key file must hold one key in plain ASCII")
         url = urlsplit(config["upstream"])
         # http.client verifies certificates, follows no redirects and reads no proxy variables.
         self.connect = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[url.scheme]
@@ -263,14 +265,16 @@ class Handler(BaseHTTPRequestHandler):
             elif deltas and isinstance(deltas[-1], dict) and deltas[-1].get("output_tokens") is not None:
                 usage = trusted_usage(start, *deltas)
         spent = sum(usage.values()) if usage else reserve if sent and status is None else 0
-        self.server.settle(model, reserve, spent, missing=billed and status == 200 and not usage)
+        missing = billed and status == 200 and not usage
+        self.server.settle(model, reserve, spent, missing)
+        reason = "no usage: phase stopped" if missing else None
         if streamed:
-            self.server.log(status, model, usage)
+            self.server.log(status, model, usage, reason)
         elif data is None:
-            self.server.log(502, model, reason=f"no answer: counted {spent} tokens" if spent else None)
+            self.server.log(502, model, reason=f"no answer: counted {spent} tokens")
             self.fail(502, "upstream connection failed")
         else:
-            self.server.log(status, model, usage)
+            self.server.log(status, model, usage, reason)
             data = data.replace(self.server.key.encode(), HIDDEN.encode())
             self.head(status, {**back, "content-length": str(len(data))})
             self.write(data)
@@ -298,11 +302,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    # PID 1 in its container ignores signals without a handler. Every log line is already flushed.
-    for signum in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(signum, lambda *_: os._exit(0))
     with open(sys.argv[1], encoding="utf-8") as file:
         server = Proxy(json.load(file))
+
+    def stop(*_):
+        for model, count in list(server.in_flight.items()):
+            for _ in range(count):
+                server.log(502, model, reason="stopped before the answer: usage unknown")
+        os._exit(0)
+
+    # PID 1 in its container ignores signals without a handler.
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, stop)
     print(json.dumps({"listening": server.server_port}), flush=True)
     server.serve_forever()
 

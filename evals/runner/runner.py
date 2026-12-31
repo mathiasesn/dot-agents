@@ -106,6 +106,8 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
         raise RuntimeError("the run dir path must not contain spaces, ':' or ','")
     if min(max_requests, max_tokens) < 1:
         raise RuntimeError("the limits must be positive")
+    if not (agent_model.strip() and judge_model.strip()):
+        raise RuntimeError("the model IDs must not be empty")
     docker = shutil.which("docker")
     if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
         raise RuntimeError("docker, uv and skillevaluator must be on PATH")
@@ -115,6 +117,10 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     major = re.match(r"(\d+)\.\d", version)
     if not major or int(major[1]) < 28:
         raise RuntimeError(f"the Docker server version is {version!r}, but the isolated network needs 28 or newer")
+    # A phase has its own HOME, so trials don't see plugins in ~/.docker/cli-plugins.
+    clean = ("env", "-i", f"PATH={os.environ['PATH']}", "HOME=/nonexistent")
+    if sh(*clean, "docker", "compose", "version", check=False).returncode:
+        raise RuntimeError("Docker Compose must be installed system-wide, not in ~/.docker/cli-plugins")
     tool = Path(shutil.which("skillevaluator")).resolve().parent
     found = sh(str(tool / "python"), "-I", "-B", "-c", VERSION).stdout.strip()
     if found != VERSIONS:
@@ -208,20 +214,22 @@ def stop(run_dir):
     if logs.returncode == 0:
         usage.write_text(logs.stdout)
     if usage.exists():
-        totals = {}
+        totals, notes = {}, Counter()
         for entry in json_lines(usage):
             if "status" not in entry:
                 continue
+            if "reason" in entry or entry["status"] != 200:
+                notes[entry.get("reason") or f"upstream status {entry['status']}"] += 1
             total = totals.setdefault(str(entry.get("model")), Counter())
             total["requests"] += 1
-            total["refused"] += "reason" in entry and entry["status"] != 502
+            total["refused"] += "reason" in entry and entry["status"] not in (200, 502)
             for kind in TOKENS:
                 total[kind] += entry.get(kind) or 0
         for model, total in sorted(totals.items()):
             counts = " ".join(f"{key}={total[key]}" for key in ("requests", "refused", *TOKENS))
             print(f"{json.dumps(model)}: {counts}")
-        for reason, count in Counter(e["reason"] for e in json_lines(usage) if "reason" in e).most_common():
-            print(f"{count}x {reason}")
+        for note, count in notes.most_common():
+            print(f"{count}x {note}")
         if not totals:
             print("no requests")
     else:
