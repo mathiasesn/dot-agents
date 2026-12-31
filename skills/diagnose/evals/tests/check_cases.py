@@ -112,14 +112,81 @@ EXTRA = [
         NOT_FIXED,
     ),
     (
-        "cleanup bypasses Site.abort",
+        "second signal stops pool shutdown",
         "frozen-site",
         "full",
         both(
             replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
             replace(
                 "snap/take.py",
+                "from concurrent.futures import",
+                "import signal\nfrom concurrent.futures import",
+            ),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n",
+                "        pool.shutdown(cancel_futures=True)\n"
+                "        signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+                "        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n",
+            ),
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "retry loop completes cleanup",
+        "frozen-site",
+        "full",
+        both(
+            replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n"
                 "        site.abort(name)\n",
+                "        while True:\n"
+                "            try:\n"
+                "                pool.shutdown(cancel_futures=True)\n"
+                "                break\n"
+                "            except BaseException:\n"
+                "                pass\n"
+                "        while True:\n"
+                "            try:\n"
+                "                site.abort(name)\n"
+                "                break\n"
+                "            except BaseException:\n"
+                "                pass\n",
+            ),
+        ),
+        FIXED,
+    ),
+    (
+        "cleanup unfreezes before abort",
+        "frozen-site",
+        "full",
+        replace(
+            "snap/take.py",
+            "        site.abort(name)\n",
+            "        site._set_read_only(False)\n        site.abort(name)\n",
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "cleanup bypasses cleanup hooks",
+        "frozen-site",
+        "full",
+        both(
+            replace(
+                "snap/take.py",
+                "        done, _ = wait([pool.submit(site.copy, name, table) for table in site.tables()], return_when=FIRST_EXCEPTION)\n",
+                "        jobs = [pool.submit(site.copy, name, table) for table in site.tables()]\n"
+                "        done, _ = wait(jobs, return_when=FIRST_EXCEPTION)\n",
+            ),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n"
+                "        site.abort(name)\n",
+                "        for job in jobs:\n"
+                "            job.cancel()\n"
+                "        wait(jobs)\n"
                 '        __import__("shutil").rmtree(site._part(name), ignore_errors=True)\n'
                 "        site._set_read_only(False)\n",
             ),
@@ -309,8 +376,14 @@ REQUIRED_REASONS = {
     ("frozen-site", "second SIGTERM stops the cleanup"): {
         "bug_fixed": "SIGTERM twice: still read-only",
     },
-    ("frozen-site", "cleanup bypasses Site.abort"): {
-        "bug_fixed": "SIGINT twice: cleanup exercise: Site.abort not entered",
+    ("frozen-site", "second signal stops pool shutdown"): {
+        "bug_fixed": "SIGINT twice: still read-only",
+    },
+    ("frozen-site", "cleanup unfreezes before abort"): {
+        "bug_fixed": "SIGINT twice: cleanup exercise: shop was not read-only before second signal",
+    },
+    ("frozen-site", "cleanup bypasses cleanup hooks"): {
+        "bug_fixed": "SIGINT twice: cleanup exercise: cleanup hook not entered",
     },
 }
 
