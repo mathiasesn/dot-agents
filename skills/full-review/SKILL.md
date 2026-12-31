@@ -50,12 +50,14 @@ Every Agent call in this skill sets `subagent_type`, `model` and `effort` explic
 
 | Agent | `subagent_type` | `model` | `effort` |
 |---|---|---|---|
-| context reviewer | `review-worker` | `"opus"` | omit (inherits this thread's) |
-| code-review, ocr, security, live tester (they need the Skill tool) | `general-purpose` | `"sonnet"` | `"high"` |
+| context reviewer | `review-worker` | `"opus"` | `"medium"` |
+| code-review, ocr, security (they need the Skill tool) | `general-purpose` | `"sonnet"` | `"high"` |
+| live tester, web UI diff (`liveUi`, Step 2; it needs the Skill tool) | `general-purpose` | `"opus"` | `"medium"` |
+| live tester, any other diff | `general-purpose` | `"sonnet"` | `"high"` |
 | codex | `review-worker` | `"sonnet"` | `"high"` |
-| merge (workflow only) | `review-clerk` | `"opus"` | omit |
+| merge (workflow only) | `review-clerk` | `"opus"` | `"medium"` |
 | verifier | `review-worker` | `"sonnet"` | `"high"` |
-| verifier second look | `review-worker` | `"opus"` | omit |
+| verifier second look | `review-worker` | `"opus"` | `"medium"` |
 | proof checker | `review-clerk` | `"sonnet"` | `"high"` |
 
 **Second look.** A critical or high finding that a Sonnet verifier answered REFUTED, UNVERIFIED or NOT REPRODUCED gets one more Opus verifier; its verdict replaces the Sonnet one (`references/merge-and-verify.md`).
@@ -156,9 +158,11 @@ Replace the template's first sentence for these three:
 
 **Leave codex out** when the target is untrusted, since `codex exec --sandbox read-only` still runs repo commands on the host with read access to `$HOME`: write `codex – (skipped on untrusted PR)` in **Reviewers**. Leave it out too when `codex login status` fails: `codex – (<reason>)`.
 
-**Launch them with the workflow.** Call the Workflow tool once with `name: "full-review-fanout"` and `args` as a JSON object (not a string): `{repoDir, sessionDir, target, diffCmd, contextFile, scratchpad, skillDir: "<absolute path of this skill's dir>", pr: {number, baseBranch} (PR targets only), untrusted: true | false (Step 1; left out, the code counts as untrusted), regressionBase (see below), reviewers: [{key, prompt}]}`, with `key` one of `ocr`, `code-review`, `security`, `context`, `live`, `codex`. The workflow applies **Models**, merges, verifies, runs the second look and the proof checker, retries failed agents once and sorts by verdict. It returns JSON: `reviewers` (status per reviewer), `proofDir`, `verifyFailed`, `proofCheckFailed`, `secondLookFailed`, `liveHeader`, `leftovers`, `semgrepSuppressed`, `semgrepFailed`, and `findings`, each with `bucket` (`main`, `preexisting`, `unverified` or `dropped`), `regression`, its final `severity` and its `verified` line. The tool returns at once and the workflow runs in the background, so end your turn now with one status line: do not wait, poll or keep reasoning inside the turn. Its completion notification starts your next turn; continue at Step 3.2 then.
+**Launch them with the workflow.** Call the Workflow tool once with `name: "full-review-fanout"` and `args` as a JSON object (not a string): `{repoDir, sessionDir, target, diffCmd, contextFile, scratchpad, skillDir: "<absolute path of this skill's dir>", pr: {number, baseBranch} (PR targets only), untrusted: true | false (Step 1; left out, the code counts as untrusted), regressionBase (see below), liveUi: true | false (see below), reviewers: [{key, prompt}]}`, with `key` one of `ocr`, `code-review`, `security`, `context`, `live`, `codex`. The workflow applies **Models**, merges, verifies, runs the second look and the proof checker, retries failed agents once and sorts by verdict. It returns JSON: `reviewers` (status per reviewer), `reviewerModels` (each launched reviewer's `model` and `effort`), `proofDir`, `verifyFailed`, `proofCheckFailed`, `secondLookFailed`, `liveHeader`, `leftovers`, `semgrepSuppressed`, `semgrepFailed`, and `findings`, each with `bucket` (`main`, `preexisting`, `unverified` or `dropped`), `regression`, its final `severity` and its `verified` line. The tool returns at once and the workflow runs in the background, so end your turn now with one status line: do not wait, poll or keep reasoning inside the turn. Its completion notification starts your next turn; continue at Step 3.2 then.
 
 **`regressionBase`** is the commit where proofs are re-run to see whether the change caused the bug. For uncommitted changes (a file target's too) and a single commit, pass the Diff's start. For a file target with no diff, pass `regressionBase: "none"`: there is no change to compare with. For branch and range targets with a PR, run `git fetch origin <the PR's base branch>`, then pass `regressionBase` = `git merge-base origin/<the PR's base branch> <head>`, or the Diff's start when that is an ancestor of the merge base. Otherwise leave it out: the verifiers work it out from the PR's base or the default branch.
+
+**`liveUi`** is `true` for a diff that touches web UI or browser files (components, templates, styles, Playwright or UI tests), or a change whose live check drives a browser; otherwise `false`.
 
 **Only if the Workflow tool is unavailable or the run fails:** send **one message containing one Agent call per reviewer** (`subagent_type`, `model` and `effort` from **Models**) so that they run concurrently, wait for all of them, and do Step 3.1 by hand. Do not review the code yourself in the meantime.
 
@@ -188,7 +192,7 @@ cd <scratchpad> && python3 -I ~/.claude/skills/full-review/scripts/contributions
 JSON
 ```
 
-Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text.
+Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text. Copy each launched reviewer's `model` and `effort` from the workflow's `reviewerModels`.
 
 The script prints `Run ID: <run_id>`: put it in the report's **Run** line. If the script is missing or fails, keep the review as it is, write `**Run:** not recorded (<reason>)`, and don't retry or invent data. The verdict does not change.
 
