@@ -606,6 +606,52 @@ They run the hook scripts on made-up input and launch no harness. For what sync 
 
 </details>
 
+For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check before you push. CI runs it on every PR and every push to `main`, and the `check` job fails unless it passes. The log of the `verify-install` job names what failed: `verdict: broken` (exit 1) means that the install did not match what the check expects, that the check could not clean up or write its report, or that the run stopped early, in which case a `BROKEN:` line names the cause, such as an invalid `mcp.json`; `verdict: blocked, not tested` (exit 2) means that the test could not run, so the install is untested. The `BLOCKED:` line names the cause, which can be the PR itself, such as a removed source directory or a committed `.env`. The log doesn't show the error output of a crashed `./sync.sh`. For your own code, run the `./sync.sh --dry-run` command from the skill's [Evidence](.agents/skills/verify-dot-agents/SKILL.md#evidence) section in an export. If it passes, run the same command there without `--dry-run`, keeping the empty environment and temporary `HOME`. If only `(positive)` or `(negative)` steps fail, the crash may need the config files that `verify.py` seeds, so a clean run of either command doesn't rule it out. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
+
+<a id="push-identity-check"></a>
+<details>
+<summary><b>How the push identity check works</b></summary>
+
+- After this check, the same hook runs the [secret guard](#blocklist) on the outgoing commits.
+- It checks pushes from this checkout only. It compares the author email of each commit you send
+  with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
+  commits is blocked.
+- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
+  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
+  `author.email`. To see the value used, take the last `global` line of
+  `git config --show-scope --get-all user.email` (Git 2.26+).
+  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
+  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
+- Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
+  can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
+- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
+  tag that already exists there.
+- Check that it is active. The first command shows where `core.hooksPath` is set, the second
+  which `pre-push` Git runs; that file must be executable.
+
+  ```bash
+  git config --show-origin --get core.hooksPath
+  git rev-parse --git-path hooks/pre-push
+  ```
+
+- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
+  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
+  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
+  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
+- It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
+  locally, a matching email is not proof of identity, and it does not see prompt attachments, API
+  writes or server-side merges.
+- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
+  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
+  or from a subdirectory of a checkout with `core.bare=true`.
+- Test it:
+
+  ```bash
+  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
+  ```
+
+</details>
+
 <a id="before-merging"></a>
 ### Before merging a dot-agents PR
 
@@ -631,11 +677,12 @@ A PR can edit the workflow, reporter, tests or this text, so follow the copy on 
    - **Expectations:** compare old and new behavior, why it changed and the previous check's result
      or equivalent evidence.
    - **Approvals:** who or what may now act without asking?
-3. **Resolve uncertainty.** `unknown` does not mean passed. The optional first-line
-   `Verification change:` declaration is author-reported, PR-wide and may be stale after a PR body
-   edit. Ask for missing evidence when material. An intentional test correction can legitimately
-   fail the old check; a new test or touched file needs no extra attestation if the diff already
-   settles it.
+3. **Resolve uncertainty.** `unknown` does not mean passed. The reported `Reason` and `Previous
+   check rerun` come from the optional first-line `Verification change:` declaration
+   (author-reported and PR-wide); editing the PR body does not refresh a finished run, and new
+   commits can leave the declaration stale. Ask for missing evidence when material. An intentional
+   test correction can legitimately fail the old check; a new test or touched file needs no extra
+   attestation if the diff already settles it.
 4. **Don't rely on the PR to judge its own reporter.** If the summary is missing, unavailable
    (`Report unavailable — inspect the PR diff`), stale, omitted or inconsistent — or if the PR
    changes the workflow, reporter or watch rules — inspect the current diff independently and use
@@ -712,52 +759,6 @@ Verification change: reason=test-correction; previous-check=rerun-passed
 Use one such line per PR. The report marks it as author-reported for the whole PR and does not
 verify it. Put mixed reasons and details in the PR's Evidence section. Editing the PR body does
 not refresh a finished run.
-
-</details>
-
-For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) check before you push. CI runs it on every PR and every push to `main`, and the `check` job fails unless it passes. The log of the `verify-install` job names what failed: `verdict: broken` (exit 1) means that the install did not match what the check expects, that the check could not clean up or write its report, or that the run stopped early, in which case a `BROKEN:` line names the cause, such as an invalid `mcp.json`; `verdict: blocked, not tested` (exit 2) means that the test could not run, so the install is untested. The `BLOCKED:` line names the cause, which can be the PR itself, such as a removed source directory or a committed `.env`. The log doesn't show the error output of a crashed `./sync.sh`. For your own code, run the `./sync.sh --dry-run` command from the skill's [Evidence](.agents/skills/verify-dot-agents/SKILL.md#evidence) section in an export. If it passes, run the same command there without `--dry-run`, keeping the empty environment and temporary `HOME`. If only `(positive)` or `(negative)` steps fail, the crash may need the config files that `verify.py` seeds, so a clean run of either command doesn't rule it out. If the change adds a new kind of installed file, a new destination or a hook on purpose, update `check_install` in the same PR. It picks up new skills, commands, agents and workflows by itself.
-
-<a id="push-identity-check"></a>
-<details>
-<summary><b>How the push identity check works</b></summary>
-
-- After this check, the same hook runs the [secret guard](#blocklist) on the outgoing commits.
-- It checks pushes from this checkout only. It compares the author email of each commit you send
-  with your global `user.email`, exactly and case-sensitively. With that unset, a push with new
-  commits is blocked.
-- Global means every value Git reads at global scope: `~/.gitconfig`, `~/.config/git/config` and
-  the files they include, `includeIf` too. Repo-level and `-c` values don't count, and neither does
-  `author.email`. To see the value used, take the last `global` line of
-  `git config --show-scope --get-all user.email` (Git 2.26+).
-  With `includeIf "onbranch:..."`, push from the branch the commits were made on. A non-ASCII email
-  is compared in the current `i18n.commitEncoding`, so commits made under another one are blocked.
-- Commits on any remote-tracking ref count as published and are exempt. A stale or unfetched ref
-  can wrongly pass or block a push: run `git fetch --prune <remote>` and push again.
-- One foreign commit aborts the whole push, even on a ref the remote would reject anyway, such as a
-  tag that already exists there.
-- Check that it is active. The first command shows where `core.hooksPath` is set, the second
-  which `pre-push` Git runs; that file must be executable.
-
-  ```bash
-  git config --show-origin --get core.hooksPath
-  git rev-parse --git-path hooks/pre-push
-  ```
-
-- If you keep your own hooks, nothing in `.githooks` runs, the secret guard included. Call
-  `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` from your hooks of the
-  same name, for this repo only, and don't copy them: they load files next to themselves. Pass on
-  the same arguments, replay the same stdin to both `pre-push` checks and fail if either fails.
-- It guards against accidents. `git push --no-verify` or a `core.hooksPath` override skips it
-  locally, a matching email is not proof of identity, and it does not see prompt attachments, API
-  writes or server-side merges.
-- `.githooks` is a relative path, so a push skips the check when Git doesn't find it: on a branch
-  without `.githooks/pre-push`, from inside `.git/`, with `git --git-dir=...` from another directory,
-  or from a subdirectory of a checkout with `core.bare=true`.
-- Test it:
-
-  ```bash
-  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
-  ```
 
 </details>
 
