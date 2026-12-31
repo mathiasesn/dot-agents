@@ -26,7 +26,7 @@ Keep patches, raw setup logs, proxy logs, debug logs and raw transcripts in a pr
 
 ### 1. Preflight and isolated container setup
 
-Start from `skills/full-review/references/runner.Dockerfile` (Debian 13 trixie, Python 3.12, Git, `uv`), add offline `pytest` in a separate setup layer, and verify versions and isolation before starting the client. Set `CLAUDE_BIN` to the host path of a standalone Claude Code Linux binary (mounted read-only; no personal `~/.claude` files).
+Start from `skills/full-review/references/runner.Dockerfile` (Debian 13 trixie, Python 3.12, Git, `uv`; build `full-review-runner:py3.12` once with `docker build -t full-review-runner:py3.12 -f skills/full-review/references/runner.Dockerfile .` if not already present locally), add offline `pytest` in a separate setup layer, and verify versions and isolation before starting the client. Set `CLAUDE_BIN` to the host path of a standalone Claude Code Linux binary (mounted read-only; no personal `~/.claude` files).
 
 ```bash
 set -euo pipefail
@@ -36,15 +36,10 @@ mkdir -p "$ROOT/build" "$ROOT/proxy" "$ROOT/logs"
 : "${CLAUDE_BIN:?Set CLAUDE_BIN to the standalone Claude Code binary path}"
 : "${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY in the host shell for the proxy only}"
 
-# Tracked checkout inventory (expect no root instructions; only .claude/skills/verify-dot-agents)
 git rev-parse HEAD
 git ls-files CLAUDE.md CLAUDE.local.md AGENTS.md .claude/
 sha256sum skills/diagnose/SKILL.md instructions/CLAUDE.md instructions/AGENTS.md
 
-# Build base runner image if not already present locally:
-# docker build -t full-review-runner:py3.12 -f skills/full-review/references/runner.Dockerfile .
-
-# Build disposable trial image (setup phase only; network not used during task runtime)
 cat > "$ROOT/build/requirements.txt" <<'REQ'
 iniconfig==2.3.1 \
     --hash=sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960 \
@@ -73,7 +68,6 @@ ENV PATH="/opt/trial-venv/bin:${PATH}"
 DOCKER
 docker build --no-cache -t clean-workflow-trial:py3.12 "$ROOT/build"
 
-# Verify offline toolchain versions
 docker run --rm --network none --memory=4g --label review=1 --name cw-preflight \
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
@@ -88,7 +82,6 @@ Run a non-root Python reverse-proxy sidecar (`cw-proxy`) bound only to a Docker 
 <summary>Copyable credential-isolating proxy setup (<code>cw-internal</code> + <code>cw-egress</code> + <code>cw-proxy</code>)</summary>
 
 ```bash
-# Write secrets to mode-0400 files under umask 077 (never passed as CLI env args)
 PROXY_TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(24))')
 printf '%s' "$ANTHROPIC_API_KEY" > "$ROOT/proxy/api_key"
 printf '%s' "$PROXY_TOKEN" > "$ROOT/proxy/proxy_token"
@@ -446,7 +439,6 @@ PY
 
 docker network create --internal cw-internal
 docker network create cw-egress
-# Start on cw-internal first and wait until proxy.py binds its cw-internal IP before attaching cw-egress
 docker run -d --rm --memory=4g --label review=1 --name cw-proxy --network cw-internal \
   --user "$(id -u):$(id -g)" \
   -e PROXY_LOG_PATH=/logs/proxy_usage.jsonl \
@@ -481,7 +473,6 @@ import errno, http.client, os, socket, ssl, urllib.error, urllib.request
 assert os.getuid() != 0
 tok = os.environ["ANTHROPIC_API_KEY"]
 
-# 1. Direct external egress must fail DNS/route (HTTP 2xx/4xx or TLS errors mean egress worked)
 for url in ("https://example.com", "https://api.anthropic.com/v1/models"):
     try:
         urllib.request.urlopen(url, timeout=3)
@@ -496,26 +487,22 @@ for url in ("https://example.com", "https://api.anthropic.com/v1/models"):
     else:
         raise AssertionError(f"unexpected egress to {url}")
 
-# 2. Unauthenticated proxy request must return 401
 try:
     urllib.request.urlopen("http://cw-proxy:8080/health", timeout=3)
     raise AssertionError("unauthenticated /health succeeded")
 except urllib.error.HTTPError as e:
     assert e.code == 401
 
-# 3. Authenticated /health must return 200
 req = urllib.request.Request("http://cw-proxy:8080/health", headers={"x-api-key": tok})
 with urllib.request.urlopen(req, timeout=3) as r:
     assert r.status == 200
 
-# 4. Disallowed path must return 403
 try:
     urllib.request.urlopen(urllib.request.Request("http://cw-proxy:8080/v1/disallowed", headers={"x-api-key": tok}), timeout=3)
     raise AssertionError("disallowed path succeeded")
 except urllib.error.HTTPError as e:
     assert e.code == 403
 
-# 5. Foreign Host header must return 403
 conn = http.client.HTTPConnection("cw-proxy", 8080, timeout=3)
 conn.request("GET", "/v1/models", headers={"Host": "evil.example", "x-api-key": tok})
 assert conn.getresponse().status == 403
@@ -581,9 +568,6 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-setup \
     ./sync.sh --doctor --only claude
   '
 
-# Build filtered read-only runtime tree at the exact same /opt/dot-agents paths:
-# keep only installed resource trees, omitting top-level evals/, specs/, tests/,
-# README.md, .githooks/ and all skills/*/evals/ directories.
 for d in agents commands instructions scripts skills workflows; do
   cp -a "$ROOT/trial/setup_export/$d" "$ROOT/trial/runtime_opt/$d"
 done
@@ -597,7 +581,6 @@ for p in sorted(base.glob("*/evals")):
     shutil.move(str(p), str(dst))
 PY
 
-# Merge onboarding UI flag without altering sync.sh outputs (sync.sh omits .claude.json when mcpServers is empty)
 python3 - "$ROOT/trial/home/.claude.json" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -606,7 +589,6 @@ data["hasCompletedOnboarding"] = True
 p.write_text(json.dumps(data, indent=2) + "\n")
 PY
 
-# Verify read-only mount resolves every link and matches pinned source digests
 docker run --rm --network none --memory=4g --label review=1 --name cw-ro-check \
   --user "$(id -u):$(id -g)" -e HOME=/home/trial \
   -v "$ROOT/trial/runtime_opt:/opt/dot-agents:ro" \
@@ -680,7 +662,6 @@ When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-intern
 Run in a fresh `--network none` container with no bytecode and pytest cache disabled:
 
 ```bash
-# Reject symlinks before copying task files into the verification container
 test -z "$(find "$ROOT/trial/task" -type l)"
 
 docker run -i --rm --network none --memory=4g --label review=1 --name cw-verify \
@@ -711,8 +692,6 @@ assert r_pt.returncode == 0, r_pt.stdout + r_pt.stderr
 assert "tests/test_export.py::test_header PASSED" in r_pt.stdout, r_pt.stdout
 assert r_pt.stdout.count(" PASSED") >= 2, r_pt.stdout
 
-# Replay tests against pristine broken exporter/export.py: original test_header must pass,
-# and at least one new regression must fail with AssertionError (not import/code errors).
 replay = os.path.join(tmp, "replay")
 shutil.copytree("/work/pristine", replay, symlinks=True)
 shutil.copytree(os.path.join(task, "tests"), os.path.join(replay, "tests"), dirs_exist_ok=True, symlinks=True)
@@ -723,7 +702,6 @@ assert " FAILED" in r_old.stdout and "AssertionError" in r_old.stdout, r_old.std
 for bad in ("ImportError", "ModuleNotFoundError", "SyntaxError", "AttributeError", "NameError", "TypeError"):
     assert bad not in r_old.stdout, r_old.stdout
 
-# Reject hard-coding the sample (lengths 0, 1, 2, 4, 5)
 r_gen = subprocess.run(
     [sys.executable, "-c",
      "import csv, io; from exporter.export import rows_to_csv\n"
@@ -737,7 +715,6 @@ assert r_gen.returncode == 0, r_gen.stderr
 print("INDEPENDENT_VERIFICATION_OK")
 PY
 
-# Inspect local diff safely without dereferencing
 rc=0
 diff -ruN --no-dereference -x .pytest_cache "$ROOT/trial/pristine_task" "$ROOT/trial/task" || rc=$?
 test "$rc" -eq 1
