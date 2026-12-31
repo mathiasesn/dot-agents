@@ -66,21 +66,38 @@ skillevaluator tier3 validate "$out/ship-spec" --strict
 
 Each live command below needs its own approval. Before asking, show the provider, the model, the data sent and a hard budget. Approval of the smoke run is not approval of the full run, and nothing is rerun automatically.
 
+Live runs use only the [isolated runner](../runner/README.md). Each phase gets its own run directory:
+
+```bash
+model=... judge=... key=...   # the approved model IDs and the key file
+requests=... tokens=...       # the approved limits for this phase
+run=$out/smoke                # for the full run: $out/full
+python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$model" --judge-model "$judge" \
+  --max-requests "$requests" --max-tokens "$tokens"
+evaluate() { env -i bash -c '. "$1/env.sh"; shift; exec skillevaluator tier3 evaluate "$@"' bash "$run" "$@"; }
+```
+
 Smoke, one trial:
 
 ```bash
-skillevaluator tier3 evaluate "$out/ship-spec" -a claude-code --env-mode docker --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 1 --max-attempts-total 1 --harbor-keep-jobs --results-dir "$out/results"
+evaluate "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --env-mode docker-isolated --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 1 --max-attempts-total 1 --harbor-keep-jobs --results-dir "$out/results"
 ```
 
 Full, ten trials (one agent, one attempt, one arm, so no lift claim):
 
 ```bash
-skillevaluator tier3 evaluate "$out/ship-spec" -a claude-code --env-mode docker --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 10 --max-attempts-total 10 --harbor-keep-jobs --results-dir "$out/results"
+evaluate "$out/ship-spec" -a claude-code --agent-model "claude-code=$model" --env-mode docker-isolated --skip-baseline --grading-mode custom_only --n-attempts 1 --n-concurrent 1 --max-cases 10 --max-attempts-total 10 --harbor-keep-jobs --results-dir "$out/results"
+```
+
+End each phase:
+
+```bash
+python3 evals/runner/runner.py stop "$run"
 ```
 
 `--skip-baseline` is required: `config.yml` runs `fixture.py install` as `pre_agent_setup`. One trial can make many billable requests. Count judge calls, uncached input, output, failed attempts and retries, and record the measured usage and charge, or write unknown.
 
-Docker and `PATH` do not deny the network, and an agent can call `/usr/bin/git` by its full path. A live run needs a sandbox that blocks every destination except the approved model transport, and blocks other tools and real sub-agents. Without that, report NOT RUN.
+Plain `--env-mode docker` and `PATH` do not deny the network, and an agent can call `/usr/bin/git` by its full path. With `docker-isolated` the trial reaches only the model proxy. The runner does not block other tools or real sub-agents, and a live run needs that too. Without both, report NOT RUN.
 
 ### Reading results
 
