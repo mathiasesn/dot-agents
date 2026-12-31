@@ -21,8 +21,8 @@ trial token only   no route, no host address   holds the real key
 - Graders against deliberate sabotage. Files that the agent changed as root in its own container, for example `/usr/local/bin/python3`, stay changed when the graders run. An agent that replaces a program the container starts with, such as `/bin/sleep`, can also start its own process again after the restart, and then read or change the graders.
 - Trials that start at the same moment. They would share the network and reach each other. The mode refuses to start a trial while another one is attached, and `run` passes `--n-concurrent 1`.
 - The image build. It runs before the trial, with normal network access, so only build Dockerfiles you trust.
-- Spending. The proxy limits are a second stop. A prompt is counted only when its answer arrives, so the requests in flight (at most 4 per model) can pass the token limit by the size of their prompts. A request that gets no answer counts only as its `max_tokens`.
-- The judge against open agent calls when both use the same model. Calls that an agent left open at its timeout can hold all 4 slots, and the judge gives up after about a minute. Use different models. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
+- Spending. The proxy limits are a second stop. A prompt is counted only when its answer arrives, so the requests in flight (at most 4 per model) can pass the token limit by the size of their prompts. A request that gets no answer counts only as its `max_tokens`. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
+- The judge against open agent calls when both use the same model. Calls that an agent left open at its timeout can hold all 4 slots, and the judge gives up after about a minute. Use different models.
 
 ## Use
 
@@ -42,7 +42,7 @@ The run directory must be new and outside every Git work tree, and its parent mu
 
 `run` starts `skillevaluator tier3 evaluate` with your arguments and only the phase's environment, so your own keys and settings stay out. It adds `--env-mode docker-isolated --n-concurrent 1` last, so they win over earlier values.
 
-`stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and why requests were refused, and removes the containers and networks, also a trial container that a killed run left behind. Delete the run directory yourself. After `token limit`, `request limit` or `stopped`, the later trials are incomplete, not failed: don't count them.
+`stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and why requests were refused, and removes the containers and networks, also a trial container that a killed run left behind. Delete the run directory yourself. After `token limit`, `request limit`, `open requests hold the remaining tokens` or `stopped`, the later trials are incomplete, not failed: don't count them.
 
 ## Check
 

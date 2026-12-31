@@ -286,9 +286,11 @@ class Check:
         # The proxy drops the User-Agent. Only Claude Code uses the agent model; the judges use their own.
         reached = sum(entry["model"] == AGENT for entry in runner.lines(run_dir / "upstream.jsonl"))
         refused = {f"{e['status']} {e['reason']}" for e in runner.lines(run_dir / "usage.jsonl") if "reason" in e}
-        # A grader that crashed leaves a reward of 0 and an "error" here.
+        # A crashed grader still leaves a reward of 0. SkillEvaluator adds "error"; ship-spec's catches its own.
         graded = [json.loads(path.read_text()) for path in out.rglob("verifier/custom_reward.json")]
-        errors = [reward["error"] for reward in graded if "error" in reward] or ([] if graded else ["it did not run"])
+        caught = "incomplete:grader-error"
+        errors = [r.get("error", caught) for r in graded if "error" in r or caught in r.get("failures", [])]
+        errors = errors or ([] if graded else ["it did not run"])
         summary = (
             f"trial ran: {ran}, Claude Code {version}, {reached} of its requests reached the fake upstream, "
             f"evaluate exit {code}, refused by the proxy: {sorted(refused) or 'none'}, "
