@@ -11,6 +11,7 @@ import signal
 import stat
 import sys
 import threading
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ BLOCKS = ("text", "image", "document", "search_result", "thinking", "redacted_th
 KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 HIDDEN = "[redacted]"
 TIMEOUT = 600  # seconds; slow model answers
-IN_FLIGHT = 4  # billed requests at once: their input is counted only when they are answered
+IN_FLIGHT = 4  # billed requests at once per model: their input is counted only when they are answered
 
 
 class Refused(Exception):
@@ -115,29 +116,32 @@ class Proxy(ThreadingHTTPServer):
         self.token = config["token"].encode()
         self.models = config["models"]
         self.max_requests, self.max_tokens = config["max_requests"], config["max_tokens"]
-        self.forwarded = self.used = self.reserved = self.in_flight = 0
+        self.forwarded = self.used = self.reserved = 0
+        self.in_flight = Counter()  # per model, so an agent's open calls cannot block the judge
         self.stopped = False
         self.lock = threading.Lock()
         super().__init__((config["listen_host"], config["listen_port"]), Handler)
 
-    def admit(self, reserve):
+    def admit(self, model, reserve):
         with self.lock:
             if self.stopped:
                 raise Refused(429, "stopped: an answer had no usage")
             if self.forwarded >= self.max_requests:
                 raise Refused(429, "request limit")
-            if self.used + self.reserved + reserve > self.max_tokens:
+            if self.used + reserve > self.max_tokens:
                 raise Refused(429, "token limit")
-            if reserve and self.in_flight >= IN_FLIGHT:
+            if self.used + self.reserved + reserve > self.max_tokens:
+                raise Refused(429, "open requests hold the remaining tokens", retry_after=20)
+            if reserve and self.in_flight[model] >= IN_FLIGHT:
                 raise Refused(429, "too many requests at once", retry_after=20)
             self.forwarded += 1
             self.reserved += reserve
-            self.in_flight += reserve > 0
+            self.in_flight[model] += reserve > 0
 
-    def settle(self, reserve, spent, missing):
+    def settle(self, model, reserve, spent, missing):
         with self.lock:
             self.reserved -= reserve
-            self.in_flight -= reserve > 0
+            self.in_flight[model] -= reserve > 0
             self.used += spent
             self.stopped = self.stopped or missing
 
@@ -214,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             reserve = request.get("max_tokens") if billed else 0
             if billed and (type(reserve) is not int or reserve < 1):
                 raise Refused(400, "max_tokens is not a positive integer")
-            self.server.admit(reserve)
+            self.server.admit(model, reserve)
         except Refused as refusal:
             self.server.log(refusal.status, model, reason=refusal.reason)
             self.fail(refusal.status, refusal.reason, refusal.headers)
@@ -270,11 +274,11 @@ class Handler(BaseHTTPRequestHandler):
         # Settled and logged before the answer is complete, so the client's next request sees it.
         # A request without any answer may still be billed, so it costs what it reserved.
         spent = sum(usage.values()) if usage else reserve if sent and status is None else 0
-        self.server.settle(reserve, spent, missing=billed and status == 200 and not usage)
+        self.server.settle(model, reserve, spent, missing=billed and status == 200 and not usage)
         if streamed:
             self.server.log(status, model, usage)
         elif data is None:
-            self.server.log(502, model)
+            self.server.log(502, model, reason=f"no answer: counted {spent} tokens" if spent else None)
             self.fail(502, "upstream connection failed")
         else:
             self.server.log(status, model, usage)

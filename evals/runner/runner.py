@@ -22,6 +22,8 @@ IMAGE = "python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6
 UPSTREAM = "https://api.anthropic.com"
 PORT = 8080
 TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+VERSIONS = "skillevaluator 1.4.0, harbor 0.27.0"  # the env mode overrides their private methods
+VERSION = "import importlib.metadata as m; print(', '.join(f'{n} {m.version(n)}' for n in ('skillevaluator', 'harbor')))"
 PURELIB = "import sysconfig; print(sysconfig.get_path('purelib'))"
 
 
@@ -42,9 +44,8 @@ def lines(path):
     return found
 
 
-def make_venv(venv):
+def make_venv(venv, tool):
     """The installed SkillEvaluator plus our env mode, without changing the installed tool."""
-    tool = Path(shutil.which("skillevaluator")).resolve().parent
     python = venv / "bin" / "python"
     sh("uv", "venv", "-q", "--offline", "--no-python-downloads", "--python", str(tool / "python"), str(venv))
     tool_site = sh(str(tool / "python"), "-I", "-B", "-c", PURELIB).stdout.strip()
@@ -122,12 +123,16 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     major = re.match(r"(\d+)\.\d", version)
     if not major or int(major[1]) < 28:
         raise RuntimeError(f"the Docker server version is {version!r}, but the isolated network needs 28 or newer")
+    tool = Path(shutil.which("skillevaluator")).resolve().parent
+    found = sh(str(tool / "python"), "-I", "-B", "-c", VERSION).stdout.strip()
+    if found != VERSIONS:
+        raise RuntimeError(f"found {found}, but the runner is only checked with {VERSIONS}")
 
     os.umask(0o077)
     run_dir.mkdir(mode=0o700)
     for name in ("home", "tmp", "state"):
         (run_dir / name).mkdir()
-    make_venv(run_dir / "venv")
+    make_venv(run_dir / "venv", tool)
 
     tag = secrets.token_hex(4)
     names = {
@@ -221,12 +226,14 @@ def stop(run_dir):
                 continue
             total = totals.setdefault(str(entry.get("model")), Counter())
             total["requests"] += 1
-            total["refused"] += "reason" in entry
+            total["refused"] += "reason" in entry and entry["status"] != 502
             for kind in TOKENS:
                 total[kind] += entry.get(kind) or 0
         for model, total in sorted(totals.items()):
             counts = " ".join(f"{key}={total[key]}" for key in ("requests", "refused", *TOKENS))
             print(f"{json.dumps(model)}: {counts}")
+        for reason, count in Counter(e["reason"] for e in lines(usage) if "reason" in e).most_common():
+            print(f"{count}x {reason}")
         if not totals:
             print("no requests")
     else:

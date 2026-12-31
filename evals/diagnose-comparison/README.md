@@ -1,6 +1,6 @@
 # diagnose: current, shorter and no skill on the same tasks
 
-**Status: NOT RUN — investigate; behavioral comparison outstanding.** Everything below was prepared and checked offline. No model, provider, download or container was used, so nothing here says how any arm behaves. Issue: [#49](https://github.com/mathiasesn/dot-agents/issues/49).
+**Status: NOT RUN — investigate; behavioral comparison outstanding.** No model or provider was used. The [isolated runner](../runner/README.md)'s check built the staged image and ran the first case against a fake provider, so nothing here says how any arm behaves. Issue: [#49](https://github.com/mathiasesn/dot-agents/issues/49).
 
 | Arm | Skill in the workspace | Tier 3 flag |
 | --- | --- | --- |

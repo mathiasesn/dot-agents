@@ -1,8 +1,13 @@
 """Offline tests of what proxy.py refuses inside messages and what runner.py start refuses.
 Run: python3 evals/runner/test_guards.py"""
 
+import asyncio
+import contextlib
+import io
+import json
 import os
 import socket
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -10,9 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import proxy as proxy_module
 import runner
 import test_proxy
-from test_proxy import msg, user
+from test_proxy import JUDGE, KEY, MODEL, TOKEN, USAGE, msg, user
 
 TEXT = {"type": "text", "text": "x"}
 REFERENCE = {"type": "tool_reference", "name": "a"}
@@ -113,6 +119,7 @@ class ProxyGuards(unittest.TestCase):
                 status, headers, _, entry = proxy.post()
                 self.assertEqual((status, headers["retry-after"]), (429, "20"), entry)
                 self.assertEqual(len(proxy.up.seen), 4)
+                proxy.ok(msg(model=JUDGE))
                 proxy.ok(path="/v1/messages/count_tokens")
             finally:
                 proxy.release.set()
@@ -125,8 +132,82 @@ class ProxyGuards(unittest.TestCase):
         self.proxy.start(max_tokens=300)
         self.assertEqual(self.proxy.post(path="/v1/messages/count_tokens")[0], 502)
         for _ in range(3):
-            self.assertEqual(self.proxy.post(msg(max_tokens=100))[0], 502)
+            status, _, _, entry = self.proxy.post(msg(max_tokens=100))
+            self.assertEqual((status, entry["reason"]), (502, "no answer: counted 100 tokens"))
         self.proxy.refused(429, msg(max_tokens=1))
+
+    def test_tokens_held_by_open_requests(self):
+        proxy = self.proxy
+        proxy.up.reply = proxy.held
+        proxy.start(max_tokens=1000)
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(proxy.send, msg(max_tokens=600, system="HOLD"))
+            try:
+                self.assertTrue(proxy.arrived.acquire(timeout=5))
+                self.assertEqual(proxy.post(msg(max_tokens=600))[1]["retry-after"], "20")
+                self.assertNotIn("retry-after", proxy.post(msg(max_tokens=1001))[1])
+            finally:
+                proxy.release.set()
+            self.assertEqual(job.result()[0], 200)
+        proxy.line()
+        proxy.ok(msg(max_tokens=600))
+
+    def test_final_limits_have_no_retry_after(self):
+        for limit in ({"max_requests": 1}, {"max_tokens": 110}):
+            with self.subTest(limit=limit):
+                self.proxy.start(**limit)
+                self.proxy.ok()
+                status, headers, _, _ = self.proxy.post()
+                self.assertEqual(status, 429)
+                self.assertNotIn("retry-after", headers)
+
+    def test_max_tokens_is_a_positive_integer(self):
+        for value in (0, -1, "5", True, None, 1.5):
+            with self.subTest(value=value):
+                self.proxy.refused(400, msg(max_tokens=value))
+        body = msg()
+        del body["max_tokens"]
+        self.proxy.refused(400, body)
+
+    def test_the_upstream_gets_what_was_checked(self):
+        self.proxy.ok(b'{"model": "other-model", ' + json.dumps(msg()).encode()[1:])
+        self.assertNotIn(b"other-model", self.proxy.up.seen[-1][3])
+
+    def test_numbers_are_finite(self):
+        for number in (b"NaN", b"Infinity", b"-Infinity", b"1e999"):
+            with self.subTest(number=number):
+                self.proxy.refused(400, b'{"temperature": ' + number + b", " + json.dumps(msg()).encode()[1:])
+
+    def test_body_framing(self):
+        self.proxy.start()
+        body = json.dumps(msg()).encode()
+        size = b"content-length: %d\r\n" % len(body)
+        for name, framing in (("both", size + b"transfer-encoding: chunked\r\n"), ("two", size * 2),
+                              ("short", b"content-length: %d\r\n" % (len(body) + 1))):
+            with self.subTest(name), socket.create_connection(("127.0.0.1", self.proxy.port), 5) as conn:
+                head = b"POST /v1/messages HTTP/1.0\r\nx-api-key: " + TOKEN.encode() + b"\r\n"
+                conn.sendall(head + framing + b"\r\n" + body)
+                conn.shutdown(socket.SHUT_WR)
+                self.assertIn(b" 400 ", conn.makefile("rb").readline())
+                self.assertEqual(self.proxy.line()["status"], 400)
+        self.assertEqual(self.proxy.up.seen, [])
+
+    def test_usage_that_cannot_be_trusted_stops_the_phase(self):
+        for value in (-1, True, "44", 1.5):
+            with self.subTest(value=value):
+                self.proxy.up.reply = lambda h, body, v=value: test_proxy.answer(h, body={"usage": {**USAGE, "output_tokens": v}})
+                self.proxy.start()
+                self.proxy.post()
+                self.proxy.refused(429)
+
+    def test_errors_do_not_print_their_message(self):
+        with contextlib.redirect_stderr(io.StringIO()) as printed:
+            try:
+                raise ValueError(KEY)
+            except ValueError:
+                proxy_module.Proxy.handle_error(mock.Mock(), None, ("127.0.0.1", 1))
+        self.assertNotIn(KEY, printed.getvalue())
+        self.assertIn("ValueError", printed.getvalue())
 
     def test_a_failed_connection_costs_nothing(self):
         with socket.create_server(("127.0.0.1", 0)) as unused:
@@ -141,12 +222,13 @@ class PastGuards(Exception):
 
 
 class RunnerGuards(unittest.TestCase):
-    def start(self, version="28.3.3", context="default", **env):
+    def start(self, version="28.3.3", context="default", tool=runner.VERSIONS, **env):
         """runner.start with a stubbed Docker, up to the first thing it changes."""
         answers = {("docker", "version"): version, ("docker", "context"): context}
 
         def sh(*cmd, check=True):
-            return SimpleNamespace(stdout=answers[cmd[:2]] + "\n", stderr="", returncode=0)
+            out = tool if cmd[0].endswith("/python") else answers[cmd[:2]]
+            return SimpleNamespace(stdout=out + "\n", stderr="", returncode=0)
 
         with (tempfile.NamedTemporaryFile() as key, mock.patch.dict(os.environ), mock.patch.object(runner, "sh", sh),
               mock.patch.object(runner.shutil, "which", "/usr/bin/{}".format),
@@ -160,16 +242,37 @@ class RunnerGuards(unittest.TestCase):
                 self.assertFalse(run_dir.exists())
 
     def test_leftover_trials_are_removed(self):
-        calls = []
+        for listed in ("p\ntrial\n", "trial\n"):  # the proxy is not on the network yet when start fails early
+            calls = []
+
+            def sh(*cmd, check=True, listed=listed, calls=calls):
+                calls.append(cmd)
+                return SimpleNamespace(stdout=listed if "ps" in cmd else "", stderr="", returncode=0)
+
+            with self.subTest(listed=listed), mock.patch.object(runner, "sh", sh):
+                self.assertEqual(runner.remove({"proxy": "p", "isolated_network": "i", "network": "n"}), [])
+                self.assertEqual(calls[0][1:5], ("ps", "-a", "--filter", "network=i"))
+                self.assertEqual(calls[1], ("docker", "rm", "-f", "-v", "p", "trial"))
+
+    def test_other_skillevaluator_versions(self):
+        for tool in ("skillevaluator 1.5.0, harbor 0.27.0", "skillevaluator 1.4.0, harbor 0.28.0", ""):
+            with self.subTest(tool=tool), self.assertRaisesRegex(RuntimeError, "only checked with"):
+                self.start(tool=tool)
+
+    def test_stop_says_why_requests_were_refused(self):
+        log = [{"status": 200, "model": MODEL, **USAGE}, {"status": 502, "model": MODEL, "reason": "no answer"},
+               *[{"status": 429, "model": MODEL, "reason": "token limit"}] * 2]
 
         def sh(*cmd, check=True):
-            calls.append(cmd)
-            return SimpleNamespace(stdout="p\ntrial\n" if "ps" in cmd else "", stderr="", returncode=0)
+            out = {"logs": "\n".join(map(json.dumps, log)), "context": "default"}.get(cmd[1], "")
+            return SimpleNamespace(stdout=out, stderr="", returncode=0)
 
-        with mock.patch.object(runner, "sh", sh):
-            self.assertEqual(runner.remove({"proxy": "p", "isolated_network": "i", "network": "n"}), [])
-        self.assertEqual(calls[0][1:5], ("ps", "-a", "--filter", "network=i"))
-        self.assertEqual(calls[1], ("docker", "rm", "-f", "-v", "p", "trial"))
+        with (tempfile.TemporaryDirectory() as run_dir, mock.patch.object(runner, "sh", sh),
+              mock.patch.dict(os.environ, DOCKER_HOST=""), contextlib.redirect_stdout(io.StringIO()) as printed):
+            Path(run_dir, "runner.json").write_text('{"proxy": "p", "isolated_network": "i", "network": "n"}')
+            runner.stop(run_dir)
+        self.assertIn("requests=4 refused=2 ", printed.getvalue())
+        self.assertIn("2x token limit\n1x no answer\n", printed.getvalue())
 
     def test_docker_version(self):
         for version in ("28.0.0", "28.3.3", "29.0.0-rc.1", "100.1"):
@@ -187,6 +290,34 @@ class RunnerGuards(unittest.TestCase):
                 self.start(context=context)
         with mock.patch.dict(os.environ, DOCKER_HOST="tcp://x"), self.assertRaisesRegex(RuntimeError, "DOCKER_HOST"):
             runner.stop("/nonexistent")
+
+
+class NetworkGuards(unittest.TestCase):
+    def start(self, *attached):
+        """The env mode's start on an isolated network with these containers, without SkillEvaluator."""
+        name = "skillevaluator.tier3.harbor.secure_docker_environment"
+        parts = name.split(".")
+        fakes = {".".join(parts[:end]): mock.MagicMock() for end in range(1, len(parts) + 1)}
+        fakes[name].SkillEvaluatorSecureDockerEnvironment = type("Base", (), {})
+        source = Path(runner.HERE, "src/eval_runner/environment.py").read_text()
+        module = {}
+        with mock.patch.dict(sys.modules, fakes):
+            exec(compile(source, "environment.py", "exec"), module)
+        env = object.__new__(module["IsolatedDockerEnvironment"])
+        env._network, env.environment_dir = "n", Path("/nonexistent")
+        env._inspect = mock.AsyncMock(return_value={
+            "Name": "n", "Driver": "bridge", "Internal": True, "EnableIPv6": False,
+            "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"},
+            "Containers": {name: {"Name": name} for name in attached}})
+        asyncio.run(env.start(False))
+
+    def test_only_the_proxy_is_attached(self):
+        with self.assertRaisesRegex(RuntimeError, "proxy is not running"):
+            self.start()
+        with self.assertRaisesRegex(RuntimeError, "another trial is running.*killed run"):
+            self.start("proxy", "leftover")
+        with self.assertRaises(AttributeError):  # past the guard: the fake base class cannot start anything
+            self.start("proxy")
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ class Check:
         self.made = [self.tag]  # names in Docker that are ours
         self.expected = dict(CHECKS)
         for number, path in enumerate(studies):
-            self.expected[f"staged-{number}"] = f"staged study {path.name}: its trial runs with Claude Code {VERSION}"
+            self.expected[f"staged-{number}"] = f"staged study {path.name}: its trial and grader run with Claude Code {VERSION}"
         names = ("provider", "grader", "expected", "solution", "skill", "other-arm", "raw-log", "decoy")
         self.markers = {name: f"mark{secrets.token_hex(16)}" for name in names}
         self.key = root / "key"
@@ -277,7 +277,8 @@ class Check:
         runner.sh("git", "init", "-q", str(skill))
         run_dir, out = self.root / f"run-staged-{number}", self.root / f"results-staged-{number}"
         with self.runner(run_dir):
-            flags = ("--skip-baseline", "--timeout-multiplier", "4")
+            # Without the case judges: the fake one can't answer a study's own questions, and that skips the grader.
+            flags = ("--skip-baseline", "--timeout-multiplier", "4", "--grading-mode", "custom_only")
             code, _ = self.evaluate(run_dir, skill, out, *flags, timeout=3600)
         events = [event for path in out.rglob("agent/claude-code.txt") for event in runner.lines(path)]
         version = next((e.get("claude_code_version") for e in events if e.get("subtype") == "init"), None)
@@ -285,11 +286,15 @@ class Check:
         # The proxy drops the User-Agent. Only Claude Code uses the agent model; the judges use their own.
         reached = sum(entry["model"] == AGENT for entry in runner.lines(run_dir / "upstream.jsonl"))
         refused = {f"{e['status']} {e['reason']}" for e in runner.lines(run_dir / "usage.jsonl") if "reason" in e}
+        # A grader that crashed leaves a reward of 0 and an "error" here.
+        graded = [json.loads(path.read_text()) for path in out.rglob("verifier/custom_reward.json")]
+        errors = [reward["error"] for reward in graded if "error" in reward] or ([] if graded else ["it did not run"])
         summary = (
             f"trial ran: {ran}, Claude Code {version}, {reached} of its requests reached the fake upstream, "
-            f"evaluate exit {code}, refused by the proxy: {sorted(refused) or 'none'}"
+            f"evaluate exit {code}, refused by the proxy: {sorted(refused) or 'none'}, "
+            f"grader: {errors or 'ok'}"
         )
-        good = ran and version == VERSION and reached
+        good = ran and version == VERSION and reached and not errors
         self.record(f"staged-{number}", "" if good else f"{summary}, see {out}.log")
         if good:
             print(f"    {summary}")
@@ -408,6 +413,8 @@ def main():
         "--staged", type=Path, action="append", default=[], help="a staged skill, to run its first case"
     )
     args = parser.parse_args()
+    if args.directory.exists():
+        parser.error(f"{args.directory} exists already: the directory must be new")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     return check_boundary(args.directory.resolve(), [path.resolve() for path in args.staged])
 

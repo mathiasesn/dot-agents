@@ -21,11 +21,12 @@ trial token only   no route, no host address   holds the real key
 - Graders against deliberate sabotage. Files that the agent changed as root in its own container, for example `/usr/local/bin/python3`, stay changed when the graders run. An agent that replaces a program the container starts with, such as `/bin/sleep`, can also start its own process again after the restart, and then read or change the graders.
 - Trials that start at the same moment. They would share the network and reach each other. The mode refuses to start a trial while another one is attached, and `run` passes `--n-concurrent 1`.
 - The image build. It runs before the trial, with normal network access, so only build Dockerfiles you trust.
-- Spending. The proxy limits are a second stop. A prompt is counted only when its answer arrives, so the requests in flight (at most 4) can pass the token limit by the size of their prompts. A request that gets no answer counts only as its `max_tokens`. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
+- Spending. The proxy limits are a second stop. A prompt is counted only when its answer arrives, so the requests in flight (at most 4 per model) can pass the token limit by the size of their prompts. A request that gets no answer counts only as its `max_tokens`.
+- The judge against open agent calls when both use the same model. Calls that an agent left open at its timeout can hold all 4 slots, and the judge gives up after about a minute. Use different models. The real ceiling is the spend limit on the key at the provider, so use a separate key that has one.
 
 ## Use
 
-You need Docker 28 or newer on the default local socket (no `DOCKER_HOST` and no other Docker context, because trials would not find it; `start` and `stop` refuse both), `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
+You need Docker 28 or newer on the default local socket (no `DOCKER_HOST` and no other Docker context, because trials would not find it; `start` and `stop` refuse both), `uv`, `skillevaluator` 1.4.0 with Harbor 0.27.0 (`start` refuses other versions, because the mode depends on their internals), and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
 
 ```bash
 python3 evals/runner/runner.py start ~/eval-runs/smoke --key-file ~/.config/eval-key \
@@ -41,7 +42,7 @@ The run directory must be new and outside every Git work tree, and its parent mu
 
 `run` starts `skillevaluator tier3 evaluate` with your arguments and only the phase's environment, so your own keys and settings stay out. It adds `--env-mode docker-isolated --n-concurrent 1` last, so they win over earlier values.
 
-`stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and removes the containers and networks, also a trial container that a killed run left behind. Delete the run directory yourself.
+`stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and why requests were refused, and removes the containers and networks, also a trial container that a killed run left behind. Delete the run directory yourself. After `token limit`, `request limit` or `stopped`, the later trials are incomplete, not failed: don't count them.
 
 ## Check
 
@@ -49,9 +50,9 @@ The run directory must be new and outside every Git work tree, and its parent mu
 python3 evals/runner/check.py ~/eval-runs/check
 ```
 
-This proves the points above with dummy data: a fake key, a fake upstream in a container and a fake `claude`. It needs what a run needs, but no key and no network, and takes a few minutes. It runs the real `skillevaluator tier3 evaluate` in both arms, and controls that must fail: a normal network, an internal network without the isolated gateway, the key put in the trial and a runner without the restart. It prints one line per check and exits 0 only when all of them ran and passed. It removes what it made in Docker and keeps the directory, which must be new. Don't run other Docker work meanwhile: anything new in Docker afterwards counts as left behind.
+This proves the points above with dummy data: a fake key, a fake upstream in a container and a fake `claude`. It needs what a run needs and internet access, but no key: one control opens a connection to 1.1.1.1 and resolves two names, and nothing calls a provider. It takes a few minutes. It runs the real `skillevaluator tier3 evaluate` in both arms, and controls that must fail: a normal network, an internal network without the isolated gateway, the key put in the trial and a runner without the restart. It prints one line per check and exits 0 only when all of them ran and passed. It removes what it made in Docker and keeps the directory, which must be new. Don't run other Docker work meanwhile: anything new in Docker afterwards counts as left behind.
 
-To check an already staged study, add `--staged <skill dir>`, once per study. Its first case then runs with its own Dockerfile and the real Claude Code against the fake upstream. **That build downloads packages and Claude Code.** Requests that the proxy refused are listed with their reason.
+To check an already staged study, add `--staged <skill dir>`, once per study. Its first case then runs with its own Dockerfile and grader and the real Claude Code against the fake upstream. It fails when the grader crashes; the score means nothing. **That build downloads packages and Claude Code.** Requests that the proxy refused are listed with their reason.
 
 ## Judges
 

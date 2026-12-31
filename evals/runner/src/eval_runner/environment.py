@@ -46,6 +46,8 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
                 "gateway_mode_ipv4=isolated and no IPv6"
             )
         attached = sorted(container["Name"] for container in (net.get("Containers") or {}).values())
+        if not attached:
+            raise RuntimeError("the proxy is not running: run runner.py stop, then start a new phase")
         if len(attached) != 1:
             raise RuntimeError(
                 f"only the proxy may be on the network when a trial starts, but found {attached}: another trial is "
