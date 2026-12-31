@@ -41,4 +41,16 @@ The run directory must be new and outside every Git work tree, and its parent mu
 
 `stop` saves the proxy log to `usage.jsonl` in the run directory, prints the totals per model and removes the container and networks. Delete the run directory yourself.
 
+## Check
+
+```bash
+python3 evals/runner/check.py ~/eval-runs/check
+```
+
+This proves the points above with dummy data: a fake key, a fake upstream in a container and a fake `claude`. It needs what a run needs, but no key and no network, and takes a few minutes. It runs the real `skillevaluator tier3 evaluate` in both arms, and controls that must fail: a normal network, an internal network without the isolated gateway, the key put in the trial and a runner without the restart. It prints one line per check and exits 0 only when all of them ran and passed. It removes what it made in Docker and keeps the directory, which must be new. Don't run other Docker work meanwhile: anything new in Docker afterwards counts as left behind.
+
+To check an already staged study, add `--staged <skill dir>`, once per study. Its first case then runs with its own Dockerfile and the real Claude Code against the fake upstream. **That build downloads packages and Claude Code.** Requests that the proxy refused are listed with their reason.
+
+## Judges
+
 The case judges run inside the trial container and use the proxy. SkillEvaluator's report-level judges (insights and case findings) run on the host, where the proxy's name does not resolve, so the report shows fixed fallback text for them.
