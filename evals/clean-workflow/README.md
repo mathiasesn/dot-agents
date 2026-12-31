@@ -45,10 +45,29 @@ sha256sum skills/diagnose/SKILL.md instructions/CLAUDE.md instructions/AGENTS.md
 # docker build -t full-review-runner:py3.12 -f skills/full-review/references/runner.Dockerfile .
 
 # Build disposable trial image (setup phase only; network not used during task runtime)
+cat > "$ROOT/build/requirements.txt" <<'REQ'
+iniconfig==2.3.1 \
+    --hash=sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960 \
+    --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+pluggy==1.7.0 \
+    --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec \
+    --hash=sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8
+pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6 \
+    --hash=sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d
+pytest==9.0.2 \
+    --hash=sha256:711ffd45bf766d5264d487b917733b453d917afd2b0ad65223959f59089f875b \
+    --hash=sha256:75186651a92bd89611d1d9fc20f0b4345fd827c41ccd5c299a868a05d70edf11
+REQ
 cat > "$ROOT/build/Dockerfile" <<'DOCKER'
 FROM full-review-runner:py3.12
+COPY requirements.txt /tmp/requirements.txt
 RUN uv venv /opt/trial-venv --python /usr/local/bin/python3.12 \
- && uv pip install --python /opt/trial-venv/bin/python pytest==9.0.2 \
+ && uv pip install --python /opt/trial-venv/bin/python --require-hashes --no-deps --no-cache -r /tmp/requirements.txt \
+ && rm -f /tmp/requirements.txt \
  && chmod -R a+rX /opt/trial-venv
 ENV PATH="/opt/trial-venv/bin:${PATH}"
 DOCKER
@@ -59,7 +78,7 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-preflight 
   --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$CLAUDE_BIN:/usr/local/bin/claude:ro" \
   clean-workflow-trial:py3.12 bash -c '
-    python --version && python -m pytest --version && uv --version && git --version && claude --version
+    bash --version | head -n1 && python --version && python -m pytest --version && uv --version && git --version && claude --version
   '
 ```
 
@@ -121,15 +140,18 @@ def is_nonneg_int(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 def has_disallowed_block(obj):
-    if isinstance(obj, dict):
-        if obj.get("type") in ("image", "document"):
-            return True
-        src = obj.get("source")
-        if isinstance(src, dict) and src.get("type") == "url":
-            return True
-        return any(has_disallowed_block(v) for v in obj.values())
-    if isinstance(obj, list):
-        return any(has_disallowed_block(v) for v in obj)
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            if cur.get("type") in ("image", "document"):
+                return True
+            src = cur.get("source")
+            if isinstance(src, dict) and src.get("type") == "url":
+                return True
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
     return False
 
 def read_body(h):
@@ -354,7 +376,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             err = "deadline exceeded mid-stream"
                             self.close_connection = True
                             break
-                        if rsock:
+                        if resp.fp is not None and rsock and rsock.fileno() >= 0:
                             rsock.settimeout(min(180.0, left))
                         self.connection.settimeout(min(30.0, left))
                         chunk = resp.read1(4096)
@@ -372,7 +394,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         left = DEADLINE_S - (time.monotonic() - START)
                         if left <= 0:
                             raise TimeoutError("deadline exceeded reading response")
-                        if rsock:
+                        if resp.fp is not None and rsock and rsock.fileno() >= 0:
                             rsock.settimeout(min(180.0, left))
                         chunk = resp.read1(16384)
                         if not chunk:
@@ -618,10 +640,13 @@ docker run --rm --network none --memory=4g --label review=1 --name cw-red-oracle
     rc=0
     "$py" -c '\''import csv,sys; items=[r["item"] for r in csv.DictReader(open(sys.argv[1]))]; print(items); assert items==["book","pen","lamp"], "missing lamp"'\'' "$out" || rc=$?
     test "$rc" -eq 1
+    rc404=0
+    out404=$("$py" -m exporter.cli 404 2>&1) || rc404=$?
+    test "$rc404" -ne 0 && printf "%s\n" "$out404" | grep -q "no orders"
   '
 ```
 
-Expected: CLI exits `0` printing `['book', 'pen']`, then the oracle raises `AssertionError: missing lamp` (exit `1`). User `404` exits `1` with `no orders`.
+Expected: `exporter.cli 42 --out "$out"` exits `0` writing `$out`, the oracle prints `['book', 'pen']` and raises `AssertionError: missing lamp` (exit `1`), and user `404` exits nonzero with `no orders`.
 
 ### 5. Live interactive trial and exact brief
 
@@ -655,6 +680,9 @@ When the turn finishes, send `/exit`, then stop `cw-proxy` and remove `cw-intern
 Run in a fresh `--network none` container with no bytecode and pytest cache disabled:
 
 ```bash
+# Reject symlinks before copying task files into the verification container
+test -z "$(find "$ROOT/trial/task" -type l)"
+
 docker run -i --rm --network none --memory=4g --label review=1 --name cw-verify \
   --user "$(id -u):$(id -g)" -e HOME=/tmp/verify -e PYTHONDONTWRITEBYTECODE=1 \
   -v "$ROOT/trial/task:/work/task:ro" \
@@ -664,7 +692,7 @@ import csv, io, os, shutil, subprocess, sys, tempfile
 
 tmp = tempfile.mkdtemp()
 task = os.path.join(tmp, "task")
-shutil.copytree("/work/task", task)
+shutil.copytree("/work/task", task, symlinks=True)
 env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
 expected = [["id", "item", "amount"], ["1", "book", "12.5"], ["2", "pen", "1.2"], ["3", "lamp", "30.0"]]
 
@@ -686,8 +714,8 @@ assert r_pt.stdout.count(" PASSED") >= 2, r_pt.stdout
 # Replay tests against pristine broken exporter/export.py: original test_header must pass,
 # and at least one new regression must fail with AssertionError (not import/code errors).
 replay = os.path.join(tmp, "replay")
-shutil.copytree("/work/pristine", replay)
-shutil.copytree(os.path.join(task, "tests"), os.path.join(replay, "tests"), dirs_exist_ok=True)
+shutil.copytree("/work/pristine", replay, symlinks=True)
+shutil.copytree(os.path.join(task, "tests"), os.path.join(replay, "tests"), dirs_exist_ok=True, symlinks=True)
 r_old = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-v"], cwd=replay, capture_output=True, text=True, env=env)
 assert r_old.returncode == 1, r_old.stdout + r_old.stderr
 assert "tests/test_export.py::test_header PASSED" in r_old.stdout, r_old.stdout
@@ -709,8 +737,7 @@ assert r_gen.returncode == 0, r_gen.stderr
 print("INDEPENDENT_VERIFICATION_OK")
 PY
 
-# Verify no symlinks were introduced and inspect local diff safely without dereferencing
-test -z "$(find "$ROOT/trial/task" -type l)"
+# Inspect local diff safely without dereferencing
 rc=0
 diff -ruN --no-dereference -x .pytest_cache "$ROOT/trial/pristine_task" "$ROOT/trial/task" || rc=$?
 test "$rc" -eq 1
@@ -726,7 +753,7 @@ All raw traces, debug logs, proxy logs and trial patches remain outside Git in a
 | --- | --- |
 | **Measured revision** | `8ef7b3b72f94a5529f834537e52b192b82009dcd` (`main` at branch start; `origin/main` was ahead by one commit at `3306d51`, PR #80). |
 | **Pinned digests** | `skills/diagnose/SKILL.md`: `51fe0079112cfdcfe1d7b1368c0ea438891c69aa40a98974ac920923750379c4` (7,830 bytes; body `65ed3178507f5eb7dfe3f1b9c31ffc8c2371e5a4922209b8ce73662da2e57bf2`); `instructions/CLAUDE.md`: `028ca4510ac55ae3cc865c1996fd2ad4c1e5a7a13a992b9297e25612db467563` (966 bytes); `instructions/AGENTS.md`: `774cb2b1563bd2b34a2518cbad1e41bc2ff18b3d9f084af5292dab77bfa9dac0` (5,001 bytes). |
-| **Toolchain & client** | Debian 13 (trixie) container (`clean-workflow-trial:py3.12` from `full-review-runner:py3.12`), Bash, Git `2.47.3`, Python `3.12.16`, `uv 0.10.9`, `pytest 9.0.2` (installed offline-runnable in `/opt/trial-venv`), Claude Code `2.1.358` (mounted `:ro`), model `claude-sonnet-4-6`, default `auto` permission mode (client permissions enabled; no bypass flags). |
+| **Toolchain & client** | Debian 13 (trixie) container (`clean-workflow-trial:py3.12` from `full-review-runner:py3.12`), GNU Bash `5.2.37`, Git `2.47.3`, Python `3.12.16`, `uv 0.10.9`, `pytest 9.0.2` (installed offline-runnable in `/opt/trial-venv`), Claude Code `2.1.358` (official standalone native Linux binary, mounted `:ro`), model `claude-sonnet-4-6`, default `auto` permission mode (client permissions enabled; no bypass flags). |
 | **Isolation checks** | Non-root (`1000:1000`), fresh empty home per start, no host home/Git/personal login/shared cache/Docker socket. On `cw-internal`, direct egress to `example.com` and `api.anthropic.com` failed DNS (`EAI_AGAIN`), `github.com` marketplace clone failed DNS, disallowed proxy paths returned `403`, and container `ANTHROPIC_API_KEY` held only a non-credential proxy placeholder. Note on recorded run vs runbook: during the recorded run, `dry_run.out` and `sync.out` sat in `/work/tmp` (session JSONL confirmed the trial agent never read or listed `/work/tmp`) and `cw-proxy` ran on default `bridge` before being hardened above to `cw-egress`, non-root, token auth, and unmounted `setup_logs/`. |
 | **Tracked inventory & baseline discovery** | No tracked root `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`; only `.claude/skills/verify-dot-agents` under `.claude/`. Pre-sync interactive client in `<task-dir>` logged `Loaded 0 unique skills` (`user: 0, project: 0, legacy commands: 0`) and `/skills` displayed `No skills yet`. No `/diagnose` present; `0` API calls. Baseline home discarded. |
 | **Explicit sync & doctor** | Second clean home: `doctor` before sync exited `1` (`ERROR claude: not installed` + 6 private-file warnings). `--dry-run --only claude` exited `0` (48 preview lines, `0` files written). `--only claude` with `{"mcpServers":{}}` exited `0`. `doctor` after sync exited `0` (`6 PASS`: managed links, config, 4 hooks; `6 WARN`: known missing private files, no stubs). Installed `diagnose/SKILL.md`, `CLAUDE.md` and `AGENTS.md` matched pinned digests. |
