@@ -11,8 +11,8 @@ trial token only   no route, no host address   holds the real key
 
 - The trial gets a random token for this phase, never the real key. The key is mounted only in the proxy container.
 - The trial can reach the proxy and nothing else. Its network is internal and has no gateway address on the host. The `docker-isolated` mode checks this before and after the container starts.
-- The proxy allows only the Messages and token-count endpoints for the agent and judge models. It refuses server-side tools, remote MCP servers and URL sources, so the agent cannot read the web through the provider.
-- The proxy stops at a request limit and a token limit, and logs token counts but no bodies or keys.
+- The proxy allows only the Messages and token-count endpoints for the agent and judge models. It refuses server-side tools, remote MCP servers, URL and file sources, and content block types it does not know, so the agent cannot read the web through the provider.
+- The proxy stops at a request limit and a token limit, and logs token counts but no bodies or keys. It refuses server-side compaction, because those tokens are missing from the counts it reads.
 - Before the graders are copied in, the trial container restarts, which ends every process the agent left running.
 
 ## What it does not protect
@@ -25,7 +25,7 @@ trial token only   no route, no host address   holds the real key
 
 ## Use
 
-You need Docker 28 or newer, `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
+You need Docker 28 or newer on the default local socket (no `DOCKER_HOST` and no other Docker context, because trials would not find it; `start` refuses both), `uv`, an installed `skillevaluator`, and the proxy image (`docker pull` the digest in `runner.py` once). Put the key in a file with mode 0600. Then:
 
 ```bash
 python3 evals/runner/runner.py start ~/eval-runs/smoke --key-file ~/.config/eval-key \

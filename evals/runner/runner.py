@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -103,6 +104,17 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     docker = shutil.which("docker")
     if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
         raise RuntimeError("docker, uv and skillevaluator must be on PATH")
+    # Trials get a clean environment, so they would look for the networks on the default socket.
+    if os.environ.get("DOCKER_HOST"):
+        raise RuntimeError("DOCKER_HOST is set, but trials can only use the default local Docker socket: unset it")
+    context = sh("docker", "context", "show").stdout.strip()
+    if context != "default":
+        raise RuntimeError(f"the Docker context is {context!r}, but trials can only use the default one")
+    # Older versions can ignore the isolated gateway option without an error.
+    version = sh("docker", "version", "--format", "{{.Server.Version}}").stdout.strip()
+    major = re.match(r"(\d+)\.\d", version)
+    if not major or int(major[1]) < 28:
+        raise RuntimeError(f"the Docker server version is {version!r}, but the isolated network needs 28 or newer")
 
     os.umask(0o077)
     run_dir.mkdir(mode=0o700)

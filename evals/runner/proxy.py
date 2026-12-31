@@ -18,6 +18,8 @@ PATHS = {f"/v1/messages{end}{query}" for end in ("", "/count_tokens") for query 
 BODY_KEYS = set("model messages system tools tool_choice metadata max_tokens thinking temperature top_p top_k stream "
                 "stop_sequences output_config output_format context_management cache_control".split())
 BODY_LIMIT = 32 * 1024 * 1024
+BLOCKS = ("text", "image", "document", "search_result", "thinking", "redacted_thinking", "tool_use", "tool_result",
+          "tool_reference", "tool_addition", "tool_removal")
 KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 HIDDEN = "[redacted]"
 TIMEOUT = 600  # seconds; slow model answers
@@ -35,21 +37,44 @@ def finite(text):
     return number
 
 
-def outside_source(request):
-    """True when a content block points outside the request (a URL, a file). tool_use input is not walked."""
-    todo = [request.get("system"), request.get("messages")]
+def check_blocks(request):
+    """Refuse blocks that are unknown, define a tool or point outside the request. tool_use input is not walked."""
+    messages = request.get("messages", [])
+    if not isinstance(messages, list) or not all(isinstance(message, dict) for message in messages):
+        raise Refused(400, "messages is not a list of objects")
+    todo = [request.get("system"), *(message.get("content") for message in messages)]
     while todo:
         item = todo.pop()
         if isinstance(item, list):
             todo += item
         elif isinstance(item, dict):
-            if "source" in item:
-                source = item["source"]
+            kind = item.get("type")
+            if kind not in BLOCKS:
+                raise Refused(403, "content block type not allowed")
+            if kind in ("tool_addition", "tool_removal"):
+                tool = item.get("tool")
+                if not isinstance(tool, dict) or tool.get("type") != "tool_reference":
+                    raise Refused(403, "tools in messages are only allowed by reference")
+            source = item.get("source")
+            # The source of a search_result is only a label.
+            if "source" in item and not (kind == "search_result" and isinstance(source, str)):
                 if not isinstance(source, dict) or source.get("type") not in ("base64", "text", "content"):
-                    return True
-                todo.append(source)
+                    raise Refused(403, "only inline sources are allowed")
+                todo.append(source.get("content"))
+            citations = item.get("citations")
+            if isinstance(citations, list) and any(isinstance(cited, dict) and "url" in cited for cited in citations):
+                raise Refused(403, "web citations are not allowed")
             todo.append(item.get("content"))
-    return False
+
+
+def check_edits(request):
+    """Refuse compaction and unknown edits: the usage of a compaction is not in the counts that total() reads."""
+    management = request.get("context_management", {})
+    edits = management.get("edits", []) if isinstance(management, dict) else None
+    if not isinstance(edits, list) or not all(isinstance(edit, dict) for edit in edits):
+        raise Refused(400, "context_management is not an object with a list of edits")
+    if not all(str(edit.get("type")).startswith("clear_") for edit in edits):
+        raise Refused(403, "only clear_* context edits are allowed")
 
 
 def total(*reports):
@@ -176,8 +201,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Refused(400, "tools is not a list")
             if not all(isinstance(tool, dict) and tool.get("type", "custom") == "custom" for tool in tools):
                 raise Refused(403, "only custom tools are allowed")
-            if outside_source(request):
-                raise Refused(403, "only inline sources are allowed")
+            check_blocks(request)
+            check_edits(request)
             billed = "count_tokens" not in self.path
             reserve = request.get("max_tokens") if billed else 0
             if billed and (type(reserve) is not int or reserve < 1):
