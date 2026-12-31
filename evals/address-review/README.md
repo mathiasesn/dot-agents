@@ -65,12 +65,12 @@ Use existing evidence only where explicitly linked.
 ## Matching and comparison rules
 
 - **Separate strata:**
-  - **Primary contrast:** PRs with confirmed external larger optional items that previously required asking (`97b53e6^`) and now default to fixing (`97b53e6`).
-  - **Separately described strata:** internal self-review `low`/`nit` opportunities; overlap (both external and internal in the same PR); unchanged small true nits; policy exceptions (trade-offs, unverifiable claims, false/push-back items, three deferral reasons); and no-opportunity PRs.
+  - **Primary contrast (`primary`):** PRs with confirmed external larger optional items that previously required asking (`97b53e6^`) and now default to fixing (`97b53e6`), and no independent internal self-review `low`/`nit` opportunity. An internal self-review `low`/`nit` finding **caused by fixing** a primary external optional item stays in `primary` as an Outcome 5 `internal` follow-up finding (never reclassify it post-baseline into `overlap`).
+  - **Separately described strata:** independent internal self-review `low`/`nit` opportunities (`internal_only`); `overlap` (both a primary external larger optional item and an independent internal self-review `low`/`nit` opportunity not caused by fixing the primary external optional item); unchanged small true nits; policy exceptions (trade-offs, unverifiable claims, false/push-back items, three deferral reasons); and no-opportunity PRs. When `overlap` PRs exist, also report a sensitivity check including them alongside primary matched pairs so attribution uncertainty cannot hide costs.
 - **Shared causes:** Count a shared root cause once, even if multiple threads or comments raise it.
-- **1:1 matching without reuse:** Match `old` and `new` PRs within the same `project_key` on comparable pre-outcome characteristics: initial risk/task type, initial size, initial feedback volume, and initial reviewer mix (human/bot).
+- **1:1 matching without reuse:** Match `old` and `new` primary-eligible PRs within the same `project_key` across all endpoint statuses (`merged`, `open`, `closed_unmerged`) on comparable pre-outcome characteristics: initial risk/task type, initial size, initial feedback volume, and initial reviewer mix (human/bot).
 - **Freeze pairing rules before viewing outcomes.** Resolve ties by closest initial size, then lexicographic opaque `pr_key`.
-- **Never match on post-baseline variables:** final size, fixes made, future rounds, or merge success.
+- **Never match on post-baseline variables:** final size, fixes made, future rounds, or merge success. After pairs are frozen on baseline fields, report endpoint outcomes for every pair, compute completed merged metrics (including time-to-merge) only on pairs where both PRs merged, and report pairs with ≥1 open or closed-unmerged PR separately so policy-induced stalls or unmerged closures stay visible.
 - **Record confounders:** CI duration, urgency, merge conflicts, reviewer models/effort, and review route as potential alternative explanations.
 - **Keep unmatched cases visible** in the reconciliation table. Treat all comparisons as observational, not causal estimates.
 
@@ -82,7 +82,7 @@ Observe each PR from **first actionable non-author feedback** (including substan
 
 - Ignore as initial feedback: author replies, approval-only events, duplicate delivery, and bot quota, rate-limit, progress, or status messages.
 - If a PR has no initial actionable event, post-review measures are unavailable (`n/a`).
-- Always separate **open** and **closed-unmerged** PRs from **merged** PRs. Partial exposure is not a completed outcome.
+- Always separate **open** and **closed-unmerged** PRs from **merged** PRs in outcome summaries (partial exposure is not a completed outcome), while still pairing on baseline fields before inspecting merge status so non-merged outcomes stay visible.
 
 ### Five outcomes
 
@@ -129,7 +129,9 @@ Copy these five tables into a private file outside Git (`umask 077`, `chmod 700`
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | | | | | | | | | | | | | | | | | | | | | | | | | | |
 
-Allowed values: `policy` ∈ `old | new | mixed | unknown | customized`; `stratum` ∈ `primary | internal_only | overlap | small_nit_only | exception_only | no_opportunity`; `endpoint_status` ∈ `merged | open | closed_unmerged`; `time_to_merge_h` = hours for `merged`, else `n/a`; `non_merged_duration_h` = open age at cutoff or duration to unmerged closure for `open | closed_unmerged`, else `n/a`; `unrelated_change` ∈ `yes | no | unknown | n/a`; `unrelated_kind` ∈ `none | optional_fix_expansion | non_nit | both | unknown | n/a`.
+Allowed values: `policy` ∈ `old | new | mixed | unknown | customized`; `stratum` ∈ `primary | internal_only | overlap | small_nit_only | exception_only | small_nit_and_exception | no_opportunity`; `endpoint_status` ∈ `merged | open | closed_unmerged`; `time_to_merge_h` = hours for `merged`, else `n/a`; `non_merged_duration_h` = open age at cutoff or duration to unmerged closure for `open | closed_unmerged`, else `n/a`; `unrelated_change` ∈ `yes | no | unknown | n/a`; `unrelated_kind` ∈ `none | optional_fix_expansion | non_nit | both | unknown | n/a`.
+
+Stratum precedence (mutually exclusive): assign each PR with initial actionable feedback to the first matching stratum — (1) `overlap` (primary external larger optional item + independent internal self-review `low`/`nit` opportunity), (2) `primary` (primary external larger optional item without an independent internal self-review `low`/`nit` opportunity; internal regressions caused by fixing the primary external item stay in `primary` as Outcome 5 `internal` findings), (3) `internal_only` (independent internal self-review `low`/`nit` without a primary external larger optional item; record any co-occurring small nits or exceptions in Table 3), (4) `small_nit_and_exception` (both unchanged small true nits and policy exceptions), (5) `small_nit_only`, (6) `exception_only`, (7) `no_opportunity`.
 
 ### 3. Linked batch and cause worksheet
 
@@ -146,13 +148,13 @@ Allowed values: `source` ∈ `incoming | self_review`; `optional_label` ∈ `non
 | Supplied redacted PRs | | | | |
 | Excluded from primary (wrong policy class) | | | | |
 | No initial actionable feedback | | | | |
-| Separate strata (internal-only, overlap, small-nit-only, exceptions, no-opportunity) | | | | |
-| Primary-eligible PRs (open at cutoff / closed-unmerged) | | | | |
-| Primary-eligible PRs (merged) | | | | |
-| Matched 1:1 complete pairs (merged) | | | | |
-| Unmatched primary-eligible PRs (merged) | | | | |
+| Separate strata (internal-only, overlap, small-nit-only, exception-only, small-nit-and-exception, no-opportunity) | | | | |
+| Primary-eligible PRs (all endpoints: merged, open, closed-unmerged) | | | | |
+| Matched 1:1 complete pairs (both PRs merged) | | | | |
+| Matched 1:1 pairs with ≥1 non-merged PR (open / closed-unmerged) | | | | |
+| Unmatched primary-eligible PRs | | | | |
 
-Reconciliation rule (mutually exclusive): assign each supplied PR to the first matching bucket — (1) wrong policy class (`mixed`/`unknown`/`customized`), (2) no initial actionable feedback, (3) separate strata (`internal_only`, `overlap`, `small_nit_only`, `exception_only`, `no_opportunity`), (4) primary-eligible non-merged (`open` or `closed_unmerged`), (5) primary-eligible `merged` — so those five buckets sum identically to `Supplied redacted PRs`, and `Primary-eligible PRs (merged)` splits cleanly into `Matched 1:1 complete pairs (merged)` + `Unmatched primary-eligible PRs (merged)`.
+Reconciliation rule (mutually exclusive): assign each supplied PR to the first matching bucket — (1) wrong policy class (`mixed`/`unknown`/`customized`), (2) no initial actionable feedback, (3) separate strata (`internal_only`, `overlap`, `small_nit_only`, `exception_only`, `small_nit_and_exception`, `no_opportunity`), (4) `Primary-eligible PRs (all endpoints: merged, open, closed-unmerged)` — so those four buckets sum identically to `Supplied redacted PRs`. Form 1:1 matched pairs across bucket (4) using baseline fields only (never merge success), then split bucket (4) cleanly into `Matched 1:1 complete pairs (both PRs merged)` + `Matched 1:1 pairs with ≥1 non-merged PR (open / closed-unmerged)` + `Unmatched primary-eligible PRs` (note merged vs non-merged arm counts in `Notes`).
 
 ### 5. Five-outcome summary and recommendation
 
@@ -170,8 +172,8 @@ Put each metric's own `(n, excl, unk)` in its arm cell. For `n > 1` complete pai
 
 - **Unrelated-change split (`optional_fix_expansion` vs `non_nit`):**
 - **Follow-up discovery split (`internal` self-review vs `external` incoming):**
-- **Open PRs at cutoff / closed-unmerged PRs (reported separately):**
-- **Separate strata summary (internal low/nit, overlap, small nits, exceptions, no-opportunity):**
+- **Endpoint outcomes & non-merged PRs (matched pairs with ≥1 non-merged PR plus unmatched open/closed-unmerged PRs, reported separately from completed merged metrics):**
+- **Separate strata summary (internal low/nit, overlap — plus primary+overlap sensitivity check when overlap exists, small nits, exceptions, small-nit+exception, no-opportunity):**
 - **Recommendation:** `retain default` / `investigate narrower default` / `insufficient evidence` — one-line rationale and limitations.
 
 ## Worked synthetic comparison (fictional example)
@@ -230,8 +232,8 @@ Constant/empty columns (`project_key: proj-demo`, `review_route`, `reviewer_mode
 | **Missing head after rewrite** | If a force-push or rebase leaves reviewed heads unrecoverable or commit ordering ambiguous, record `commits_after_review = unknown`. Do not reconstruct counts from author timestamps alone. |
 | **Mixed policy** | If a PR ran rounds under both `97b53e6^` and `97b53e6`, label `policy = mixed`. Exclude it from the primary `old` vs `new` comparison and keep it visible in the reconciliation table. |
 | **Declined fix** | Keep the PR in its policy arm (intention-to-treat). Under `old`, declining an asked optional item (`eligible_old` ∈ {`ask_recommend_fix`, `ask_recommend_defer`, `ask`}) stays in the `old` arm (primary arm when primary-eligible) as normal (`policy_deviation = no`), while declining an `eligible_old = auto_fix` item (e.g., a small true nit) sets `policy_deviation = yes`. Under `new`, mark `policy_deviation = yes` **only** when the declined item had `eligible_new = auto_fix`; declining or deferring an item that hit an **ask** exception or one of the three deferral reasons (`eligible_new` ∈ {`ask`, `ask_recommend_defer`}) follows `new` (`policy_deviation = no`). |
-| **Open PR at cutoff** | Record `endpoint_status = open` and age at cutoff separately. Exclude from merged time-to-merge and merged paired comparisons (partial exposure is not a completed outcome). |
-| **Closed-unmerged PR** | Record `endpoint_status = closed_unmerged` and duration to closure separately. Exclude from merged comparisons. |
+| **Open PR at cutoff** | Record `endpoint_status = open` and age at cutoff in `non_merged_duration_h`. Keep eligible for baseline-only 1:1 pairing so stalls stay visible; report endpoint outcomes and partial-exposure counts separately and exclude from completed merged metrics and time-to-merge (partial exposure is not a completed outcome). |
+| **Closed-unmerged PR** | Record `endpoint_status = closed_unmerged` and duration to closure in `non_merged_duration_h`. Keep eligible for baseline-only 1:1 pairing so unmerged closures stay visible; report endpoint outcomes and partial-exposure counts separately and exclude from completed merged metrics and time-to-merge. |
 | **Skipped self-review** | A skipped self-review (e.g., wording-only row in step 3.2 or unexecuted check) does **not** imply zero defects. Recording `0` follow-up defects requires observed follow-up coverage; otherwise record missing coverage / `unknown`. |
 
 ### `contributions.py` replay cross-check
