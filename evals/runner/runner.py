@@ -22,7 +22,7 @@ IMAGE = "python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6
 UPSTREAM = "https://api.anthropic.com"
 PORT = 8080
 TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-VERSIONS = "skillevaluator 1.4.0, harbor 0.27.0"  # the env mode overrides their private methods
+VERSIONS = "skillevaluator 1.4.0, harbor 0.27.0"
 VERSION = "import importlib.metadata as m; print(', '.join(f'{n} {m.version(n)}' for n in ('skillevaluator', 'harbor')))"
 PURELIB = "import sysconfig; print(sysconfig.get_path('purelib'))"
 
@@ -34,8 +34,7 @@ def sh(*cmd, check=True):
     return done
 
 
-def lines(path):
-    """The JSON objects in a log; other lines are skipped."""
+def json_lines(path):
     found = []
     for line in path.read_text(errors="replace").splitlines() if path.exists() else []:
         with contextlib.suppress(ValueError):
@@ -45,7 +44,6 @@ def lines(path):
 
 
 def make_venv(venv, tool):
-    """The installed SkillEvaluator plus our env mode, without changing the installed tool."""
     python = venv / "bin" / "python"
     sh("uv", "venv", "-q", "--offline", "--no-python-downloads", "--python", str(tool / "python"), str(venv))
     tool_site = sh(str(tool / "python"), "-I", "-B", "-c", PURELIB).stdout.strip()
@@ -59,8 +57,7 @@ def make_venv(venv, tool):
         script.chmod(0o700)
 
 
-def default_socket():
-    """Trials get a clean environment, so they only find the phase's networks on the default socket."""
+def require_default_socket():
     if os.environ.get("DOCKER_HOST"):
         raise RuntimeError("DOCKER_HOST is set, but the runner only uses the default local Docker socket: unset it")
     context = sh("docker", "context", "show").stdout.strip()
@@ -69,9 +66,7 @@ def default_socket():
 
 
 def remove(names):
-    """Remove our containers and networks. Returns what Docker would not remove."""
     errors = []
-    # A killed run leaves its trial container, running or not, on this phase's own network.
     attached = ("ps", "-a", "--filter", f"network={names['isolated_network']}", "--format", "{{.Names}}")
     containers = {names["proxy"], *sh("docker", *attached, check=False).stdout.split()}
     for args in (
@@ -101,13 +96,10 @@ def wait_listening(proxy, seconds=30):
 
 
 def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens, upstream=UPSTREAM):
-    """Set up a phase in the new directory run_dir. Returns the Docker names it made."""
     run_dir, key_file = Path(run_dir).resolve(), Path(key_file).resolve()
-    # Only stat: this script never reads the key.
     info = key_file.stat()
     if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
         raise RuntimeError("the key file must be a regular file with mode 0600")
-    # A .git file (linked worktree) or a .git directory with a HEAD; an empty .git directory is not a work tree.
     if any((p / ".git").is_file() or (p / ".git" / "HEAD").exists() for p in run_dir.parents):
         raise RuntimeError("the run dir must not be inside a Git work tree")
     if any(c.isspace() or c in ":," for c in str(run_dir)):
@@ -117,7 +109,7 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
     docker = shutil.which("docker")
     if not (docker and shutil.which("uv") and shutil.which("skillevaluator")):
         raise RuntimeError("docker, uv and skillevaluator must be on PATH")
-    default_socket()
+    require_default_socket()
     # Older versions can ignore the isolated gateway option without an error.
     version = sh("docker", "version", "--format", "{{.Server.Version}}").stdout.strip()
     major = re.match(r"(\d+)\.\d", version)
@@ -198,30 +190,26 @@ def start(run_dir, key_file, agent_model, judge_model, max_requests, max_tokens,
 
 
 def run(run_dir, args):
-    """Replace this process with tier3 evaluate, in exactly the phase's environment."""
     run_dir = Path(run_dir).resolve()
     env = json.loads((run_dir / "env.json").read_text())
     evaluator = str(run_dir / "venv" / "bin" / "skillevaluator")
-    # Ours go last, so that they win over earlier values.
     command = [evaluator, "tier3", "evaluate", *args, "--env-mode", "docker-isolated", "--n-concurrent", "1"]
     os.execve(evaluator, command, env)
 
 
 def stop(run_dir):
-    """Save the proxy's log, print token totals per model and remove what start made."""
-    default_socket()
+    require_default_socket()
     os.umask(0o077)
     run_dir = Path(run_dir)
     names = json.loads((run_dir / "runner.json").read_text())
     usage = run_dir / "usage.jsonl"
-    # Stopped first, so no line can arrive after the log is saved.
     sh("docker", "stop", "-t", "1", names["proxy"], check=False)
     logs = sh("docker", "logs", names["proxy"], check=False)
     if logs.returncode == 0:
         usage.write_text(logs.stdout)
     if usage.exists():
         totals = {}
-        for entry in lines(usage):
+        for entry in json_lines(usage):
             if "status" not in entry:
                 continue
             total = totals.setdefault(str(entry.get("model")), Counter())
@@ -232,7 +220,7 @@ def stop(run_dir):
         for model, total in sorted(totals.items()):
             counts = " ".join(f"{key}={total[key]}" for key in ("requests", "refused", *TOKENS))
             print(f"{json.dumps(model)}: {counts}")
-        for reason, count in Counter(e["reason"] for e in lines(usage) if "reason" in e).most_common():
+        for reason, count in Counter(e["reason"] for e in json_lines(usage) if "reason" in e).most_common():
             print(f"{count}x {reason}")
         if not totals:
             print("no requests")

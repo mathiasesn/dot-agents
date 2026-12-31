@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Model proxy for the isolated eval runner: python3 proxy.py <config.json>. It holds the real key."""
-
 import hmac
 import http.client
 import json
@@ -23,26 +21,24 @@ BLOCKS = ("text", "image", "document", "search_result", "thinking", "redacted_th
           "tool_reference", "tool_addition", "tool_removal")
 KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 HIDDEN = "[redacted]"
-TIMEOUT = 600  # seconds; slow model answers
-IN_FLIGHT = 4  # billed requests at once per model: their input is counted only when they are answered
+TIMEOUT_SECONDS = 600
+MAX_OPEN_PER_MODEL = 4
 
 
 class Refused(Exception):
     def __init__(self, status, reason, retry_after=None):
         self.status, self.reason = status, reason
-        # Without it, clients use up their quick retries while slow answers hold every slot.
         self.headers = {"retry-after": str(retry_after)} if retry_after else {}
 
 
 def finite(text):
-    number = float(text)  # also gets NaN and Infinity
+    number = float(text)
     if not math.isfinite(number):
         raise ValueError("not a finite number")
     return number
 
 
 def check_blocks(request):
-    """Refuse blocks that are unknown, define a tool or point outside the request. tool_use input is not walked."""
     messages = request.get("messages", [])
     if not isinstance(messages, list) or not all(isinstance(message, dict) for message in messages):
         raise Refused(400, "messages is not a list of objects")
@@ -72,7 +68,7 @@ def check_blocks(request):
 
 
 def check_edits(request):
-    """Refuse compaction and unknown edits: the usage of a compaction is not in the counts that total() reads."""
+    """Refuse compaction and unknown edits: the usage of a compaction is not in the counts that trusted_usage() reads."""
     management = request.get("context_management", {})
     edits = management.get("edits", []) if isinstance(management, dict) else None
     if not isinstance(edits, list) or not all(isinstance(edit, dict) for edit in edits):
@@ -81,8 +77,7 @@ def check_edits(request):
         raise Refused(403, "only clear_* context edits are allowed")
 
 
-def total(*reports):
-    """The four token counts of one answer, or None when its usage is missing or can't be trusted."""
+def trusted_usage(*reports):
     counts = {}
     for usage in reports:
         if not isinstance(usage, dict):
@@ -117,7 +112,7 @@ class Proxy(ThreadingHTTPServer):
         self.models = config["models"]
         self.max_requests, self.max_tokens = config["max_requests"], config["max_tokens"]
         self.forwarded = self.used = self.reserved = 0
-        self.in_flight = Counter()  # per model, so an agent's open calls cannot block the judge
+        self.in_flight = Counter()
         self.stopped = False
         self.lock = threading.Lock()
         super().__init__((config["listen_host"], config["listen_port"]), Handler)
@@ -132,7 +127,7 @@ class Proxy(ThreadingHTTPServer):
                 raise Refused(429, "token limit")
             if self.used + self.reserved + reserve > self.max_tokens:
                 raise Refused(429, "open requests hold the remaining tokens", retry_after=20)
-            if reserve and self.in_flight[model] >= IN_FLIGHT:
+            if reserve and self.in_flight[model] >= MAX_OPEN_PER_MODEL:
                 raise Refused(429, "too many requests at once", retry_after=20)
             self.forwarded += 1
             self.reserved += reserve
@@ -153,17 +148,15 @@ class Proxy(ThreadingHTTPServer):
             print(json.dumps(entry), flush=True)
 
     def handle_error(self, request, client_address):
-        # A traceback or message could quote a header.
         print(f"error: {sys.exc_info()[0].__name__}", file=sys.stderr, flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
-    # HTTP/1.0: one request per connection, and a stream ends when the connection closes.
-    timeout = TIMEOUT
-    gone = False  # the client stopped reading
+    timeout = TIMEOUT_SECONDS
+    client_gone = False
 
     def __getattr__(self, name):
-        if name.startswith("do_"):  # every method, so that all of them are refused and logged alike
+        if name.startswith("do_"):
             return self.serve
         raise AttributeError(name)
 
@@ -198,7 +191,6 @@ class Handler(BaseHTTPRequestHandler):
                 raise body
             try:
                 request = json.loads(body, parse_float=finite, parse_constant=finite)
-                # The upstream gets exactly what was checked, also with duplicate keys.
                 payload = json.dumps(request, separators=(",", ":")).encode()
             except (ValueError, RecursionError):
                 raise Refused(400, "body is not JSON") from None
@@ -228,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
     def forward(self, payload, model, reserve, billed):
         headers = {name: ", ".join(values) for name in ("content-type", "anthropic-version", "anthropic-beta")
                    if (values := self.headers.get_all(name))}
-        connection = self.server.connect(self.server.upstream, timeout=TIMEOUT)
+        connection = self.server.connect(self.server.upstream, timeout=TIMEOUT_SECONDS)
         status, data, streamed, back, start, deltas = None, None, False, {}, None, []
         sent = False
         try:
@@ -242,7 +234,6 @@ class Handler(BaseHTTPRequestHandler):
             if response.headers.get_content_type() == "text/event-stream":
                 streamed = True
                 self.head(status, back)
-                # Read to the end even when the client has left, to record the usage.
                 for line in iter(response.readline, b""):
                     if line.startswith(b"data:"):
                         try:
@@ -252,7 +243,7 @@ class Handler(BaseHTTPRequestHandler):
                             elif event["type"] == "message_delta":
                                 deltas.append(event.get("usage"))
                         except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
-                            pass  # an unreadable event leaves the usage incomplete
+                            pass
                     self.write(line.replace(self.server.key.encode(), HIDDEN.encode()))
             else:
                 data = response.read()
@@ -265,14 +256,12 @@ class Handler(BaseHTTPRequestHandler):
         if billed and status == 200:
             if not streamed:
                 try:
-                    usage = total(json.loads(data)["usage"])
+                    usage = trusted_usage(json.loads(data)["usage"])
                 except (ValueError, LookupError, TypeError, RecursionError):
                     pass
             # message_start has only a first output count; a message_delta has the final one.
             elif deltas and isinstance(deltas[-1], dict) and deltas[-1].get("output_tokens") is not None:
-                usage = total(start, *deltas)
-        # Settled and logged before the answer is complete, so the client's next request sees it.
-        # A request without any answer may still be billed, so it costs what it reserved.
+                usage = trusted_usage(start, *deltas)
         spent = sum(usage.values()) if usage else reserve if sent and status is None else 0
         self.server.settle(model, reserve, spent, missing=billed and status == 200 and not usage)
         if streamed:
@@ -293,14 +282,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
             self.end_headers()
         except OSError:
-            self.gone = True
+            self.client_gone = True
 
     def write(self, data):
-        if not self.gone:
+        if not self.client_gone:
             try:
                 self.wfile.write(data)
             except OSError:
-                self.gone = True
+                self.client_gone = True
 
     def fail(self, status, reason, headers=None):
         data = json.dumps({"type": "error", "error": {"type": "proxy_error", "message": reason}}).encode()

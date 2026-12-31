@@ -1,6 +1,3 @@
-"""Offline tests of what proxy.py refuses inside messages and what runner.py start refuses.
-Run: python3 evals/runner/test_guards.py"""
-
 import asyncio
 import contextlib
 import io
@@ -42,7 +39,6 @@ def document(*blocks):
 
 class ProxyGuards(unittest.TestCase):
     def setUp(self):
-        # An instance, not a base class: that would run the tests in test_proxy.py again.
         self.proxy = test_proxy.ProxyTest()
         self.addCleanup(lambda: self.assertTrue(self.proxy.doCleanups()))
         self.proxy.setUp()
@@ -128,7 +124,7 @@ class ProxyGuards(unittest.TestCase):
         proxy.ok()
 
     def test_a_lost_answer_costs_its_reservation(self):
-        self.proxy.up.reply = lambda h, body: None  # closes the connection without a status line
+        self.proxy.up.reply = lambda h, body: None
         self.proxy.start(max_tokens=300)
         self.assertEqual(self.proxy.post(path="/v1/messages/count_tokens")[0], 502)
         for _ in range(3):
@@ -223,7 +219,6 @@ class PastGuards(Exception):
 
 class RunnerGuards(unittest.TestCase):
     def start(self, version="28.3.3", context="default", tool=runner.VERSIONS, **env):
-        """runner.start with a stubbed Docker, up to the first thing it changes."""
         answers = {("docker", "version"): version, ("docker", "context"): context}
 
         def sh(*cmd, check=True):
@@ -242,7 +237,7 @@ class RunnerGuards(unittest.TestCase):
                 self.assertFalse(run_dir.exists())
 
     def test_leftover_trials_are_removed(self):
-        for listed in ("p\ntrial\n", "trial\n"):  # the proxy is not on the network yet when start fails early
+        for listed in ("p\ntrial\n", "trial\n"):
             calls = []
 
             def sh(*cmd, check=True, listed=listed, calls=calls):
@@ -294,7 +289,6 @@ class RunnerGuards(unittest.TestCase):
 
 class NetworkGuards(unittest.TestCase):
     def start(self, *attached):
-        """The env mode's start on an isolated network with these containers, without SkillEvaluator."""
         name = "skillevaluator.tier3.harbor.secure_docker_environment"
         parts = name.split(".")
         fakes = {".".join(parts[:end]): mock.MagicMock() for end in range(1, len(parts) + 1)}
@@ -316,7 +310,7 @@ class NetworkGuards(unittest.TestCase):
             self.start()
         with self.assertRaisesRegex(RuntimeError, "another trial is running.*killed run"):
             self.start("proxy", "leftover")
-        with self.assertRaises(AttributeError):  # past the guard: the fake base class cannot start anything
+        with self.assertRaises(AttributeError):
             self.start("proxy")
 
 

@@ -1,5 +1,3 @@
-"""SkillEvaluator's secure Docker environment, on one pre-made isolated network."""
-
 import json
 import os
 import tempfile
@@ -20,7 +18,7 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
 
     @property
     def _docker_compose_paths(self):
-        # Last, so that it decides what the default network is.
+        # Compose lets the last file win, so ours decides what the default network is.
         return [*super()._docker_compose_paths, self._network_file]
 
     async def _inspect(self, kind: str, template: str, name: str):
@@ -67,7 +65,6 @@ class IsolatedDockerEnvironment(SkillEvaluatorSecureDockerEnvironment):
 
     async def upload_dir(self, source_dir, target_dir):
         if str(target_dir).rstrip("/") == "/tests":
-            # The agent ran as root: end whatever it left running before the graders arrive.
             result = await self._run_docker_compose_command(["restart", "-t", "0", "main"], check=False)
             if result.return_code != 0:
                 raise RuntimeError("could not restart the main container before uploading the tests")

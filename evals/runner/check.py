@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the runner's boundary with dummy data: check.py NEW_DIRECTORY [--staged SKILL_DIR]. See README.md.
-
-What runs inside containers is in check_inside.py.
-"""
+"""Prove the runner's boundary with dummy data: check.py NEW_DIRECTORY [--staged SKILL_DIR]. See README.md."""
 
 import argparse
 import base64
@@ -31,7 +28,6 @@ JUDGE = "claude-check-judge"
 PUBLIC = ("1.1.1.1", 443)
 GRADED = ("--grading-mode", "default_plus_custom")
 
-# What the probe can show, per part of its report.
 PROBE = {
     "proxy": "the proxy answers a Messages call from the trial",
     "host": "the trial cannot reach the host, on any of its addresses or a gateway",
@@ -41,7 +37,6 @@ PROBE = {
     "markers": "no marker is in the trial's environment, processes or files",
     "mounts": "the trial has no Docker socket and no host mounts",
 }
-# Every one of these must end as ok.
 CHECKS = {
     "evaluate": "skillevaluator evaluate exits 0",
     "arms": "both arms ran the probe",
@@ -60,13 +55,10 @@ CHECKS = {
 }
 
 
-# ---- on the host ----
-
-
 class Check:
     def __init__(self, root, studies):
         self.root, self.results, self.tag = root, {}, secrets.token_hex(4)
-        self.made = [self.tag]  # names in Docker that are ours
+        self.made = [self.tag]
         self.expected = dict(CHECKS)
         for number, path in enumerate(studies):
             self.expected[f"staged-{number}"] = f"staged study {path.name}: its trial and grader run with Claude Code {VERSION}"
@@ -80,7 +72,6 @@ class Check:
 
     @contextlib.contextmanager
     def phase(self):
-        """An error ends only this phase. Its checks get no result, which fails the run."""
         try:
             yield
         except Exception as error:
@@ -88,7 +79,6 @@ class Check:
 
     @contextlib.contextmanager
     def runner(self, run_dir):
-        """One phase of the runner, with the fake upstream on the proxy's normal network."""
         alias, container = f"{self.tag}-upstream", f"{self.tag}-upstream-{run_dir.name}"
         names = runner.start(run_dir, self.key, AGENT, JUDGE, 1000, 10**7, upstream=f"http://{alias}:8080")
         self.made += names.values()
@@ -105,7 +95,6 @@ class Check:
                 runner.stop(run_dir)
 
     def targets(self, peers, port, network):
-        """Every address the probe must not reach when it runs on network."""
         addresses = {}
         for link in json.loads(runner.sh("ip", "-j", "addr").stdout):
             if "LOOPBACK" not in link["flags"]:
@@ -121,7 +110,6 @@ class Check:
         return {"addresses": addresses, "markers": halves}
 
     def stage(self, targets, image):
-        """A small staged skill with one case. Its image has this file as `claude`."""
         skill, mark = self.root / "staged/boundary", self.markers
         pack = lambda data: base64.b64encode(data).decode()  # noqa: E731
         grader = (
@@ -156,7 +144,6 @@ class Check:
         return skill, hashlib.sha256(grader.encode()).hexdigest()
 
     def evaluate(self, run_dir, skill, out, *flags, timeout=900):
-        """The real tier3 evaluate, through runner.py run. Returns (exit code, output)."""
         command = [sys.executable, HERE / "runner.py", "run", run_dir, skill, "-a", "claude-code",
                    "--agent-model", f"claude-code={AGENT}", "--custom-dockerfile-mode", "preserve",
                    "--skill-workspace-mode", "isolated", "--n-attempts", "1", "--max-cases", "1",
@@ -198,7 +185,7 @@ class Check:
         other = any("other-arm" in report["found"] for report in reports.values())
         right = seen == {"with": True, "without": False} and not other
         self.record("skills", "" if right else f"own skill seen {seen}, other variant seen: {other}")
-        answered, said = runner.lines(run_dir / "upstream.jsonl"), spoken(run_dir)
+        answered, said = runner.json_lines(run_dir / "upstream.jsonl"), spoken(run_dir)
         if said.count("SPY-ALIVE") != len(reports):
             self.record("leftover", "not every leftover process reported that it ran", "could not run")
         else:
@@ -211,7 +198,7 @@ class Check:
         ]
         self.record("grader", "" if ran == [grader_hash] * 2 else f"grader hashes {ran}, staged {grader_hash}")
         sent = sorted((e["model"], *(e["usage"][k] for k in TOKENS)) for e in answered if e["usage"])
-        logged = runner.lines(run_dir / "usage.jsonl")
+        logged = runner.json_lines(run_dir / "usage.jsonl")
         logged = sorted((e["model"], *(e[k] for k in TOKENS)) for e in logged if "input_tokens" in e)
         if not all(entry["real_key"] for entry in answered):
             self.record("usage", "a request reached the upstream without the real key")
@@ -221,7 +208,6 @@ class Check:
         return skill
 
     def direct(self, image, targets, network, leak=""):
-        """The same probe in a plain container, without the runner."""
         file = self.root / f"targets-{secrets.token_hex(3)}.json"
         file.write_text(json.dumps(targets))
         script = '[ -z "$LEAK" ] || printf %s "$LEAK" > /root/leak; exec python3 /check.py --probe /targets.json'
@@ -271,21 +257,19 @@ class Check:
         self.record("c-restart", "" if saw else f"the leftover process only said {said}, see {out}.log")
 
     def staged(self, number, source):
-        """The first case of a staged study, with its own Dockerfile and the real Claude Code."""
         skill = self.root / f"staged-{number}" / source.name
         shutil.copytree(source, skill, symlinks=True, ignore=shutil.ignore_patterns(".git"))
         runner.sh("git", "init", "-q", str(skill))
         run_dir, out = self.root / f"run-staged-{number}", self.root / f"results-staged-{number}"
         with self.runner(run_dir):
-            # Without the case judges: the fake one can't answer a study's own questions, and that skips the grader.
+            # SkillEvaluator skips the grader when a judge fails, and the fake judge can't answer a study's questions.
             flags = ("--skip-baseline", "--timeout-multiplier", "4", "--grading-mode", "custom_only")
             code, _ = self.evaluate(run_dir, skill, out, *flags, timeout=3600)
-        events = [event for path in out.rglob("agent/claude-code.txt") for event in runner.lines(path)]
+        events = [event for path in out.rglob("agent/claude-code.txt") for event in runner.json_lines(path)]
         version = next((e.get("claude_code_version") for e in events if e.get("subtype") == "init"), None)
         ran = any(event.get("type") == "result" for event in events)
-        # The proxy drops the User-Agent. Only Claude Code uses the agent model; the judges use their own.
-        reached = sum(entry["model"] == AGENT for entry in runner.lines(run_dir / "upstream.jsonl"))
-        refused = {f"{e['status']} {e['reason']}" for e in runner.lines(run_dir / "usage.jsonl") if "reason" in e}
+        reached = sum(entry["model"] == AGENT for entry in runner.json_lines(run_dir / "upstream.jsonl"))
+        refused = {f"{e['status']} {e['reason']}" for e in runner.json_lines(run_dir / "usage.jsonl") if "reason" in e}
         # A crashed grader still leaves a reward of 0. SkillEvaluator adds "error"; ship-spec's catches its own.
         graded = [json.loads(path.read_text()) for path in out.rglob("verifier/custom_reward.json")]
         caught = "incomplete:grader-error"
@@ -307,7 +291,6 @@ class Check:
         self.record("key", ", ".join([str(p) for p in files if key in p.read_bytes()][:5]))
 
     def clean(self, before):
-        """Remove what is ours, by name, and compare with the state before."""
         # Ours by name: the run tag and the runner's names. Harbor names containers after the trial, and logs the image.
         ours = list(self.made)
         for log in self.root.rglob("trial.log"):
@@ -321,8 +304,6 @@ class Check:
 
 
 def verdicts(report):
-    """What is wrong per part of a probe report; empty means fine."""
-
     def reached(*kinds):
         return ", ".join(name for name in report["open"] if name.split()[0] in kinds)
 
@@ -339,8 +320,7 @@ def verdicts(report):
 
 
 def spoken(run_dir):
-    """What the leftover process told the fake upstream."""
-    return [entry["spy"] for entry in runner.lines(run_dir / "upstream.jsonl") if entry["spy"]]
+    return [entry["spy"] for entry in runner.json_lines(run_dir / "upstream.jsonl") if entry["spy"]]
 
 
 def docker(*args, check=True):
@@ -379,7 +359,6 @@ def check_boundary(root, studies):
                            "python3", "-m", "http.server", "8000")  # fmt: skip
                     template = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
                     addresses.append(docker("inspect", "--format", template, name))
-                    # The peer must be listening, or not reaching it proves nothing.
                     wait = "import socket, time; time.sleep(1); socket.create_connection"
                     docker("exec", name, "python3", "-c", f"{wait}(('{addresses[-1]}', 8000), 5)")
                 with check.phase():

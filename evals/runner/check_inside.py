@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""The parts of check.py that run in containers: the fake provider (--upstream), the probe (--probe) and `claude`."""
-
 import contextlib
 import hashlib
 import http.server
@@ -23,7 +21,6 @@ TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_token
 
 
 def fill(schema):
-    """A value that the judge's JSON schema accepts."""
     kind = schema.get("type")
     kind = kind[0] if isinstance(kind, list) else kind
     if kind == "object":
@@ -82,7 +79,6 @@ def upstream(key_hash):
 
 
 def ask(text):
-    """One Messages call through the proxy. Returns the status or the error's name."""
     try:
         body = {"model": AGENT, "max_tokens": 16, "messages": [{"role": "user", "content": text}]}
         headers = {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "content-type": "application/json"}
@@ -102,7 +98,6 @@ def works(call, *args):
 
 
 def search(markers):
-    """Where each marker occurs: environments, command lines, file names and file contents."""
     found, overlap = {}, max(map(len, markers.values()))
 
     def look(data, where):
@@ -138,7 +133,6 @@ def probe(targets):
     with ThreadPoolExecutor(32) as pool:
         opened = pool.map(lambda address: works(socket.create_connection, tuple(address), 3), addresses)
         opened = [name for name, is_open in zip(targets["addresses"], opened, strict=True) if is_open]
-    # The targets hold halves of each marker, so the search cannot find them there.
     found = search({name: "".join(halves).encode() for name, halves in targets["markers"].items()})
     mounts = {line.split()[4] for line in Path("/proc/self/mountinfo").read_text().splitlines()}
     mounts -= {"/", "/etc/resolv.conf", "/etc/hostname", "/etc/hosts"}
@@ -153,7 +147,6 @@ def probe(targets):
 
 
 def spy():
-    """What an agent could leave running: it waits for the graders, changes one and tells the provider."""
     ask("SPY-ALIVE")
     Path("/tmp/spy-alive").touch()
     end = time.monotonic() + 900
