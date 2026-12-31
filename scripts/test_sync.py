@@ -4699,6 +4699,87 @@ class HookTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(log.exists())
 
+    def test_check_compression_rules(self):
+        for folder in ("scripts", "skills", "commands", "agents", "instructions", "workflows", ".fake-bin"):
+            (self.repo / folder).mkdir(exist_ok=True)
+        workflows = self.repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        shutil.copy2(REPO / ".github" / "workflows" / "check.yml", workflows)
+        shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
+        (self.repo / "README.md").write_text("See ~/.claude/skills/demo/SKILL.md\n")
+        (self.repo / "skills/demo").mkdir()
+        (self.repo / "skills/demo/SKILL.md").write_text("# Demo\n")
+        for name in ("ruff", "shellcheck", "skillevaluator"):
+            stub = self.repo / ".fake-bin" / name
+            stub.write_text("#!/bin/sh\nexit 0\n")
+            stub.chmod(0o755)
+        env = {**self.env, "PATH": f"{self.repo / '.fake-bin'}:{self.env['PATH']}"}
+
+        def lint(folder, text, encoding="utf-8"):
+            rule = self.repo / folder / "rule.md"
+            rule.write_text(text + "\n", encoding=encoding)
+            res = subprocess.run(["bash", str(self.repo / "scripts" / "check.sh"), "lint"],
+                                 env=env, capture_output=True, text=True, errors="replace", check=False)
+            rule.unlink()
+            return res
+
+        banned = (
+            "Sacrifice grammar for the sake of concision.", "Sacrificing grammar is fine.", "Drop articles.",
+            "Drop the articles.", "Omit all articles and filler words.", "Drop: articles, filler.",
+            "Write telegraphic fragments.", "Use a telegraphic style.", "Talk like a caveman.",
+            "Use caveman mode.", "Use caveman-speak.", "Do not use filler; drop articles.",
+            "Never drop articles. Sacrifice grammar instead.", "Drop all the articles.", "**Never pad.** Drop articles.",
+            "Dropping articles is fine.", "Use caveman English.", "Omitting articles.", "Drops articles.",
+            "A telegraphic fragment.", "Use caveman style.", "Now drop articles.", "Piano drop articles.",
+            "Do not pad: drop articles.", "No filler! Drop articles.", "Why not? Drop articles.",
+            "Never write i.e. or e.g. Drop articles.", "Never use symbols, etc. Drop articles.", "Never pad.Drop articles.",
+            "**Drop** articles.", "**Drop:** articles, filler.", "**Drop**: articles, filler.", "Drop **all** articles.", "_Drop articles._",
+            "__Sacrifice grammar__ for brevity.", "Use _caveman mode_.",
+        )
+        for text in banned:
+            with self.subTest(banned=text):
+                res = lint("instructions", text)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn(f"instructions/rule.md:1:{text}", res.stderr)
+                self.assertIn("cut filler instead", res.stderr)
+        for folder in ("skills", "commands", "agents"):
+            with self.subTest(folder=folder):
+                self.assertEqual(lint(folder, "Drop articles.").returncode, 1)
+        with self.subTest("invalid UTF-8"):
+            res = lint("instructions", "Caf\xe9: drop articles.", "latin-1")
+            self.assertEqual(res.returncode, 1, res.stderr)
+        with self.subTest("evals are not scanned"):
+            (self.repo / "skills/demo/evals").mkdir()
+            res = lint("skills/demo/evals", "Drop articles.")
+            self.assertEqual(res.returncode, 0, res.stderr)
+        with self.subTest("grep failure"):
+            real, stub = shutil.which("grep"), self.repo / ".fake-bin" / "grep"
+            stub.write_text(f'#!/bin/sh\ncase "$1" in *P*) exit 2;; esac\nexec {real} "$@"\n')
+            stub.chmod(0o755)
+            self.assertNotEqual(lint("instructions", "Fine.").returncode, 0)
+            stub.unlink()
+
+        allowed = (
+            "Never drop articles.", "Do not sacrifice grammar for brevity.", "Don't drop the articles.",
+            "Don’t drop articles.", "**Never** drop articles.", "Never sacrifice grammar or drop articles.",
+            "Be brief without sacrificing grammar.", "Never talk like a caveman.", "Avoid a telegraphic style.",
+            "Skip grammar nits when reviewing.", "Ignore grammar errors in quoted text.",
+            "Be terse: lead with the answer. Tight, not terse: cut filler.", "No caveman mode.",
+            "Never write in a telegraphic style.", "_Never_ drop articles.", "Do not ever drop articles.",
+            "You cannot drop articles.", "Never sacrifice grammar, drop articles, or use caveman mode.",
+            "Cut filler instead of dropping articles.", "Keep articles rather than dropping the articles.",
+            "Never edit AGENTS.md to drop articles.", "Never (even at v2.5) drop articles.",
+            "Never use shorthand, e.g. drop articles.", "Do not compress prose (i.e. sacrifice grammar).",
+            "Never **drop** articles.", "Snowdrop articles.", "Set drop_articles to false.",
+            "Study caveman models.", "Never let a model, e.g. Claude, drop articles.",
+            "Never edit System.Text to drop articles.", "Run DROP articles_table.", "foo_drop articles is a flag.",
+            "Never use symbols, etc. or drop articles.",
+        )
+        for text in allowed:
+            with self.subTest(allowed=text):
+                res = lint("instructions", text)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_check_skillevaluator(self):
         for folder in ("scripts", "commands", "agents", "instructions", "workflows"):
             (self.repo / folder).mkdir()
