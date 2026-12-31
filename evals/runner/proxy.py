@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Model proxy for the isolated eval runner: python3 proxy.py <config.json>. It holds the real key."""
+
+import hmac
+import http.client
+import json
+import math
+import os
+import re
+import signal
+import stat
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+PATHS = {f"/v1/messages{end}{query}" for end in ("", "/count_tokens") for query in ("", "?beta=true")}
+BODY_KEYS = set("model messages system tools tool_choice metadata max_tokens thinking temperature top_p top_k stream "
+                "stop_sequences output_config output_format context_management cache_control".split())
+BODY_LIMIT = 32 * 1024 * 1024
+KINDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+HIDDEN = "[redacted]"
+TIMEOUT = 600  # seconds; slow model answers
+
+
+class Refused(Exception):
+    def __init__(self, status, reason):
+        self.status, self.reason = status, reason
+
+
+def finite(text):
+    number = float(text)  # also gets NaN and Infinity
+    if not math.isfinite(number):
+        raise ValueError("not a finite number")
+    return number
+
+
+def outside_source(request):
+    """True when a content block points outside the request (a URL, a file). tool_use input is not walked."""
+    todo = [request.get("system"), request.get("messages")]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, list):
+            todo += item
+        elif isinstance(item, dict):
+            if "source" in item:
+                source = item["source"]
+                if not isinstance(source, dict) or source.get("type") not in ("base64", "text", "content"):
+                    return True
+                todo.append(source)
+            todo.append(item.get("content"))
+    return False
+
+
+def total(*reports):
+    """The four token counts of one answer, or None when its usage is missing or can't be trusted."""
+    counts = {}
+    for usage in reports:
+        if not isinstance(usage, dict):
+            return None
+        for kind in KINDS:
+            value = usage.get(kind)
+            if value is None:
+                continue
+            if type(value) is not int or value < 0:
+                return None
+            counts[kind] = value
+    if "input_tokens" in counts and "output_tokens" in counts:
+        return {kind: counts.get(kind, 0) for kind in KINDS}
+    return None
+
+
+class Proxy(ThreadingHTTPServer):
+    request_queue_size = 64
+
+    def __init__(self, config):
+        with open(config["key_file"], encoding="ascii") as file:
+            if os.fstat(file.fileno()).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                sys.exit("error: the key file is open to group or others")
+            self.key = file.read().strip()
+        if not self.key:
+            sys.exit("error: the key file is empty")
+        url = urlsplit(config["upstream"])
+        # http.client verifies certificates, follows no redirects and reads no proxy variables.
+        self.connect = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}[url.scheme]
+        self.upstream = url.netloc
+        self.token = config["token"].encode()
+        self.models = config["models"]
+        self.max_requests, self.max_tokens = config["max_requests"], config["max_tokens"]
+        self.forwarded = self.used = self.reserved = 0
+        self.stopped = False
+        self.lock = threading.Lock()
+        super().__init__((config["listen_host"], config["listen_port"]), Handler)
+
+    def admit(self, reserve):
+        with self.lock:
+            if self.stopped:
+                raise Refused(429, "stopped: an answer had no usage")
+            if self.forwarded >= self.max_requests:
+                raise Refused(429, "request limit")
+            if self.used + self.reserved + reserve > self.max_tokens:
+                raise Refused(429, "token limit")
+            self.forwarded += 1
+            self.reserved += reserve
+
+    def settle(self, reserve, usage, missing):
+        with self.lock:
+            self.reserved -= reserve
+            self.used += sum(usage.values())
+            self.stopped = self.stopped or missing
+
+    def log(self, status, model, usage=None, reason=None):
+        entry = {"status": status, "model": model, **(usage or {})}
+        if reason:
+            entry["reason"] = reason
+        with self.lock:
+            print(json.dumps(entry), flush=True)
+
+    def handle_error(self, request, client_address):
+        # A traceback or message could quote a header.
+        print(f"error: {sys.exc_info()[0].__name__}", file=sys.stderr, flush=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.0: one request per connection, and a stream ends when the connection closes.
+    timeout = TIMEOUT
+    gone = False  # the client stopped reading
+
+    def __getattr__(self, name):
+        if name.startswith("do_"):  # every method, so that all of them are refused and logged alike
+            return self.serve
+        raise AttributeError(name)
+
+    def log_message(self, *args):
+        pass
+
+    def read_body(self):
+        lengths = self.headers.get_all("content-length", [])
+        if "transfer-encoding" in self.headers or len(lengths) != 1 or not re.fullmatch("[0-9]{1,12}", lengths[0].strip()):
+            return Refused(400, "needs one Content-Length and no Transfer-Encoding")
+        size = int(lengths[0])
+        if size > BODY_LIMIT:
+            return Refused(413, "body too large")
+        body = self.rfile.read(size)
+        return body if len(body) == size else Refused(400, "body cut short")
+
+    def authorized(self):
+        bearer = self.headers.get("authorization", "")
+        given = (self.headers.get("x-api-key"), bearer[7:] if bearer.startswith("Bearer ") else None)
+        return any(hmac.compare_digest(value.encode("latin-1", "replace"), self.server.token) for value in given if value)
+
+    def serve(self):
+        model = None
+        try:
+            # Read first: closing with unread bytes can reset the connection before the client sees the answer.
+            body = self.read_body()
+            if not self.authorized():
+                raise Refused(401, "wrong or missing token")
+            if self.command != "POST" or self.path not in PATHS:
+                raise Refused(404, "unknown endpoint")
+            if isinstance(body, Refused):
+                raise body
+            try:
+                request = json.loads(body, parse_float=finite, parse_constant=finite)
+                # The upstream gets exactly what was checked, also with duplicate keys.
+                payload = json.dumps(request, separators=(",", ":")).encode()
+            except (ValueError, RecursionError):
+                raise Refused(400, "body is not JSON") from None
+            if not isinstance(request, dict) or not BODY_KEYS.issuperset(request):
+                raise Refused(400, "body is not an object with known keys")
+            if request.get("model") not in self.server.models:
+                raise Refused(403, "model not allowed")
+            model = request["model"]
+            tools = request.get("tools", [])
+            if not isinstance(tools, list):
+                raise Refused(400, "tools is not a list")
+            if not all(isinstance(tool, dict) and tool.get("type", "custom") == "custom" for tool in tools):
+                raise Refused(403, "only custom tools are allowed")
+            if outside_source(request):
+                raise Refused(403, "only inline sources are allowed")
+            billed = "count_tokens" not in self.path
+            reserve = request.get("max_tokens") if billed else 0
+            if billed and (type(reserve) is not int or reserve < 1):
+                raise Refused(400, "max_tokens is not a positive integer")
+            self.server.admit(reserve)
+        except Refused as refusal:
+            self.server.log(refusal.status, model, reason=refusal.reason)
+            self.fail(refusal.status, refusal.reason)
+            return
+        self.forward(payload, model, reserve, billed)
+
+    def forward(self, payload, model, reserve, billed):
+        headers = {name: ", ".join(values) for name in ("content-type", "anthropic-version", "anthropic-beta")
+                   if (values := self.headers.get_all(name))}
+        connection = self.server.connect(self.server.upstream, timeout=TIMEOUT)
+        status, data, streamed, back, start, deltas = None, None, False, {}, None, []
+        try:
+            connection.request("POST", self.path, payload, {**headers, "x-api-key": self.server.key})
+            response = connection.getresponse()
+            status = response.status
+            back = {name: value.replace(self.server.key, HIDDEN)
+                    for name in ("content-type", "retry-after", "request-id") if (value := response.headers.get(name))}
+            if response.headers.get_content_type() == "text/event-stream":
+                streamed = True
+                self.head(status, back)
+                # Read to the end even when the client has left, to record the usage.
+                for line in iter(response.readline, b""):
+                    if line.startswith(b"data:"):
+                        try:
+                            event = json.loads(line[5:])
+                            if event["type"] == "message_start":
+                                start = event["message"].get("usage")
+                            elif event["type"] == "message_delta":
+                                deltas.append(event.get("usage"))
+                        except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+                            pass  # an unreadable event leaves the usage incomplete
+                    self.write(line.replace(self.server.key.encode(), HIDDEN.encode()))
+            else:
+                data = response.read()
+        except (OSError, http.client.HTTPException, ValueError):
+            pass  # not printed: the message could quote the key
+        finally:
+            connection.close()
+
+        usage = None
+        if billed and status == 200:
+            if not streamed:
+                try:
+                    usage = total(json.loads(data)["usage"])
+                except (ValueError, LookupError, TypeError, RecursionError):
+                    pass
+            # message_start has only a first output count; a message_delta has the final one.
+            elif deltas and isinstance(deltas[-1], dict) and deltas[-1].get("output_tokens") is not None:
+                usage = total(start, *deltas)
+        # Settled and logged before the answer is complete, so the client's next request sees it.
+        self.server.settle(reserve, usage or {}, missing=billed and status == 200 and not usage)
+        if streamed:
+            self.server.log(status, model, usage)
+        elif data is None:
+            self.server.log(502, model)
+            self.fail(502, "upstream connection failed")
+        else:
+            self.server.log(status, model, usage)
+            data = data.replace(self.server.key.encode(), HIDDEN.encode())
+            self.head(status, {**back, "content-length": str(len(data))})
+            self.write(data)
+
+    def head(self, status, headers):
+        try:
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+        except OSError:
+            self.gone = True
+
+    def write(self, data):
+        if not self.gone:
+            try:
+                self.wfile.write(data)
+            except OSError:
+                self.gone = True
+
+    def fail(self, status, reason):
+        data = json.dumps({"type": "error", "error": {"type": "proxy_error", "message": reason}}).encode()
+        self.head(status, {"content-type": "application/json", "content-length": str(len(data))})
+        self.write(data)
+
+
+def main():
+    # PID 1 in its container ignores signals without a handler. Every log line is already flushed.
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, lambda *_: os._exit(0))
+    with open(sys.argv[1], encoding="utf-8") as file:
+        server = Proxy(json.load(file))
+    print(json.dumps({"listening": server.server_port}), flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
