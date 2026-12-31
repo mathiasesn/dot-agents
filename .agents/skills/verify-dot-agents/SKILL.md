@@ -63,7 +63,7 @@ On failure, keep the first evidence directory and run the command once more to r
 
 The first line of stdout is `evidence: <dir>`, for every run that got as far as creating its run directory. `<dir>/report.json` holds the verdict per feature ID, the source identity, and for each step the command, exit code, counts of output lines per kind and expected against actual observations. It holds logical paths only (`$HOME`, `$REPO`, ...) and never raw output, config or environment. The run directory is under `TMPDIR`: copy the report elsewhere if it must survive cleanup of `/tmp`. Do not commit it.
 
-A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files), `negative` (seeded) or `bare` (empty). In the last two one config file is malformed at a time, and the line also names it.
+A `FAIL` line and each step in the report name the scratch state they ran in: `fresh` (no config files), `positive` (seeded user files), `negative` (seeded) or `bare` (empty). In the last two one config file is malformed at a time, and the line also names it. The `FAIL` line ends with the expected and actual values, each cut after 500 characters; the report has them in full. If the evidence is held because it contains private text, the line leaves them out.
 
 A `WARNING` line names the steps where `./sync.sh` printed a warning, such as the Antigravity rule being over its size cap. It does not change the verdict, but report it. To read the warning of your own code, run this from an export of it. It prints only warnings and errors and writes nothing outside its new home:
 
