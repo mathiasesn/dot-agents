@@ -1,0 +1,11 @@
+[project]
+name = "eval-runner"
+version = "0"
+requires-python = ">=3.12"
+
+[project.entry-points."skillevaluator.env_modes"]
+docker-isolated = "eval_runner:BACKEND"
+
+[build-system]
+requires = ["uv_build>=0.8,<1"]
+build-backend = "uv_build"

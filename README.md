@@ -186,11 +186,11 @@ and the agent can start them itself. Most of the others wait for you to type the
 dot-agents/
 ├── skills/         Agent Skills (SKILL.md), shared by every harness
 ├── commands/       Slash-command workflows
-├── evals/          Evals for commands (a skill keeps its own in skills/<name>/evals)
+├── evals/          Evals for commands and skill comparisons (a skill keeps its own in skills/<name>/evals),
+│                   and runner/, the isolated runner for live studies; never installed
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
 ├── workflows/      Claude Code workflow scripts
-├── evals/          Experiments that compare skill versions, never installed
 ├── mcp.json        Canonical MCP servers (huggingface, playwright)
 ├── assets/         README artwork
 ├── sync.sh         → scripts/sync.py, the idempotent multi-harness wiring

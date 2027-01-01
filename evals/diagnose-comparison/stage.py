@@ -28,7 +28,9 @@ CASE_COUNT = 14
 SEARCH_PATHS = (".claude", ".codex", ".agents", ".gemini", ".pi", ".pi/agent", ".config/opencode")
 HOME_VARS = ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR")
 EVALS = "evals/evals.json"
+DOCKERFILE = "evals/environment/Dockerfile"
 HERE = Path(__file__).resolve().parent
+LAYER = HERE.parent / "runner/claude-code.Dockerfile"
 
 
 def check(ok, why):
@@ -150,6 +152,7 @@ def main():
 
     current = {p: f for p, f in source.items() if not p.startswith("evals/tests/")}
     current[EVALS] = (source[EVALS][0], pilot_cases_first(source[EVALS][1]))
+    current[DOCKERFILE] = (source[DOCKERFILE][0], source[DOCKERFILE][1] + LAYER.read_bytes())
     trees = {
         "controls/diagnose": source,
         "current/diagnose": current,

@@ -152,6 +152,12 @@ check_evals() {
 
   echo "==> diagnose eval cases"
   run_py skills/diagnose/evals/tests/check_cases.py
+
+  echo "==> eval runner proxy"
+  run_py evals/runner/test_proxy.py
+
+  echo "==> eval runner guards"
+  run_py evals/runner/test_guards.py
 }
 
 check_ship_spec() { # check_ship_spec <part>/<parts>

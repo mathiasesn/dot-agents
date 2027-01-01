@@ -154,6 +154,7 @@ def main():
         shutil.copyfile(path, dest / name)
     (dest / "evals/environment").mkdir()
     layer = uv_layer((REPO / SCRIPT).read_text()) if SCRIPT in deps else ""
+    layer += (REPO / "evals/runner/claude-code.Dockerfile").read_text()
     (dest / "evals/environment/Dockerfile").write_text(DOCKERFILE + layer)
     (dest / "evals/config.yml").write_text(CONFIG)
     (dest / "evals/files/deps/source.json").write_text(

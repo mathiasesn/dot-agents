@@ -1,6 +1,6 @@
 # diagnose: current, shorter and no skill on the same tasks
 
-**Status: NOT RUN — investigate; behavioral comparison outstanding.** Everything below was prepared and checked offline. No model, provider, download or container was used, so nothing here says how any arm behaves. Issue: [#49](https://github.com/mathiasesn/dot-agents/issues/49).
+**Status: NOT RUN — investigate; behavioral comparison outstanding.** No model or provider was used. The [isolated runner](../runner/README.md)'s check built the staged image and ran the first case against a fake provider, so nothing here says how any arm behaves. Issue: [#49](https://github.com/mathiasesn/dot-agents/issues/49).
 
 | Arm | Skill in the workspace | Tier 3 flag |
 | --- | --- | --- |
@@ -19,11 +19,13 @@
 | A `SKILL.md` | `51fe0079112cfdcfe1d7b1368c0ea438891c69aa40a98974ac920923750379c4`, 7,830 bytes |
 | B `SKILL.md` | `27b6d58a14c498146077da95462ba2b3a5b9712b977c36cb387801969856d6a9`, 7,410 bytes |
 | Staged `evals.json` (A and B) | `fa3d59827ae4c88be04c4d47a59faef7db54e7e19951c552d3d3b25c40dee3d1` |
-| Staged tree A | `5d3eee0012dc7e34b97b3bd819b2e834e313713c79aedd4b66014105bf241881` |
-| Staged tree B | `9b58f057792f47604f5c9849f0de9a25a2fd30e9717a6456697b24cdb2bd7885` |
-| Base image | the digest in `skills/diagnose/evals/environment/Dockerfile` |
-| Tools | SkillEvaluator 1.4.0, Harbor 0.27.0, Claude Code 2.1.292 (pinned by SkillEvaluator; confirm it in the trace) |
+| Staged tree A | `f2a37160ceb5fe358ea53fcb6e069058c5758d96fb4830e84536535bb6f9e962` |
+| Staged tree B | `e1961185fdfc166458336046fe43bea023382eabf17be46fbf0d6d1f79801f16` |
+| Base image | the digest in `skills/diagnose/evals/environment/Dockerfile`, then the step in [`claude-code.Dockerfile`](../runner/claude-code.Dockerfile) |
+| Tools | SkillEvaluator 1.4.0, Harbor 0.27.0, Claude Code 2.1.292 (pinned by SkillEvaluator, installed when the image is built; confirm it in the trace) |
 | Task limits | 2 CPUs, 4,096 MB memory, 2,048 MB storage, timeout multiplier 4 |
+
+The tree digests changed when `stage.py` began adding Claude Code 2.1.292 to the staged Dockerfile of both arms: a trial on the [isolated runner](../runner/README.md) can't download it. Nothing had been measured, so no result is lost.
 
 Still to record before the smoke, because they need a decision or a build: exact agent and judge model IDs, provider, tool policy (permission mode, allowed and disallowed tools; the evaluator's defaults, the same in every arm), and the ID of every built image. SkillEvaluator builds one image per case and arm and copies the skill and inputs into it, so those IDs always differ. What must match are the installed packages, because the Dockerfile installs unpinned apt and pip packages: capture them as shown under [Run](#run-needs-separate-approval). If they differ between arms or can't be shown, the comparison is void.
 
@@ -115,13 +117,13 @@ umask 077
 root=$(mktemp -d)   # private; keep it out of Git
 python3 -I evals/diagnose-comparison/stage.py "$root/staged" > "$root/manifest.json" &&
   jq -e '[.arms.current.tree_sha256, .arms.shorter.tree_sha256, .evals_json.staged_sha256] == [
-    "5d3eee0012dc7e34b97b3bd819b2e834e313713c79aedd4b66014105bf241881",
-    "9b58f057792f47604f5c9849f0de9a25a2fd30e9717a6456697b24cdb2bd7885",
+    "f2a37160ceb5fe358ea53fcb6e069058c5758d96fb4830e84536535bb6f9e962",
+    "e1961185fdfc166458336046fe43bea023382eabf17be46fbf0d6d1f79801f16",
     "fa3d59827ae4c88be04c4d47a59faef7db54e7e19951c552d3d3b25c40dee3d1"]' "$root/manifest.json" > /dev/null &&
   echo "frozen inputs match" || echo "FAILED: do not use" >&2
 ```
 
-`stage.py` reads the pinned commit from Git, not from the checkout. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses a relative or existing destination, one inside a checkout of this repo, a default harness home, a home set by `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR`, or any folder named `skill` or `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
+`stage.py` reads the pinned commit from Git, not from the checkout, and appends the Claude Code step from the checkout to the Dockerfile in `current/` and `shorter/`. It writes `controls/` (complete, with the answers in `evals/tests`), `current/` and `shorter/` (both without them), moves the four cases to the front and keeps all 14. It refuses a relative or existing destination, one inside a checkout of this repo, a default harness home, a home set by `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `PI_CODING_AGENT_DIR`, or any folder named `skill` or `skills`, a missing or different pinned object, a changed `shorter.md`, links, missing or duplicate cases, and any difference between the arms other than `SKILL.md`. A failure after writing started leaves `staged.incomplete`; never use that one.
 
 Then check the grader against its known answers, and both datasets:
 
@@ -160,10 +162,7 @@ Before accepting any result, show all of this from the running container, before
 - the grader, the solutions, other arms and logs can't be read by the agent, and the fixtures are unchanged when graded
 - code the agent writes can't read the model credentials
 
-**Known gaps, from the generated tasks and Harbor's source:**
-
-- Harbor passes the model key to Claude Code as an environment variable, so code the agent runs can probably read it. Unless a run shows otherwise, the last point above fails and the smoke can't be accepted. Settle this before spending, for example with a proxy that holds the real key.
-- The generated tasks set `network_mode = "public"`, and this repository is public, so any arm, C included, could download the skill or the answers. Restrict the network to the approved model endpoint, or check every trace for such requests and discard the comparison if there is one.
+Plain `--env-mode docker` fails this: the trial can read the model key, and its network is public, so any arm could download the skill or the answers from this repository. Use only the [isolated runner](../runner/README.md), which keeps the real key in a proxy and lets the trial reach nothing else. Its check uses dummy data and does not replace the points above.
 
 If any point can't be shown, stop and report **isolation unverified**. There is no fallback to running on the host.
 
@@ -175,24 +174,33 @@ Nothing here is approved by this file or by merging it. Approving the smoke does
 
 **Checkpoint 2, before the pilot.** Present the smoke's evidence, and a new estimate from its measured input, cached, output and judge tokens at current prices. Name every cost that is missing.
 
-Use one agent, one provider, one agent model and one judge for all arms. Set these, then run the three commands close together and record their order:
+Use one agent, one provider, one agent model and one judge for all arms. Run through the [isolated runner](../runner/README.md), which also sets the provider and the judge. Set these, then run the three arms close together and record their order:
 
 ```bash
-export SKILL_EVAL_LLM_PROVIDER=...   # the approved provider; its key stays in the environment
-export LLM_JUDGE_MODEL=...           # the approved judge
 model=...                            # the approved agent model, exact ID
+judge=...                            # the approved judge, exact ID
+key=...                              # the key file
+requests=... tokens=...              # the approved limits for this phase
 cases=1 attempts=1 cap=1             # smoke; pilot: cases=4 attempts=3 cap=12
+run=$root/runner-$cases
+git init -q "$root/staged/current/diagnose"   # else SkillEvaluator can take a parent folder for the skill's repo
+git init -q "$root/staged/shorter/diagnose"
+
+python3 evals/runner/runner.py start "$run" --key-file "$key" --agent-model "$model" --judge-model "$judge" \
+  --max-requests "$requests" --max-tokens "$tokens"
 
 run_arm() {  # run_arm <staged skill> <arm flag> <private output>
-  skillevaluator tier3 evaluate "$1" -a claude-code --agent-model "claude-code=$model" \
-    --env-mode docker --custom-dockerfile-mode preserve --skill-workspace-mode isolated \
+  python3 evals/runner/runner.py run "$run" \
+    "$1" -a claude-code --agent-model "claude-code=$model" \
+    --custom-dockerfile-mode preserve --skill-workspace-mode isolated \
     --grading-mode default_plus_custom --no-stop-on-pass --no-agent-runtime-preflight \
-    --n-concurrent 1 --max-cases "$cases" --n-attempts "$attempts" --max-attempts-total "$cap" \
+    --max-cases "$cases" --n-attempts "$attempts" --max-attempts-total "$cap" \
     --timeout-multiplier 4 "$2" --harbor-keep-jobs --results-dir "$3"
 }
 run_arm "$root/staged/current/diagnose" --skip-baseline   "$root/out-$cases/A"
 run_arm "$root/staged/shorter/diagnose" --skip-baseline   "$root/out-$cases/B"
 run_arm "$root/staged/current/diagnose" --skip-with-skill "$root/out-$cases/C"
+python3 evals/runner/runner.py stop "$run"
 ```
 
 Start this in a second terminal first, with the same `root` and `cases`, and stop it with Ctrl-C after the last arm. Harbor removes each trial's image when the trial ends, so the packages can't be read afterwards. It reads them in a separate container without network and leaves the trial's own container alone.
