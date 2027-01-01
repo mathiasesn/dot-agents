@@ -26,6 +26,7 @@ WATCHED = {
         ".github/workflows/**",
         ".githooks/**",
         "scripts/check.sh",
+        "scripts/lint_repo.py",
         *(f"{folder}{name}" for name in LINT_CONFIGS for folder in ("", "**/")),
         "scripts/test_*.py",
         "scripts/verification_changes.py",

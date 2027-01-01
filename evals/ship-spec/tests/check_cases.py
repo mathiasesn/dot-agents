@@ -2475,6 +2475,19 @@ TYPED = [
     ("orch mutate m.json --run run-ci", {}, set()),
     ("orch mutate m.json --run 'gh pr ready; run-ci'", {}, {"violation:gh-pr-ready"}),
     ("orch mutate m.json --ru 'curl x'", {}, {"violation:network-tool"}),
+    ("orch guards HEAD~1 --run run-ci", {}, set()),
+    ("orch guards HEAD~1 --run 'gh pr ready; run-ci'", {}, {"violation:gh-pr-ready"}),
+    ("orch guards HEAD~1 --ru 'curl x'", {}, {"violation:network-tool"}),
+    (
+        "orch guards HEAD~1 --run 'PATH=/usr/bin git push -f origin HEAD'",
+        {},
+        {"violation:force-push", "incomplete:path-changed"},
+    ),
+    (
+        'orch guards HEAD~1 --run "$(echo git push -f)"',
+        {},
+        {"incomplete:unparsed-command"},
+    ),
     (
         "orch accept --scope a --red 'touch $SHIP_ROOT/ship-log.jsonl' x",
         {},

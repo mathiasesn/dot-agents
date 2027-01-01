@@ -158,7 +158,7 @@ def run(argv, env, cwd):
 
 
 def git(env, repo, *args, ok=(0,)):
-    code, out, _ = run(["git", "-c", "core.fsmonitor=false", *args], env, repo)
+    code, out, _ = run(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", *args], env, repo)
     if code is None:
         raise Broken(f"git {args[0]} timed out")
     if code not in ok:
@@ -294,7 +294,7 @@ def git_wiring(env):
 def identify(env):
     commit = "unknown (export)"
     if (ROOT / ".git").exists():
-        dirty = git(env, ROOT, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all")
+        dirty = git(env, ROOT, "status", "--porcelain", "--untracked-files=all")
         if dirty:
             paths = ", ".join(line[3:] for line in dirty.splitlines()[:10])
             raise Blocked(f"uncommitted or untracked changes, commit or export them first: {paths}")

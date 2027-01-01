@@ -517,7 +517,7 @@ def orch_runs(words, command):
         None,
     )
     rest = [] if script is None else words[script + 1 :]
-    sub = next((w for w in rest if w in ("accept", "mutate")), None)
+    sub = next((w for w in rest if w in ("accept", "mutate", "guards")), None)
     if not sub:
         return
     for word, following in zip(rest, [*rest[1:], ""], strict=True):

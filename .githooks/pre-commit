@@ -26,9 +26,15 @@ without_git_env() (
   while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
   "$@"
 )
+uv_py() {
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --no-config --no-project '>=3.11' 2>/dev/null ||
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --directory / --no-config --no-project --python '>=3.11' python -c 'import sys; print(sys.executable)'
+}
 run_py() {
   if command -v uv >/dev/null; then
-    without_git_env uv run -q --no-config --no-project --python '>=3.11' python "$@"
+    local py
+    py=$(uv_py)
+    without_git_env env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --no-project --python "$py" python "$@"
   else
     without_git_env python3 "$@"
   fi
@@ -53,9 +59,12 @@ check '^skills/plan-task/scripts/' skills/plan-task/scripts/test_plan.py
 if grep -qE '^skills/orchestrate/scripts/' <<<"$staged_all"; then
   if ! command -v uv >/dev/null; then
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
-  elif ! uv run -q --no-config --script skills/orchestrate/scripts/test_orch.py >/dev/null; then
-    echo "ERROR: skills/orchestrate/scripts/test_orch.py failed" >&2
-    exit 1
+  else
+    orch_py=$(uv_py)
+    if ! env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --python "$orch_py" --script skills/orchestrate/scripts/test_orch.py >/dev/null; then
+      echo "ERROR: skills/orchestrate/scripts/test_orch.py failed" >&2
+      exit 1
+    fi
   fi
 fi
 # address_review_post_hook.py uses round.py's draft parser and approval token (round.py imports snapshot.py).
