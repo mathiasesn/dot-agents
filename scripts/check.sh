@@ -131,6 +131,7 @@ check_sync() {
 check_skills() {
   echo "==> unit tests"
   run_py -I scripts/test_verification_changes.py
+  run_py skills/correct/scripts/test_accepted.py
   run_py scripts/test_lint_repo.py
   run_py skills/retro/scripts/test_mine_sessions.py
   run_py skills/recall/scripts/test_recall.py
