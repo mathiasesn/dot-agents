@@ -30,7 +30,7 @@ Each case is a bug report with a small repo. The report leaves out, or misreads,
 
 ## Negative Cases
 
-- A Python question and a small feature. The skill is manual-only (`disable-model-invocation`), so it must not load.
+- A Python question and a small feature. The skill can start on its own, but must not load for these. `evals/auto-trigger/run.py` tests more prompts.
 
 ## Notes
 
