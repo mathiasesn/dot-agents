@@ -29,10 +29,8 @@ In a sweep, read recent commits, reverts, review comments, agent instruction fil
 - **The review log**, if `~/.claude/review-log.jsonl` exists: findings already accepted in this repo, newest 400. Most entries name the repo without its owner, so check that a finding is from this repo before you use it. A PR number alone proves nothing: the PR must have existed here by the entry's date, and one of its commits must contain, or fix, what the title describes. For a whole-repo or branch entry, the code the title names must exist here, now or in history. Skip what you can't match, and never copy an unchecked title into a file, commit or PR.
 
   ```bash
-  repo=$(basename "$(git worktree list --porcelain | sed -n '1{s/^worktree //;s|/\.bare$||;p;}')" .git)
-  slug=$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)
   out=$(mktemp)
-  jq -rR --arg repo "$repo" --arg slug "$slug" 'fromjson? | ([.title, .finding] | map(select(. != null and . != ""))[0]) as $t | select($t and (.decision == "applied" or .decision == "fix") and (.repo == $repo or ($slug != "" and .repo == $slug))) | [.category, .repo, .target // .pr, .date // .ts, $t] | @tsv' ~/.claude/review-log.jsonl | tail -n 400 | sort > "$out"
+  bash ~/.claude/skills/correct/scripts/accepted.sh | tail -n 400 | sort > "$out"
   wc -l "$out"
   ```
 
