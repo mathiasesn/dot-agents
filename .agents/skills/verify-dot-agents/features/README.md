@@ -48,7 +48,7 @@ Hook changes (`scripts/git_identity_hook.py`, `scripts/address_review_post_hook.
 env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest AddressReviewPostHookTest UiScreenshotHookTest HookTest SyncTest.test_secret_mention_hook SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist
 ```
 
-Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks one direction of the source flags (a manual-only skill has the Codex setting), not what a client does, and it does not look at this local skill.
+Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks that the source flags agree (a skill is manual-only in both Claude Code and Codex, or in neither), not what a client does, and it does not look at this local skill.
 
 ```bash
 env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" ./scripts/check.sh

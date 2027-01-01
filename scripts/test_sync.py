@@ -4723,6 +4723,25 @@ class HookTest(unittest.TestCase):
             rule.unlink()
             return res
 
+        skill, policy = self.repo / "skills/demo/SKILL.md", self.repo / "skills/demo/agents/openai.yaml"
+        policy.parent.mkdir()
+        for indent in ("  ", "    "):
+            with self.subTest("manual-only in Codex alone", indent=indent):
+                policy.write_text(f"policy:\n{indent}allow_implicit_invocation: false\n")
+                res = lint("instructions", "Fine.")
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("but Codex can't", res.stderr)
+        skill.write_text("---\ndisable-model-invocation: true\n---\n# Demo\n")
+        with self.subTest("manual-only in both"):
+            res = lint("instructions", "Fine.")
+            self.assertEqual(res.returncode, 0, res.stderr)
+        policy.unlink()
+        with self.subTest("manual-only in Claude Code alone"):
+            res = lint("instructions", "Fine.")
+            self.assertEqual(res.returncode, 1, res.stderr)
+            self.assertIn("but Codex can still start it", res.stderr)
+        skill.write_text("# Demo\n")
+
         banned = (
             "Sacrifice grammar for the sake of concision.", "Sacrificing grammar is fine.", "Drop articles.",
             "Drop the articles.", "Omit all articles and filler words.", "Drop: articles, filler.",
