@@ -315,7 +315,8 @@ class ReporterTest(Repo):
         watched = {
             "checks": [
                 ".agents/skills/verify-dot-agents/verify.py", ".githooks/commit-msg",
-                ".github/workflows/x.yml", "scripts/test_sync.py", "scripts/verification_changes.py",
+                ".github/workflows/x.yml", "scripts/lint_repo.py", "scripts/test_sync.py",
+                "scripts/verification_changes.py",
                 "skills/demo/scripts/test_demo.py", "skills/full-review/tests/fanout-harness.mjs",
                 "workflows/full-review-fanout.js",
                 "ruff.toml",
@@ -361,8 +362,15 @@ class ReporterTest(Repo):
                 ]})
         with self.subTest("reorder only"):
             neutral(
-                {"scripts/check.sh": "ruff check .\nrun_py scripts/test_sync.py\n", "evals/demo/evals.json": evals(one, two)},
-                {"scripts/check.sh": "# moved\n\n  run_py scripts/test_sync.py\n  ruff check .\n",
+                {"scripts/check.sh": "ruff check .\nrun_py scripts/test_sync.py\n"
+                                     "uv run -q --script skills/orchestrate/scripts/test_orch.py\n"
+                                     "uv run -q --script skills/orchestrate/scripts/orch.py --help >/dev/null\n"
+                                     "uv run --no-project python -I evals/ship-spec/tests/check_cases.py\n",
+                 "evals/demo/evals.json": evals(one, two)},
+                {"scripts/check.sh": "# moved\n\n  run_py scripts/test_sync.py\n  env -u VIRTUAL_ENV ruff check .\n"
+                                     "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --python \"$py\" --script skills/orchestrate/scripts/test_orch.py\n"
+                                     "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --script \"$PWD/skills/orchestrate/scripts/orch.py\" --help >/dev/null\n"
+                                     "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python \"$py\" python -I \"$PWD/evals/ship-spec/tests/check_cases.py\"\n",
                  "evals/demo/evals.json": evals(two, one)},
                 {"Files touched": [
                     entry("modified · evaluations · `evals/demo/evals.json`"),

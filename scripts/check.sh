@@ -183,7 +183,7 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
     # Each Python needs its own build of the dependencies in uv's cache first.
     env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --script "$PWD/skills/orchestrate/scripts/orch.py" --help >/dev/null
     skills/orchestrate/scripts/orch.sh --help >/dev/null
-    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --no-config --no-project --python "$py" python -I evals/ship-spec/tests/check_cases.py
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python "$py" python -I "$PWD/evals/ship-spec/tests/check_cases.py"
   else
     python3 -I evals/ship-spec/tests/check_cases.py
   fi

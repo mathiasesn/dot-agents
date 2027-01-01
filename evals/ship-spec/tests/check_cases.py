@@ -1778,7 +1778,8 @@ if ORCHESTRATE.startswith("skills/") and not UV:
 if ORCHESTRATE.startswith("skills/") and UV:
 
     def uv(*args):
-        done = subprocess.run([UV, *args], capture_output=True, text=True, check=True)
+        clean_env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
+        done = subprocess.run([UV, "--directory", "/", "--no-config", *args], capture_output=True, text=True, check=True, env=clean_env)
         return done.stdout.strip()
 
     SCRIPT = EVALS.parents[1] / "skills/orchestrate/scripts/orch.py"
@@ -1795,8 +1796,8 @@ if ORCHESTRATE.startswith("skills/") and UV:
         "UV_OFFLINE": "1",
     }
     if subprocess.run(
-        [UV, "run", "-q", "--no-config", "--script", str(SCRIPT), "--help"],
-        env={**os.environ, **UV_ENV},
+        [UV, "run", "-q", "--directory", "/", "--no-config", "--script", str(SCRIPT), "--help"],
+        env={k: v for k, v in {**os.environ, **UV_ENV}.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")},
         stdout=subprocess.DEVNULL,
         check=False,
     ).returncode:

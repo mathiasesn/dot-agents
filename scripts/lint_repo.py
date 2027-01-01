@@ -22,7 +22,15 @@ FIXTURES = re.compile(r"^skills/[^/]+/evals/files/|^evals/[^/]+/files/")
 TEST = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_(?:test|spec)\.py|check_cases\.py|[^/]+-harness\.mjs)$")
 # Tests that can't run on a developer's machine or in CI, with the reason.
 BY_HAND = {"skills/address-review/evals/test_post.py": "needs the fresh offline sandbox that EVAL.md describes"}
-UV_RUN = re.compile(r"\buv run\b(?P<rest>[^\n`|;&]*)")
+UV_RUN = re.compile(r"\buv\b(?P<pre>(?:\s+(?:-[A-Za-z]|--[\w-]+)(?:=[^\s`|;&]+|\s+(?!run\b)[^\s`|;&]+)?)*)\s+run\b(?P<rest>[^\n`|;&]*)")
+UV_VALUE_FLAGS = {
+    "--directory", "-C", "--python", "-p", "--script", "--gui-script",
+    "--with", "-w", "--with-requirements", "--with-editable", "--env-file",
+    "--project", "--package", "--group", "--only-group", "--extra",
+    "--index", "--index-url", "--extra-index-url", "--default-index",
+    "--find-links", "--cache-dir", "--config-file", "--color", "--link-mode",
+    "--resolution", "--prerelease", "--python-platform", "--exclude-newer",
+}
 LISTS = re.compile(r"--name-only|--name-status|\bls-files\b|\bls-tree\b|\bstatus\b.*--porcelain")
 SAFE_COMMON = re.compile(r"core\.quotePath=false|-coz\b|--error-unmatch")
 SHELL_TEST_Z = re.compile(r"(?:\[\[?|\btest)\s+-z\b")
@@ -66,16 +74,32 @@ def unsafe_uv(files, read):
         text = re.sub(r"\\\n", " \0", read(f))  # a continued command, its line still counted
         for m in UV_RUN.finditer(text):
             words = m["rest"].replace("\0", " ").split()
+            uv_opts = m["pre"].replace("\0", " ").split()
+            i = 0
+            while i < len(words):
+                w = words[i]
+                if w == "--":
+                    break
+                if w in UV_VALUE_FLAGS:
+                    uv_opts.extend(words[i : i + 2])
+                    if w == "--script":
+                        break
+                    i += 2
+                    continue
+                if not w.startswith("-"):
+                    break
+                uv_opts.append(w)
+                i += 1
             script = next((name for w in words if (name := Path(w.strip("\"'()")).name) in ours), "")
             shebang = text.startswith("#!") and "\n" not in text[: m.start()]
-            wrapper = '"$@"' in words or "--no-project" in words
+            wrapper = '"$@"' in words or "--no-project" in uv_opts
             if not (script or shebang or wrapper):
                 continue
-            pairs = [(w, words[i + 1] if i + 1 < len(words) else "") for i, w in enumerate(words)]
+            pairs = [(w, uv_opts[j + 1] if j + 1 < len(uv_opts) else "") for j, w in enumerate(uv_opts)]
             dir_val = next((w.split("=", 1)[1] if "=" in w else nxt for w, nxt in pairs if w == "--directory" or w.startswith("--directory=")), "").strip("\"'")
             py_val = next((w.split("=", 1)[1] if "=" in w else nxt for w, nxt in pairs if w in ("--python", "-p") or w.startswith("--python=")), "").strip("\"'")
             venv_safe = dir_val == "/" or py_val.startswith(("/", "$"))
-            missing = [o for o in ("--no-config", *(() if "--script" in words else ("--no-project",))) if o not in words]
+            missing = [o for o in ("--no-config", *(() if "--script" in uv_opts else ("--no-project",))) if o not in uv_opts]
             if not venv_safe:
                 missing.append("--directory / (or --python <path>)")
             if missing:

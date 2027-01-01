@@ -908,7 +908,10 @@ def added_guards(baseline):
         entry = git('ls-tree', '-z', 'HEAD', '--', f':(top,literal){f}').split('\0', 1)[0]
         if not entry.startswith('100'):  # skip deleted files, symlinks (120000), and submodules (160000)
             continue
-        code = subprocess.run(['git', 'cat-file', '--filters', f'HEAD:{f}'], capture_output=True, check=True).stdout
+        r = subprocess.run(['git', 'cat-file', '--filters', f'HEAD:{f}'], capture_output=True, check=False, env=command_env())
+        if r.returncode:
+            sys.exit(f"git cat-file --filters HEAD:{f} failed: {r.stderr.decode(errors='replace').strip()[:600]}")
+        code = r.stdout
         added = set()
         for start, count in re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', git_diff('-U0', f'{baseline}..HEAD', '--', f':(top,literal){f}', moves='--no-renames'), re.MULTILINE):
             added |= set(range(int(start), int(start) + int(count or 1)))

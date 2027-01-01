@@ -74,8 +74,9 @@ def python_3_9(test):
     except OSError:
         python = None
     if not python and shutil.which("uv"):
-        python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
-                                capture_output=True, text=True, check=False).stdout.strip()
+        uv_env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
+        python = subprocess.run(["uv", "python", "find", "--system", "--no-project", "--no-config", "3.9"],
+                                capture_output=True, text=True, check=False, env=uv_env).stdout.strip()
     if not python:
         test.skipTest("no Python 3.9")
     return python

@@ -1540,6 +1540,9 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     has(orch(box, 'guards', mid, '--run', 'true'), 'adds no guard or filter')
     sh('git config diff.relative true', box)
     has(orch(box / 'app', 'guards', before, '--run', 'cd app && python3 -B test_g.py', rc=1), '2 of 4 killed')
+    sh(f'{sys.executable} -c "import sys; sys.path.insert(0, {str(ORCH.parent)!r}); import orch; '
+       f'assert \'app/g.py\' in orch.names({f"{before}..HEAD"!r}); '
+       f'assert \'b/app/g.py\' in orch.git_diff(\'-U0\', {f"{before}..HEAD"!r}, \'--\', \':(top,literal)app/g.py\')"', box / 'app')
     sh('git config --unset diff.relative', box)
     # UTF-8 BOM, latin-1 coding cookie, and .gitattributes eol=crlf filters
     enc_base = sh('git rev-parse HEAD', box).strip()
@@ -1549,6 +1552,14 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git add .gitattributes app/bom.py app/lat.py; git commit -qm enc', box)
     enc_out = orch(box, 'guards', enc_base, '--run', 'python3 -c "import sys; sys.path.insert(0, \'app\'); import bom, lat; assert lat.f(\'ok\') == 1"', rc=1)
     has(enc_out, 'SURVIVED app/bom.py: line 1: guard off: False', 'SURVIVED app/lat.py: line 3: guard off: x == "café" and x', '0 of 2 killed')
+    # Failing required smudge filter exits cleanly without a Python traceback
+    (box / '.gitattributes').write_text('*.py filter=badsmudge\n')
+    sh('git config filter.badsmudge.clean cat; git config filter.badsmudge.smudge "echo boom >&2; exit 1"; git config filter.badsmudge.required true', box)
+    sh('git add .gitattributes; git commit -qm badsmudge', box)
+    bad_out = orch(box, 'guards', enc_base, '--run', 'true', rc=1)
+    has(bad_out, 'git cat-file --filters')
+    assert 'Traceback' not in bad_out and 'CalledProcessError' not in bad_out, bad_out
+    sh('git config --remove-section filter.badsmudge', box)
     (box / 'app/g.py').write_text('def f(:\n')
     sh('git commit -qam broken', box)
     has(orch(box, 'guards', before, '--run', 'true', rc=1), 'app/g.py: cannot read its guards')
@@ -1558,6 +1569,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     m = {'file': 'app/a.py', 'old': 'A = 1', 'new': 'A = 2'}
     check = ['--run', 'cd app && python3 -B test_a.py']
     has(mutate([m], *check), '1 of 1 killed')
+    # Relative mutation file resolved against caller's subdirectory before os.chdir(root)
+    (box / 'app/sub_muts.json').write_text(json.dumps([m]))
+    has(orch(box / 'app', 'mutate', 'sub_muts.json', *check), '1 of 1 killed')
+    (box / 'app/sub_muts.json').unlink()
     for path in (str(box / 'app/a.py'), '../' * 30 + str(box / 'app/a.py').lstrip('/'), 'linked/l.py'):
         has(mutate([m | {'file': path, 'old': 'L' if 'linked' in path else 'A = 1'}], *check, '--link', 'linked', rc=1), 'ERROR', 'inside the repo')
     assert sh('git status --porcelain', box) == '' and (box / 'linked/l.py').read_text() == 'L\n'

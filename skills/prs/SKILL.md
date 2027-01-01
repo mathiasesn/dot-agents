@@ -12,7 +12,7 @@ One table of either my open PRs, ranked by what each needs from me, or the PRs w
 ## Prerequisites
 
 - `gh` authenticated (`gh auth status`) with access to the repos.
-- `uv` on PATH. The script uses the standard library only.
+- `python3` (3.9 or newer) on PATH. The script uses the standard library only.
 
 ## Available Scripts
 

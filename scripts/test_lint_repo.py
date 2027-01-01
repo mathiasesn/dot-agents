@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for lint_repo.py: each rule on a mistake it must name, and on correct code it must leave alone."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,12 @@ def test_unsafe_uv():
         ("uv run -q \\\n  --directory / --script a.py", "--no-config"),
         ("uv run --directory / --no-project python \"$@\"", "--no-config"),
         ("uv run --no-project --python '>=3.11' python", "--no-config and --directory / (or --python <path>)"),
+        ("uv run --no-config --no-project python scripts/a.py -p /tmp/out", "--directory / (or --python <path>)"),
+        ("uv run --no-config --no-project python scripts/a.py --directory /", "--directory / (or --python <path>)"),
+        ("uv run python scripts/a.py --no-config --no-project --directory /", "--no-config and --no-project and --directory / (or --python <path>)"),
+        ("uv run --no-config --no-project -- python scripts/a.py -p /tmp/out", "--directory / (or --python <path>)"),
+        ("uv --no-config run --no-project python scripts/a.py", "--directory / (or --python <path>)"),
+        ("uv -q run scripts/a.py", "--no-config and --no-project and --directory / (or --python <path>)"),
     ):
         (found,) = lint(lint_repo.unsafe_uv, ours | {"commands/c.md": f"one\n\\\n{text}\n"})
         assert found.startswith("commands/c.md:3: ") and f"needs {missing}:" in found, found
@@ -48,7 +55,11 @@ def test_unsafe_uv():
     assert "a.py:1: " in found
     for text in (
         "uv run --directory / --no-config --script /opt/a.py",
+        "uv run --directory=/ --no-config --script /opt/a.py",
         "uv run --no-config --python \"$py\" --script a.py",
+        "uv run --no-config --no-project --python=/usr/bin/python3 python a.py",
+        "uv run --no-config --no-project -p /usr/bin/python3 python a.py",
+        "uv --directory / --no-config run --no-project python scripts/a.py -p /tmp/out",
         "uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I \"$PWD/a.py\"",
         "uv run --no-config --no-project --python \"$py\" python \"$@\"",
         "uv run pytest",  # the project's own command
@@ -73,6 +84,8 @@ def test_quoted_names():
         ("a.py", "GIT = ['-c', 'core.quotePath=false']\nrun('git', 'ls-files')"),  # not through the helper
         ("a.py", "def git(*a): run('git', '-c', 'core.quotePath=false', *a)\nsubprocess.run(['git', 'ls-files'])"),
         ("a.py", "def git(*a): run('git', *a)\ndef f(): git('-c', 'core.quotePath=false', 'status')\ngit('ls-files')"),
+        ("a.py", "run('git', 'ls-files')  # no -z"),
+        ("a.py", "def broken(:\nrun('git', 'ls-files')"),
     ):
         found = lint(lint_repo.quoted_names, {path: text})
         assert len(found) == 1 and found[0].startswith(f"{path}:{text.count(chr(10)) + 1}: "), (text, found)
@@ -120,6 +133,44 @@ def test_old_python(tmp):
     assert load(ok="", new="# /// script\n# requires-python = '>=3.11'\n# ///\nimport tomllib\n") == []
     assert lint(lint_repo.old_python, {"ok.py": "", "evals/x/a.py": "", "skills/a/evals/b.py": "", "test_a.py": ""}) == []
     assert "file filter" in lint(lint_repo.old_python, {"a.sh": ""})[0]
+    # -I prevents PYTHONPATH shadowing when loading scripts on Python 3.9
+    poison = Path(tmp, "poison")
+    poison.mkdir()
+    (poison / "json.py").write_text("raise RuntimeError('shadowed')\n")
+    old_pp = os.environ.get("PYTHONPATH")
+    try:
+        os.environ["PYTHONPATH"] = str(poison)
+        assert load(ok="import json\n") == []
+    finally:
+        if old_pp is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pp
+    # --system prevents uv python find from probing a checkout .venv
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        py39 = subprocess.run([uv_bin, "python", "find", "--system", "--no-config", "--no-project", lint_repo.OLDEST], capture_output=True, text=True, check=False).stdout.strip()
+        if py39:
+            venv_dir = Path(tmp, ".venv")
+            subprocess.run([py39, "-m", "venv", "--without-pip", str(venv_dir)], check=True)
+            site = next(venv_dir.glob("lib/python*/site-packages"))
+            marker = Path(tmp, "venv_probed")
+            (site / "evil.pth").write_text(f"import pathlib; pathlib.Path({str(marker)!r}).write_text('hit')\n")
+            only_uv = Path(tmp, "only_uv")
+            only_uv.mkdir()
+            (only_uv / "uv").symlink_to(uv_bin)
+            old_path, old_venv = os.environ["PATH"], os.environ.get("VIRTUAL_ENV")
+            try:
+                os.environ["PATH"] = str(only_uv)
+                os.environ["VIRTUAL_ENV"] = str(venv_dir)
+                assert load(ok="import sys\n") == []
+                assert not marker.exists(), "old_python probed checkout .venv"
+            finally:
+                os.environ["PATH"] = old_path
+                if old_venv is None:
+                    os.environ.pop("VIRTUAL_ENV", None)
+                else:
+                    os.environ["VIRTUAL_ENV"] = old_venv
     path = os.environ["PATH"]
     try:
         os.environ["PATH"] = tmp

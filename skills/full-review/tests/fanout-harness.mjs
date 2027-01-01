@@ -293,7 +293,10 @@ const CLI = fileURLToPath(new URL('../scripts/contributions.py', import.meta.url
 assert.ok(existsSync(CLI), 'contributions.py is missing')
 
 let py = 'python3'
-try { py = execFileSync('uv', ['python', 'find', '>=3.11'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
+const uvEnv = { ...process.env }
+delete uvEnv.VIRTUAL_ENV
+delete uvEnv.CONDA_PREFIX
+try { py = execFileSync('uv', ['python', 'find', '--system', '--no-config', '--no-project', '>=3.11'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: uvEnv }).trim() } catch {}
 const T = realpathSync(mkdtempSync(join(tmpdir(), 'contributions-test-'))) // left behind: nothing here deletes recursively
 const HOME = join(T, 'home')
 const CANARY = 'CANARY-zq7' // stands for any raw input value: it must never come out again

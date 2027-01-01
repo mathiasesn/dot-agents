@@ -86,6 +86,8 @@ OPTIONS = {
     "uv": (r"-[qvnUs]*m|--module|-", r"-[qvnUs]*[CfipPw]|" + "|".join(UV_VALUES.split())),
 }
 SCRIPT = re.compile(r"[\w./][\w./-]*\.(?:py|[cm]?js)", re.ASCII)
+ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=.*")
+PWD_PREFIX = re.compile(r'"\$(?:PWD|\{PWD\})/([^"]+)"|\$(?:PWD|\{PWD\})/(.+)')
 TOOLS = ("ruff", "shellcheck", "skillevaluator tier1")
 
 EXPECTATIONS = ("expected_output", "expected_skill", "expected_script", "acceptable_skills", "assertions")
@@ -152,7 +154,31 @@ def read(mode, sha):
     return data.decode()
 
 
+def unwrap_env(words):
+    while words and words[0] == "env":
+        rest = iter(words[1:])
+        for word in rest:
+            if word == "--":
+                words = list(rest)
+                break
+            if word in ("-u", "--unset"):
+                next(rest, None)
+            elif word in ("-i", "--ignore-environment", "-") or word.startswith("--unset=") or ENV_ASSIGN.fullmatch(word):
+                continue
+            elif word.startswith("-"):
+                return []
+            else:
+                words = [word, *rest]
+                break
+        else:
+            return []
+    return words
+
+
 def script_of(words):
+    words = unwrap_env(words)
+    if not words:
+        return None
     if words[:2] == ["uv", "run"]:
         runner, args = "uv", iter(words[2:])
     elif re.fullmatch(r"run_py|python[\d.]*|node", words[0]):
@@ -165,9 +191,11 @@ def script_of(words):
             return None
         if re.fullmatch(takes_value, word):
             next(args, None)
-        elif SCRIPT.fullmatch(word):
-            return word
-        elif not word.startswith("-") and not VARIABLE.fullmatch(word):
+            continue
+        path = m[1] or m[2] if (m := PWD_PREFIX.fullmatch(word)) else word
+        if SCRIPT.fullmatch(path):
+            return path
+        if not word.startswith("-") and not VARIABLE.fullmatch(word):
             return script_of([word, *args]) if runner == "uv" and word != "uv" else None
     return None
 
@@ -184,6 +212,7 @@ def invocation(line):
             # A quoted variable is one word, so it is the script itself and not options.
             is_one_word = word.startswith('"$') and "@" not in word
             words.append(word if is_one_word else word.strip("'\""))
+    words = unwrap_env(words)
     if not words:
         return None
     command = " ".join(words) + " "
