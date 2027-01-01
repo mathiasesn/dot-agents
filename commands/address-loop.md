@@ -25,7 +25,7 @@ Arguments: `$ARGUMENTS`
 2. List my open PRs with what each needs:
 
    ```bash
-   uv run --script ~/.claude/skills/prs/scripts/prs.py mine --repo <repo> --json [--assigned]
+   uv run --no-config --script ~/.claude/skills/prs/scripts/prs.py mine --repo <repo> --json [--assigned]
    ```
 
    On exit 2 with an HTTP 5xx, retry once. Otherwise show the error and stop; never report it as an empty queue.

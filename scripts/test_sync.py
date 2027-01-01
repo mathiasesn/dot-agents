@@ -4710,6 +4710,7 @@ class HookTest(unittest.TestCase):
         workflows.mkdir(parents=True)
         shutil.copy2(REPO / ".github" / "workflows" / "check.yml", workflows)
         shutil.copy2(REPO / "scripts" / "check.sh", self.repo / "scripts" / "check.sh")
+        (self.repo / "scripts/lint_repo.py").write_text("")  # a stub, like the linters below
         (self.repo / "README.md").write_text("See ~/.claude/skills/demo/SKILL.md\n")
         (self.repo / "skills/demo").mkdir()
         (self.repo / "skills/demo/SKILL.md").write_text("# Demo\n")
