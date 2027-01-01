@@ -30,7 +30,7 @@ In a sweep, read recent commits, reverts, review comments, agent instruction fil
 
   ```bash
   out=$(mktemp)
-  bash ~/.claude/skills/correct/scripts/accepted.sh | tail -n 400 | sort > "$out"
+  bash "<this skill's dir>/scripts/accepted.sh" | tail -n 400 | sort > "$out"
   wc -l "$out"
   ```
 
