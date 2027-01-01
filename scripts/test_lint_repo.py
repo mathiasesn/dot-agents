@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Tests for lint_repo.py: each rule on a mistake it must name, and on correct code it must leave alone."""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import lint_repo
+
+
+def lint(rule, files):
+    return rule(list(files), files.__getitem__)
+
+
+def test_unrun_tests():
+    test = "skills/a/scripts/test_a.py"
+    listed = {"scripts/check.sh": f"  run_py {test}\n", ".githooks/pre-commit": f"check '^skills/a/' {test}\n", test: ""}
+    assert lint(lint_repo.unrun_tests, listed) == []
+    for runner in ("scripts/check.sh", ".githooks/pre-commit"):
+        for text in ("", f"# run_py {test}\n", f"run_py {test}.bak\n", f"run_py old/{test}\n"):
+            (found,) = lint(lint_repo.unrun_tests, listed | {runner: text})
+            assert found.startswith(f"{test}: {runner} never runs it"), found
+    runners = {"scripts/check.sh": "", ".githooks/pre-commit": ""}
+    # The hook starts check.sh for these, so only check.sh must name them.
+    for other in ("scripts/test_x.py", "evals/x/tests/check_cases.py"):
+        assert len(lint(lint_repo.unrun_tests, runners | {other: ""})) == 1, other
+    assert len(lint(lint_repo.unrun_tests, runners | {"skills/a/tests/b-harness.mjs": ""})) == 2
+    assert lint(lint_repo.unrun_tests, runners | dict.fromkeys(lint_repo.BY_HAND, "")) == []
+
+
+def test_unsafe_uv():
+    ours = {"skills/a/scripts/a.py": ""}
+    for text, missing in (
+        ("uv run --script ~/.claude/skills/a/scripts/a.py x", "--no-config"),
+        ("uv run scripts/a.py", "--no-config and --no-project"),
+        ("uv run --no-project python a.py", "--no-config"),
+        ("uv run --no-config python -I \"$dir/a.py\"", "--no-project"),
+        ("uv run -q \\\n  --script a.py", "--no-config"),
+        ("uv run --no-project python \"$@\"", "--no-config"),
+    ):
+        (found,) = lint(lint_repo.unsafe_uv, ours | {"commands/c.md": f"one\n\\\n{text}\n"})
+        assert found.startswith("commands/c.md:3: ") and f"needs {missing}:" in found, found
+    (found,) = lint(lint_repo.unsafe_uv, {"a.py": "#!/usr/bin/env -S uv run --script\n"})
+    assert "a.py:1: " in found
+    for text in (
+        "uv run --no-config --script a.py",
+        "uv run --offline --no-config --no-project --python '>=3.11' python -I a.py",
+        "uv run pytest",  # the project's own command
+        "uv run their.py",
+        "Not `uv run`: a.py must not read the folder's settings",
+    ):
+        assert lint(lint_repo.unsafe_uv, ours | {"commands/c.md": text}) == [], text
+    assert lint(lint_repo.unsafe_uv, ours | {"notes.txt": "uv run a.py", "test_a.py": "uv run a.py"}) == []
+
+
+def test_quoted_names():
+    for path, text in (
+        (".githooks/pre-commit", "staged=$(git diff --cached --name-only)"),
+        ("a.sh", "git ls-files | while read -r f; do :; done"),
+        ("a.sh", "git status --porcelain"),
+        ("a.py", "run('git', 'diff', '--name-status', x)"),
+        ("a.py", 'subprocess.run(["git", "ls-tree", "HEAD"])'),
+        ("a.py", "GIT = ['-c', 'core.quotePath=false']\nrun('git', 'ls-files')"),  # not through the helper
+    ):
+        found = lint(lint_repo.quoted_names, {path: text})
+        assert len(found) == 1 and found[0].startswith(f"{path}:{text.count(chr(10)) + 1}: "), (text, found)
+    for path, text in (
+        (".githooks/pre-commit", "git diff --cached --name-only -z | tr '\\0' '\\n'"),
+        ("a.sh", "git -c core.quotePath=false diff --name-only"),
+        ("a.sh", "git ls-files -coz --exclude-standard"),
+        ("a.sh", "git ls-files --error-unmatch x"),
+        ("a.sh", "# git diff --name-only"),
+        ("a.sh", "[ -z \"$(git status --porcelain)\" ] # names not read"),
+        ("a.py", "print('see git ls-files')"),
+        ("a.py", "GIT = ['-c', 'core.quotePath=false']\ngit('ls-files')"),
+        ("notes.md", "git diff --name-only"),
+        ("test_a.py", "git('ls-files')"),
+        ("evals/x/grader.py", "git('ls-files')"),
+        ("skills/a/evals/grade.py", "git('ls-files')"),
+    ):
+        assert lint(lint_repo.quoted_names, {path: text}) == [], text
+    helper = {"skills/b/scripts/shared.py": "def git(*a): run('git', '-c', 'core.quotePath=false', *a)"}
+    assert lint(lint_repo.quoted_names, helper | {"skills/a/scripts/a.py": "from shared import git\ngit('ls-files')"}) == []
+    assert len(lint(lint_repo.quoted_names, helper | {"skills/a/scripts/a.py": "git('ls-files')"})) == 1
+
+
+def test_old_python(tmp):
+    def load(**files):
+        for name, text in files.items():
+            Path(tmp, f"{name}.py").write_text(text)
+        return lint(lint_repo.old_python, {f"{name}.py": text for name, text in files.items()})
+
+    os.chdir(tmp)
+    assert load(ok="import sys\nif __name__ == '__main__':\n    sys.exit(3)\n", helper="", user="import helper\n") == []
+    for text, why in (
+        ("from datetime import UTC\n", "UTC"),
+        ("import tomllib\n", "tomllib"),
+        ("def f(x: int | None): pass\n", "TypeError"),
+        ("match 1:\n    case 1: pass\n", "SyntaxError"),
+    ):
+        (found,) = load(new=text)
+        assert found.startswith("new.py: does not load on Python 3.9") and why in found, found
+    # uv picks the Python for these
+    assert load(ok="", new="#!/usr/bin/env -S uv run --no-config --script\nimport tomllib\n") == []
+    assert lint(lint_repo.old_python, {"ok.py": "", "evals/x/a.py": "", "skills/a/evals/b.py": "", "test_a.py": ""}) == []
+    assert "file filter" in lint(lint_repo.old_python, {"a.sh": ""})[0]
+    path = os.environ["PATH"]
+    try:
+        os.environ["PATH"] = tmp
+        assert "is not installed" in lint(lint_repo.old_python, {"ok.py": ""})[0]
+    finally:
+        os.environ["PATH"] = path
+
+
+def test_command(tmp):
+    """The exit codes, on a repo with a name git would quote."""
+    def run():
+        return subprocess.run([sys.executable, lint_repo.__file__], cwd=tmp, capture_output=True, text=True, check=False)
+
+    assert run().returncode == 2  # not a repo
+    subprocess.run(["git", "init", "-q", tmp], check=True)
+    for f, text in {"scripts/check.sh": "", ".githooks/pre-commit": "", "scripts/ok.py": "", "skills/a/evals/files/test_x.py": "", "scripts/gone.py": ""}.items():
+        Path(tmp, f).parent.mkdir(parents=True, exist_ok=True)
+        Path(tmp, f).write_text(text)
+    subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
+    Path(tmp, "scripts/gone.py").unlink()
+    Path(tmp, "logo.png").write_bytes(b"\xff")
+    subprocess.run(["git", "add", "logo.png"], cwd=tmp, check=True)
+    r = run()
+    assert (r.returncode, r.stderr) == (0, ""), r
+    Path(tmp, "scripts/test_café.py").write_text("")
+    subprocess.run(["git", "add", "-A"], cwd=tmp, check=True)
+    r = run()
+    assert r.returncode == 1 and "ERROR: scripts/test_café.py: scripts/check.sh never runs it" in r.stderr, r
+    Path(tmp, "scripts/check.sh").write_bytes(b"\xff")
+    assert run().returncode == 2
+
+
+if __name__ == "__main__":
+    for var in subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True).stdout.split():
+        os.environ.pop(var, None)
+    here = os.getcwd()
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            with tempfile.TemporaryDirectory() as tmp:
+                test(*[tmp] * test.__code__.co_argcount)
+                os.chdir(here)
+    print("ok")

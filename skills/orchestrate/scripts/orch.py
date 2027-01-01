@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/usr/bin/env -S uv run --no-config --script
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
@@ -9,12 +9,13 @@
     orch.sh accept --scope PATH... [--run CMD]... [--red CMD TEXT]... [--new FILE...] [--pending PATH...] [--allow TEXT]... [-m MSG]...
     orch.sh context BASELINE [--add FILE]
     orch.sh mutate FILE.json --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
+    orch.sh guards BASELINE --run CMD [--cwd DIR] [--link PATH...] [--jobs N]
     orch.sh finish BASELINE [--base REF] [--allow TEXT]...
     orch.sh tests [--tests-at SHA | --pin SHA -- PATH... | --correct SHA --reason TEXT -- PATH... | --release --reason TEXT]
 
 start makes or finds the worktree and the review context file. accept checks one subtask's changes and commits them.
 context fills in the parts of the context file that git knows. mutate breaks the code in scratch copies and reports
-which tests notice. finish checks the branch against the base, the open PRs and the CI workflows.
+which tests notice. guards does that for each guard and filter that the range adds in Python files. finish checks the branch against the base, the open PRs and the CI workflows.
 tests records the acceptance tests that must stay as they are, checks them, and ends that with --release when the user
 approves. start, accept and finish check them too;
 accept and finish take --tests-at SHA, the pin they must find. A changed or unverifiable test means: stop and ask.
@@ -22,6 +23,7 @@ Nothing here pushes, or writes to GitHub. Exit 1: something must be fixed. Exit 
 Exit 3: the PR is someone else's. Exit 4: the session is too large to start in.
 """
 import argparse
+import ast
 import concurrent.futures
 import contextlib
 import io
@@ -889,15 +891,55 @@ def plain_env(scratch):
     return env | {'PATH': os.pathsep.join(path)}
 
 
+def leaves(body):
+    end = body[-1]
+    call = end.value.func if isinstance(end, ast.Expr) and isinstance(end.value, ast.Call) else None
+    return isinstance(end, (ast.Return, ast.Raise, ast.Continue, ast.Break)) or getattr(call, 'attr', getattr(call, 'id', '')) in ('exit', '_exit')
+
+
+def added_guards(baseline):
+    """A mutation for each condition on a line the range adds that leaves early (return, raise, continue, break, exit) or filters
+    a comprehension: it still runs, but never leaves, or lets everything through."""
+    # ponytail: only these two forms, and only Python; other conditions, bounds and defaults go in mutate's list
+    todo = []
+    for f in names(f'{baseline}..HEAD'):
+        if not f.endswith('.py') or TEST.search(f) or run('git', 'cat-file', '-e', f'HEAD:{f}').returncode:
+            continue
+        code = subprocess.run(['git', 'show', f'HEAD:{f}'], capture_output=True, check=True).stdout
+        added = set()
+        for start, count in re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', git_diff('-U0', f'{baseline}..HEAD', '--', f':/{f}', moves='--no-renames'), re.MULTILINE):
+            added |= set(range(int(start), int(start) + int(count or 1)))
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError) as e:
+            sys.exit(f'{f}: cannot read its guards: {e}')
+        starts = [0]
+        for line in code.splitlines(keepends=True):
+            starts.append(starts[-1] + len(line))
+        for node in ast.walk(tree):
+            tests = [(node.test, 'and False')] if isinstance(node, ast.If) and leaves(node.body) else [(x, 'or True') for x in node.ifs] if isinstance(node, ast.comprehension) else []
+            for x, off in tests:
+                if added.isdisjoint(range(x.lineno, x.end_lineno + 1)):
+                    continue
+                a, b = starts[x.lineno - 1] + x.col_offset, starts[x.end_lineno - 1] + x.end_col_offset
+                text = ' '.join(code[a:b].decode(errors='replace').split())
+                todo.append({'file': f, 'old': code.decode(errors='surrogateescape'), 'what': f"line {x.lineno}: {'guard' if off == 'and False' else 'filter'} off: {text[:80]}",
+                             'new': (code[:a] + b'((' + code[a:b] + b') ' + off.encode() + b')' + code[b:]).decode(errors='surrogateescape')})
+    return sorted(todo, key=lambda m: (m['file'], int(m['what'].split()[1][:-1])))
+
+
 def mutate(a):
     root = git('rev-parse', '--show-toplevel')
     trees = [Path(x) for x in re.findall(r'^worktree (.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE)]
     if dirty := [p for s, p in changed(root) if not is_new_spec(s, p)]:
         print(f'WARNING: the copies are made from HEAD, without {len(dirty)} uncommitted files')
     try:
-        todo = json.loads(read(a.file))
+        todo = added_guards(a.baseline) if a.cmd == 'guards' else json.loads(read(a.file))
     except ValueError as e:
         sys.exit(f'{a.file} is not JSON: {e}')
+    if a.cmd == 'guards' and not todo:
+        print(f'{a.baseline}..HEAD adds no guard or filter in a Python file')
+        return 0
     if not isinstance(todo, list) or not todo or not all(isinstance(m, dict) and all(isinstance(m.get(k), str) for k in ('file', 'old', 'new')) for m in todo):
         sys.exit(f'{a.file} must be a list with at least one {{"file": path, "old": text, "new": text}}')
     for link in a.link:
@@ -950,7 +992,7 @@ def mutate(a):
                     return 'ERROR', 'file must be a path inside the repo, from its root'
                 if not f.is_file():
                     return 'ERROR', 'no such file in HEAD'
-                old, new, code = m['old'].encode(), m['new'].encode(), f.read_bytes()
+                old, new, code = m['old'].encode(errors='surrogateescape'), m['new'].encode(errors='surrogateescape'), f.read_bytes()
                 if code.count(old) != 1:
                     return 'ERROR', f'the old text occurs {code.count(old)} times, not once'
                 f.write_bytes(code.replace(old, new))
@@ -974,7 +1016,8 @@ def mutate(a):
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
         for m, (state, last) in zip(todo, pool.map(trial, todo), strict=True):
             alive += state != 'KILLED'
-            print(f"{state:8} {m['file']}: {m['old'].strip()[:60]!r} -> {m['new'].strip()[:60]!r} | {last}")
+            what = m.get('what') or f"{m['old'].strip()[:60]!r} -> {m['new'].strip()[:60]!r}"
+            print(f"{state:8} {m['file']}: {what} | {last}")
     print(f'{len(todo) - alive} of {len(todo)} killed')
     return 1 if alive else 0
 
@@ -1108,7 +1151,7 @@ def finish(a):
 
     if not files:
         bad.append(f'no file differs from {base}: is this branch already merged, or the wrong base?')
-    m = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, 'HEAD')
+    m = run('git', '-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, 'HEAD')
     if m.returncode:
         bad.append('conflicts with the base: ' + ', '.join(m.stdout.split('\n')[1:]).strip(', '))
     for s, p in changed():
@@ -1131,7 +1174,7 @@ def finish(a):
             if run('git', 'fetch', '-q', 'origin', f"pull/{p['number']}/head").returncode:
                 state = 'NOT CHECKED: fetch failed'
             else:
-                t = run('git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'FETCH_HEAD', 'HEAD')
+                t = run('git', '-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'FETCH_HEAD', 'HEAD')
                 state = 'merges cleanly' if t.returncode == 0 else 'CONFLICTS in ' + ', '.join(t.stdout.strip().split('\n')[1:][:5])
             print(f"  #{p['number']} {p['title'][:70]} | {', '.join(both[:4])}{f' (+{len(both) - 4})' if len(both) > 4 else ''} | {state}"
                   + ('' if p['mine'] else f" | {'OWNER NOT CHECKED' if p['mine'] is None else 'NOT YOURS'} (by {author(p)}): read its diff, do not run its code"))
@@ -1183,13 +1226,17 @@ def main(argv=None):
     s = sub.add_parser('context')
     s.add_argument('baseline')
     s.add_argument('--add', help='markdown file whose ## sections go into the context file')
-    s = sub.add_parser('mutate')
-    s.add_argument('file', help='[{"file": path, "old": text that occurs once, "new": text}, ...]')
-    s.add_argument('--run', required=True, help='the tests that must notice')
-    s.add_argument('--cwd', default='.', help='folder to run in, from the repo root')
-    s.add_argument('--link', nargs='+', action='extend', default=[], help='ignored folders the copies need, such as node_modules')
-    s.add_argument('--jobs', type=int, default=4, help='copies to test at once: 1 when the tests share a port or a file')
-    s.add_argument('--timeout', type=int, default=600)
+    for cmd in ('mutate', 'guards'):
+        s = sub.add_parser(cmd)
+        if cmd == 'mutate':
+            s.add_argument('file', help='[{"file": path, "old": text that occurs once, "new": text}, ...]')
+        else:
+            s.add_argument('baseline', help='the commit before the change')
+        s.add_argument('--run', required=True, help='the tests that must notice')
+        s.add_argument('--cwd', default='.', help='folder to run in, from the repo root')
+        s.add_argument('--link', nargs='+', action='extend', default=[], help='ignored folders the copies need, such as node_modules')
+        s.add_argument('--jobs', type=int, default=4, help='copies to test at once: 1 when the tests share a port or a file')
+        s.add_argument('--timeout', type=int, default=600)
     s = sub.add_parser('finish')
     s.add_argument('baseline')
     s.add_argument('--base')
@@ -1208,7 +1255,7 @@ def main(argv=None):
         s.error('--reason goes with --correct or --release, and paths with --pin or --correct')
     on_signals(stop)
     sys.stdout = Output(sys.stdout)
-    code = {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'finish': finish, 'tests': tests}[a.cmd](a)
+    code = {'start': start, 'accept': accept, 'context': context, 'mutate': mutate, 'guards': mutate, 'finish': finish, 'tests': tests}[a.cmd](a)
     park()
     return code
 

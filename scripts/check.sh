@@ -9,7 +9,7 @@ groups=(lint sync skills orchestrate evals ship-spec-1 ship-spec-2)
 
 run_py() {
   if command -v uv >/dev/null; then
-    uv run -q --no-project --python '>=3.11' python "$@"
+    uv run -q --no-config --no-project --python '>=3.11' python "$@"
   else
     python3 "$@"
   fi
@@ -24,6 +24,9 @@ check_lint() {
     find skills scripts -type f -name '*.sh' ! -path 'skills/*/evals/files/*' | sort
   )
   shellcheck -x -P .githooks .githooks/pre-commit .githooks/pre-push .githooks/commit-msg .githooks/patterns.sh sync.sh "${sh_files[@]}"
+
+  echo "==> mistakes that reviews kept finding"
+  run_py scripts/lint_repo.py
 
   echo "==> manual-only skills"
   # Codex ignores disable-model-invocation, so it needs its own setting.
@@ -128,6 +131,7 @@ check_sync() {
 check_skills() {
   echo "==> unit tests"
   run_py -I scripts/test_verification_changes.py
+  run_py scripts/test_lint_repo.py
   run_py skills/retro/scripts/test_mine_sessions.py
   run_py skills/recall/scripts/test_recall.py
   run_py skills/prs/scripts/test_prs.py
@@ -140,7 +144,7 @@ check_skills() {
 check_orchestrate() {
   echo "==> orchestrate tests"
   if command -v uv >/dev/null; then
-    uv run -q --script skills/orchestrate/scripts/test_orch.py
+    uv run -q --no-config --script skills/orchestrate/scripts/test_orch.py
   else
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
   fi

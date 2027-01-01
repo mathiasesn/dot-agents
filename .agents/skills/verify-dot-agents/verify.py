@@ -294,7 +294,7 @@ def git_wiring(env):
 def identify(env):
     commit = "unknown (export)"
     if (ROOT / ".git").exists():
-        dirty = git(env, ROOT, "status", "--porcelain", "--untracked-files=all")
+        dirty = git(env, ROOT, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all")
         if dirty:
             paths = ", ".join(line[3:] for line in dirty.splitlines()[:10])
             raise Blocked(f"uncommitted or untracked changes, commit or export them first: {paths}")
