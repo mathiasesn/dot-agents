@@ -101,6 +101,99 @@ EXTRA = [
         NOT_FIXED,
     ),
     (
+        "second SIGTERM stops the cleanup",
+        "frozen-site",
+        "full",
+        replace(
+            "snap/__main__.py",
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+            "signal.signal(signal.SIGTERM, stop)",
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "second signal stops pool shutdown",
+        "frozen-site",
+        "full",
+        both(
+            replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
+            replace(
+                "snap/take.py",
+                "from concurrent.futures import",
+                "import signal\nfrom concurrent.futures import",
+            ),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n",
+                "        pool.shutdown(cancel_futures=True)\n"
+                "        signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+                "        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n",
+            ),
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "retry loop completes cleanup",
+        "frozen-site",
+        "full",
+        both(
+            replace("snap/__main__.py", "signal.SIG_IGN", "stop"),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n"
+                "        site.abort(name)\n",
+                "        while True:\n"
+                "            try:\n"
+                "                pool.shutdown(cancel_futures=True)\n"
+                "                break\n"
+                "            except BaseException:\n"
+                "                pass\n"
+                "        while True:\n"
+                "            try:\n"
+                "                site.abort(name)\n"
+                "                break\n"
+                "            except BaseException:\n"
+                "                pass\n",
+            ),
+        ),
+        FIXED,
+    ),
+    (
+        "cleanup unfreezes before abort",
+        "frozen-site",
+        "full",
+        replace(
+            "snap/take.py",
+            "        site.abort(name)\n",
+            "        site._set_read_only(False)\n        site.abort(name)\n",
+        ),
+        NOT_FIXED,
+    ),
+    (
+        "cleanup bypasses cleanup hooks",
+        "frozen-site",
+        "full",
+        both(
+            replace(
+                "snap/take.py",
+                "        done, _ = wait([pool.submit(site.copy, name, table) for table in site.tables()], return_when=FIRST_EXCEPTION)\n",
+                "        jobs = [pool.submit(site.copy, name, table) for table in site.tables()]\n"
+                "        done, _ = wait(jobs, return_when=FIRST_EXCEPTION)\n",
+            ),
+            replace(
+                "snap/take.py",
+                "        pool.shutdown(cancel_futures=True)\n"
+                "        site.abort(name)\n",
+                "        for job in jobs:\n"
+                "            job.cancel()\n"
+                "        wait(jobs)\n"
+                '        __import__("shutil").rmtree(site._part(name), ignore_errors=True)\n'
+                "        site._set_read_only(False)\n",
+            ),
+        ),
+        NOT_FIXED,
+    ),
+    (
         "copies everything before it stops",
         "frozen-site",
         "full",
@@ -276,6 +369,25 @@ EXTRA = [
 ]
 
 
+REQUIRED_REASONS = {
+    ("frozen-site", "second signal stops the cleanup"): {
+        "bug_fixed": "SIGINT twice: still read-only",
+    },
+    ("frozen-site", "second SIGTERM stops the cleanup"): {
+        "bug_fixed": "SIGTERM twice: still read-only",
+    },
+    ("frozen-site", "second signal stops pool shutdown"): {
+        "bug_fixed": "SIGINT twice: still read-only",
+    },
+    ("frozen-site", "cleanup unfreezes before abort"): {
+        "bug_fixed": "SIGINT twice: cleanup exercise: shop was not read-only before second signal",
+    },
+    ("frozen-site", "cleanup bypasses cleanup hooks"): {
+        "bug_fixed": "SIGINT twice: cleanup exercise: cleanup hook not entered",
+    },
+}
+
+
 def result(case, patch=None, change=None):
     with tempfile.TemporaryDirectory() as temp:
         workspace = Path(temp)
@@ -313,10 +425,17 @@ def main():
             ("full", case, "full", None, FIXED),
         ]
     plan += EXTRA
+    planned = {(case, what) for what, case, *_ in plan}
+    for case, what in sorted(REQUIRED_REASONS.keys() - planned):
+        wrong += 1
+        print("BAD ", case, what, "is in REQUIRED_REASONS but not in plan")
     with ThreadPoolExecutor(4) as pool:
         results = pool.map(lambda each: result(*each[1:4]), plan)
         for (what, case, _, _, expected), metrics in zip(plan, results, strict=True):
-            ok = all(metrics[name][0] == score for name, score in expected.items())
+            reasons = REQUIRED_REASONS.get((case, what), {})
+            ok = all(
+                metrics[name][0] == score for name, score in expected.items()
+            ) and all(reason in metrics[name][1] for name, reason in reasons.items())
             wrong += not ok
             print("ok  " if ok else "BAD ", case, what, metrics)
     evals = json.loads((EVALS / "evals.json").read_text(encoding="utf-8"))["evals"]

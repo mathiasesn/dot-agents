@@ -37,7 +37,7 @@ A change to any of these, to the cases or to the rubric after measuring starts a
 
 **This is a weak test of it.** B keeps every rule, and the current text is already dense: B is only 420 bytes (5.4%) smaller. What differs most is the layout: four numbered steps (reproduce, distinguish causes, fix at source, rerun and report), with the long paragraphs split into "case: action" lines. A tie would say little about a much shorter skill, and fewer bytes are no evidence of fewer billed tokens. A materially shorter B would have to drop rules, which needs its own decision.
 
-Exact diff: `git diff --no-index --word-diff skills/diagnose/SKILL.md evals/diagnose-comparison/shorter.md`
+Exact diff: `git diff --word-diff 32e765744d2bc7c35129b47284eebb564076d208:skills/diagnose/SKILL.md HEAD:evals/diagnose-comparison/shorter.md`
 
 ### Preservation check
 
