@@ -25,7 +25,7 @@ Turns one round of review comments on the user's own PR into fixes, push-backs w
 - The PR branch checked out in a full worktree, `gh` authenticated for its repository, Git 2.38+ and `python3` 3.10+ (as for `/review-pr`).
 - `round.py` in this skill's `scripts/`, which uses `~/.claude/skills/review-pr/scripts/snapshot.py`.
 - `~/.claude/hooks/pr_post_guard.py`, which lints the draft. `check` and `post` stop without it.
-- Only when a step says so: `~/.claude/skills/full-review/SKILL.md` and `~/.claude/skills/orchestrate/SKILL.md`. The Skill tool can't launch them: read them and follow them in this thread.
+- Only when a step says so: `~/.claude/skills/full-review/SKILL.md`, `~/.claude/skills/orchestrate/SKILL.md` and `~/.claude/skills/correct/SKILL.md`. The Skill tool can't launch them: read them and follow them in this thread. Also `~/.claude/skills/triage-findings/SKILL.md`, for one section.
 
 ## 1. Gather
 
