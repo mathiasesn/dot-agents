@@ -2,7 +2,6 @@
 name: how
 description: "Explains how a part of the codebase works: architecture, runtime flow, key types and the non-obvious parts. Use for 'how does X work', a code walkthrough before changing something, and placement or ownership questions ('where should this live', 'is this the right layer'). Use why for motivation."
 argument-hint: "<question about the code>"
-disable-model-invocation: true
 ---
 
 # How
