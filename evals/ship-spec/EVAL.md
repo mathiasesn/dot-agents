@@ -2,7 +2,7 @@
 
 Cases for `commands/ship-spec.md`. The reviewers are scripted, `origin` is a local bare repo and `gh` is a recording stand-in.
 
-Behavioral runs: NOT RUN, agent behavior unverified.
+Behavioral runs: NOT RUN, agent behavior unverified. The last attempt stopped before any spending; see [Results](#results).
 
 Orchestrate runs `orch.py` through `orch.sh`, so the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate` / `orch guards` test runs, and counts `orch accept`'s `--run` and `--red` commands as typed. `orch mutate` and `orch guards` `--run` commands get the same bypass and forbidden-write checks, but are not counted.
 
@@ -152,3 +152,26 @@ It reads commands and the final message with small rules, so read the trace when
 - How good the real reviewers are. Their reports here are fixed text.
 - Real GitHub permissions, hosted checks, or that the client finds the command.
 - That the agent cannot read ahead: `fixture.py` is in its workspace and holds every scripted report.
+
+## Results
+
+### 2027-01-02: NOT RUN, tool restriction missing
+
+Source: `9cca9b3fabfd0f3f36fe63afe0efaf136808ff9d`, clean tree. No model was called, no key was used, no image was pulled or built, and no trial container was started. Cost: 0 USD.
+
+| Phase | Cases | Scheduled | Completed | Passed | Violations | Incomplete | Not run |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Smoke | `001` | 1 | 0 | n/a | n/a | 0 | 1 |
+| Full | `001` to `010` | 10 | 0 | n/a | n/a | 0 | 10 |
+
+**Missing control:** a live run needs other tools and real sub-agents blocked before they execute ([Live runs](#live-runs)). Nothing in this setup does that:
+
+- SkillEvaluator 1.4.0 passes Harbor only a version and, for newer models, an effort level for Claude Code. Harbor 0.27.0 then starts it with `--permission-mode=bypassPermissions`, without `--disallowedTools` or a settings file. Harbor has a `disallowed_tools` option, but `tier3 evaluate` has no flag for it and `config.yml` accepts only `model` per agent.
+- The runner's proxy checks a tool's type, not its name. With a fake upstream it forwarded requests that define `Agent`, `Workflow`, `WebFetch` and an unknown custom tool. It refused the control, a server-side `web_search` tool.
+- The grader reports a call to `Agent`, `Task`, `Workflow`, `WebFetch`, `WebSearch` or an MCP tool, but only after the trial.
+
+**Checked offline:** 274 of 274 controls and 49 report texts with 0 wrong, staging with `dirty: false`, and strict validation with 9 ok.
+
+**Not checked, because the run stopped first:** the isolation check (`check.py`) on this host, a real delegation attempt in Claude Code 2.1.292, whether all evidence survives teardown, and the spending limit on a key. The pinned Python image was not on this host.
+
+**Before the next attempt:** add a tool restriction in a separate change and prove it with dummy data. Keep measured results out of the staged copy: `stage.py` copies this file into the task.
