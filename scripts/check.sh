@@ -164,6 +164,9 @@ check_evals() {
   echo "==> fanout harness"
   node skills/full-review/tests/fanout-harness.mjs workflows/full-review-fanout.js
 
+  echo "==> OpenCode plugin"
+  node --test scripts/test_claude_compat.mjs
+
   echo "==> diagnose eval cases"
   run_py skills/diagnose/evals/tests/check_cases.py
 
