@@ -190,6 +190,7 @@ dot-agents/
 │                   and runner/, the isolated runner for live studies; never installed
 ├── agents/         Subagent definitions
 ├── instructions/   AGENTS.md, CLAUDE.md, REVIEW.md, RTK.md
+├── plugins/        OpenCode plugin: Claude Code's hooks and subagents in OpenCode
 ├── workflows/      Claude Code workflow scripts
 ├── mcp.json        Canonical MCP servers (huggingface, playwright)
 ├── assets/         README artwork
@@ -212,10 +213,11 @@ Symlinks wherever the harness follows them, generated or merged config where it 
 | **Claude Code** | ✅ | ✅ | ✅ | ✅ | ✅ ² | ✅ |
 | **Codex**       | ✅ | — | — | — | ✅ | — |
 | **Pi**          | ✅ | ✅ | — | — | ✅ ³ | ✅ |
-| **OpenCode**    | ✅ | ✅ | — | — | ✅ | ✅ |
+| **OpenCode**    | ✅ | ✅ | ✅ ⁴ | — | ✅ | ✅ |
 
 ¹ Generated as a plugin, not linked. ² All four instruction files; the others get `AGENTS.md`.
 ³ Pi keeps an `AGENTS.md` or `prompts` it already has; sync logs a skip.
+⁴ Loaded from Claude Code's folder by [`claude-compat.js`](plugins/claude-compat.js), so sync `claude` too.
 
 <details>
 <summary><b>📍 Where everything lands</b></summary>
@@ -475,9 +477,12 @@ step in depends on what you sync:
 - **`./sync.sh --only claude`** installs the instructions and registers this repo's hook commands in Claude
   Code's user settings. They also apply in **your other repos**, as long as hooks are enabled and this
   checkout's scripts are there: a missing script is skipped, not an error.
-- **`./sync.sh --only codex`** installs skills and `AGENTS.md`, and no client hook. **Pi, OpenCode and
+- **`./sync.sh --only codex`** installs skills and `AGENTS.md`, and no client hook. **Pi and
   Antigravity** get [their own mix of files](#-how-sync-works), also without client hooks. Syncing one of
   them later leaves existing Claude Code hooks in place.
+- **`./sync.sh --only opencode`** installs a plugin for OpenCode 2 that runs the shell and prompt hooks in
+  Claude Code's user settings, yours included. Without those settings it guards nothing, and
+  `opencode --auto` approves what a hook only asks about.
 - **Any real sync from a Git checkout**, whichever harness you pick, also turns on the Git hooks in
   `.githooks`, unless you have your own. They cover commits and pushes in **dot-agents only**, from an
   agent or a terminal, and `--no-verify` skips them ([more limits](#push-identity-check)). `--dry-run`,
@@ -792,8 +797,8 @@ which workflow each affects. That is a warning, or an error when a registered ho
 missing file. It looks under the literal `~/.claude`, even with `CLAUDE_CONFIG_DIR` set.
 
 > [!WARNING]
-> The hooks that `sync.sh` registers are Claude Code only. Codex, Pi, OpenCode and Antigravity get
-> none of those guards, so the review skills' isolation rules are prose there. The Git hooks in
+> The hooks that `sync.sh` registers run in Claude Code, and in OpenCode 2 through a plugin. Codex, Pi
+> and Antigravity get none of those guards, so the review skills' isolation rules are prose there. The Git hooks in
 > `.githooks` work with any client, but only in this repo.
 
 Scripts run from their skill directory. A few older examples spell out `~/.claude/skills/...`,

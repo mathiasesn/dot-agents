@@ -67,8 +67,8 @@ PRINTABLE_HOOK_EVENTS = {
     "TaskCreated", "TeammateIdle", "UserPromptExpansion", "UserPromptSubmit", "WorktreeCreate",
     "WorktreeRemove",
 }
-SOURCE_DIRS = ("agents", "assets", "commands", "instructions", "scripts", "skills", "workflows")
-LINK_DIRS = {"claude": ("skills", "commands", "agents", "workflows"), "opencode": ("skills", "commands")}
+SOURCE_DIRS = ("agents", "assets", "commands", "instructions", "plugins", "scripts", "skills", "workflows")
+LINK_DIRS = {"claude": ("skills", "commands", "agents", "workflows"), "opencode": ("skills", "commands", "plugins")}
 OVERRIDES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "pi": "PI_CODING_AGENT_DIR"}
 _GUARD = "ship-spec lint, address-review check/post, review-pr, triage-findings draft lint"
 PRIVATE_FILES = (
@@ -545,8 +545,8 @@ class Syncer:
         for d in self.link_dirs(harness):
             if d.name == "skills":
                 sources = self.list_skills()
-            elif d.name == "workflows":
-                sources = sorted((REPO / "workflows").glob("*.js"))
+            elif d.name in ("workflows", "plugins"):
+                sources = sorted((REPO / d.name).glob("*.js"))
             else:
                 sources = self.list_md(d.name)
             found[d] = [(d / s.name, s) for s in sources]

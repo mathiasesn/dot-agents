@@ -90,7 +90,7 @@ class SyncTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.repo)
         for pattern in (
             "scripts/sync.py", "scripts/git_identity_hook.py", "scripts/address_review_post_hook.py", "scripts/ui_screenshot_hook.py", "scripts/secret_mention_hook.py", "mcp.json", "skills/*/SKILL.md", "instructions/*.md",
-            "commands/*.md", "agents/*.md", "workflows/*.js",
+            "commands/*.md", "agents/*.md", "plugins/*.js", "workflows/*.js",
         ):
             for src in REPO.glob(pattern):
                 dst = self.repo / src.relative_to(REPO)
@@ -1945,7 +1945,7 @@ class SyncTest(unittest.TestCase):
         ("pi", ".pi/agent/skills", "skills"),
         ("opencode", ".config", "~/.config"),
         ("opencode", ".config/opencode", "~/.config/opencode"),
-        *(("opencode", f".config/opencode/{d}", d) for d in ("skills", "commands")),
+        *(("opencode", f".config/opencode/{d}", d) for d in ("skills", "commands", "plugins")),
         ("antigravity", ".agents", "~/.agents"),
         ("antigravity", ".agents/skills", "skills"),
         *(("antigravity", p, f"~/{p}") for p in (

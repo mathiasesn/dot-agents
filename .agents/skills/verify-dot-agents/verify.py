@@ -25,8 +25,8 @@ HELPER = Path(__file__).resolve()
 SKILL = ".agents/skills/verify-dot-agents"
 ALIAS = ".claude/skills/verify-dot-agents"
 ROOT = HELPER.parents[min(3, len(HELPER.parents) - 1)]
-DIRS = [".githooks", "agents", "commands", "instructions", "scripts", "skills", "workflows"]
-INSTALLED = ["commands/*.md", "agents/*.md", "workflows/*.js", "skills/*/SKILL.md"]
+DIRS = [".githooks", "agents", "commands", "instructions", "plugins", "scripts", "skills", "workflows"]
+INSTALLED = ["commands/*.md", "agents/*.md", "plugins/*.js", "workflows/*.js", "skills/*/SKILL.md"]
 PRIVATE = {".env", ".env.local", "test_accounts.json", "release-test.config.json"}
 TIMEOUT = 120
 PROBE = {"command": "false", "args": ["local"]}
@@ -36,10 +36,12 @@ IDS = ["preview", "install", "repeat", "update", "add", "prune", "preflight"]
 SKILL_DIRS = ["home/.agents/skills", "claude/skills", "codex/skills", "pi/skills", "home/.config/opencode/skills"]
 SEEDED_DIRS = [
     *SKILL_DIRS, "claude", "claude/commands", "claude/agents", "claude/workflows", "codex", "pi",
-    "home/.config/opencode", "home/.config/opencode/commands", "home/.gemini/config", "home/.gemini/config/plugins",
+    "home/.config/opencode", "home/.config/opencode/commands", "home/.config/opencode/plugins",
+    "home/.gemini/config", "home/.gemini/config/plugins",
 ]
 STALE = [f"{d}/zz-stale" for d in (
-    *SKILL_DIRS, "claude/commands", "claude/agents", "claude/workflows", "home/.config/opencode/commands")]
+    *SKILL_DIRS, "claude/commands", "claude/agents", "claude/workflows", "home/.config/opencode/commands",
+    "home/.config/opencode/plugins")]
 USER_FILES = ["zz-user-notes.txt", "zz-user-notes.md", "zz-user-notes.js", "zz-user-skill/SKILL.md"]
 USER_SERVERS = {"user-server": {"command": "true"}}
 USER_JSON = {
@@ -457,7 +459,7 @@ def check_install(base, rec, start, seeded, updated=False):
     repo, probe = base / "repo", UPDATED_PROBE if updated else PROBE
     (before, config), (after, new_config) = start, snapshot(base)
     src = {d: sorted(p.name for p in (repo / d).glob(pattern)) for d, pattern in (
-        ("commands", "*.md"), ("agents", "*.md"), ("workflows", "*.js"))}
+        ("commands", "*.md"), ("agents", "*.md"), ("plugins", "*.js"), ("workflows", "*.js"))}
     src["skills"] = sorted(p.parent.name for p in (repo / "skills").glob("*/SKILL.md"))
     check(rec, "harness headings and Done. lines", [5, 1], [rec["lines"].get(k, 0) for k in ("heading", "done")])
     check(rec, "copied source directories with nothing to install", [], [d for d, names in src.items() if not names])
@@ -465,7 +467,7 @@ def check_install(base, rec, start, seeded, updated=False):
         **{f"{d}/{n}": f"skills/{n}" for d in SKILL_DIRS for n in src["skills"]},
         **{f"claude/{d}/{n}": f"{d}/{n}" for d in ("commands", "agents", "workflows") for n in src[d]},
         **{f"claude/{n}": f"instructions/{n}" for n in CLAUDE_INSTRUCTIONS},
-        **{f"home/.config/opencode/commands/{n}": f"commands/{n}" for n in src["commands"]},
+        **{f"home/.config/opencode/{d}/{n}": f"{d}/{n}" for d in ("commands", "plugins") for n in src[d]},
         "codex/AGENTS.md": "instructions/AGENTS.md",
         "pi/AGENTS.md": "instructions/AGENTS.md",
         "pi/prompts": "commands",

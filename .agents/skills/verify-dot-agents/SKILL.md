@@ -28,8 +28,8 @@ copy=$(mktemp -d) &&
   git ls-files -coz --exclude-standard |
     while IFS= read -r -d '' f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\0' "$f"; fi; done |
     tar --null --no-recursion -T - -cf - | tar -xf - -C "$copy" &&
-    missing=$(for d in commands agents workflows skills; do [ ! -d "$d" ] || /usr/bin/find -L "$d" -maxdepth 2 || exit 1; done |
-      grep -E '^((commands|agents)/[^/]+\.md|workflows/[^/]+\.js|skills/[^/]+/SKILL\.md)$' |
+    missing=$(for d in commands agents plugins workflows skills; do [ ! -d "$d" ] || /usr/bin/find -L "$d" -maxdepth 2 || exit 1; done |
+      grep -E '^((commands|agents)/[^/]+\.md|(plugins|workflows)/[^/]+\.js|skills/[^/]+/SKILL\.md)$' |
       while IFS= read -r f; do [ ! -e "$f" ] || [ -e "$copy/$f" ] || printf '%s\n' "$f"; done) &&
     if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
 ) || (exit 2) &&
