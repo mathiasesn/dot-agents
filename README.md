@@ -563,7 +563,7 @@ The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run them from t
 environment with a temporary home. One command takes several names:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv python dir)" \
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv --no-config python dir)" \
   uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/scripts/test_sync.py" SyncTest.test_secret_mention_hook
 ```
 
@@ -653,7 +653,7 @@ For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify
 - Test it:
 
   ```bash
-  uv run --offline --directory / --no-config --no-project python -I "$PWD/scripts/test_sync.py" GitIdentityHookTest
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project python -I "$PWD/scripts/test_sync.py" GitIdentityHookTest
   ```
 
 </details>

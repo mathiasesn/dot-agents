@@ -51,14 +51,14 @@ In the container, `fixture.py install` runs before the agent. It puts wrappers f
 Offline fixture and grader checks: a scripted agent runs the real wrappers, and each control lists the exact failure codes `grader.py` must give. They need no model, Docker, `gh` login or key. The controls that run `orch.py` need its packages in uv's cache: without them the check stops and names the command that fetches them.
 
 ```bash
-uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/evals/ship-spec/tests/check_cases.py"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/evals/ship-spec/tests/check_cases.py"
 ```
 
 Stage and validate. Neither runs an agent:
 
 ```bash
 out=$(mktemp -d)
-uv run --offline --directory / --no-config --no-project python -I "$PWD/evals/ship-spec/stage.py" "$out"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project python -I "$PWD/evals/ship-spec/stage.py" "$out"
 skillevaluator tier3 validate "$out/ship-spec" --strict
 ```
 

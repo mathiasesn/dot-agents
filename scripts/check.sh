@@ -15,8 +15,8 @@ uv_py() {
 run_py() {
   if command -v uv >/dev/null; then
     local py
-    py=$(uv_py)
-    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --no-project --python "$py" python "$@"
+    py=$(uv_py) && [ -n "$py" ] || return
+    env -u VIRTUAL_ENV -u CONDA_PREFIX "$py" "$@"
   else
     python3 "$@"
   fi
@@ -152,8 +152,8 @@ check_orchestrate() {
   echo "==> orchestrate tests"
   if command -v uv >/dev/null; then
     local py
-    py=$(uv_py)
-    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --python "$py" --script skills/orchestrate/scripts/test_orch.py
+    py=$(uv_py) && [ -n "$py" ] || return
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --python "$py" --script "$PWD/skills/orchestrate/scripts/test_orch.py"
   else
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
   fi
@@ -178,7 +178,7 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
   export SHARD="$1"
   if command -v uv >/dev/null; then
     local py
-    py=$(uv_py)
+    py=$(uv_py) && [ -n "$py" ] || return
     # The eval runs orch.py offline, directly and through orch.sh, which can pick another Python.
     # Each Python needs its own build of the dependencies in uv's cache first.
     env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --script "$PWD/skills/orchestrate/scripts/orch.py" --help >/dev/null

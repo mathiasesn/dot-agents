@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
@@ -1525,7 +1526,7 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     (box / 'app/g.py').write_text('def old(x):\n    if x:\n        return 0\n    return 1\n\n\ndef new(xs, é="é"):\n    if é == "é" and (\n            not xs):\n        raise ValueError\n'
                                  '    if len(xs) > 3:\n        sys.exit(1)\n    if xs:\n        xs = list(xs)\n    return [x for x in xs if x > 1]\n')
     (box / 'app/notes.md').write_text('not: valid: python (\n')
-    (box / 'app/link.py').symlink_to('g.py')
+    (box / 'app/link.py').symlink_to('../g.py')
     (box / 'app/[id].py').write_text('def keep(x):\n    if x < 0:\n        return 0\n    return x\n')
     (box / 'app/i.py').write_text('X = 1\n')
     (box / 'app/test_g.py').write_text('from g import new\nif not new:\n    raise SystemExit(1)\nassert new([1, 2]) == [2]\ntry:\n    new([])\nexcept ValueError:\n    pass\nelse:\n    raise SystemExit(1)\n')
@@ -1552,7 +1553,12 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     sh('git add .gitattributes app/bom.py app/lat.py; git commit -qm enc', box)
     enc_out = orch(box, 'guards', enc_base, '--run', 'python3 -c "import sys; sys.path.insert(0, \'app\'); import bom, lat; assert lat.f(\'ok\') == 1"', rc=1)
     has(enc_out, 'SURVIVED app/bom.py: line 1: guard off: False', 'SURVIVED app/lat.py: line 3: guard off: x == "café" and x', '0 of 2 killed')
-    # Failing required smudge filter exits cleanly without a Python traceback
+    # Smudge filter sees command_env() (PYTHONDONTWRITEBYTECODE=1, caller PATH/VIRTUAL_ENV), and a failing required filter exits cleanly
+    (box / '.gitattributes').write_text('*.py filter=envsmudge\n')
+    sh("git config filter.envsmudge.clean cat; git config filter.envsmudge.smudge 'test \"${PYTHONDONTWRITEBYTECODE:-}\" = 1 && case \"${VIRTUAL_ENV:-}\" in */orch-*) exit 1;; esac && cat'; git config filter.envsmudge.required true", box)
+    sh('git add .gitattributes; git commit -qm envsmudge', box)
+    has(orch(box, 'guards', enc_base, '--run', 'true', rc=1), '0 of 2 killed')
+    sh('git config --remove-section filter.envsmudge', box)
     (box / '.gitattributes').write_text('*.py filter=badsmudge\n')
     sh('git config filter.badsmudge.clean cat; git config filter.badsmudge.smudge "echo boom >&2; exit 1"; git config filter.badsmudge.required true', box)
     sh('git add .gitattributes; git commit -qm badsmudge', box)

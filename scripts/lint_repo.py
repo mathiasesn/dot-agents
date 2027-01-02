@@ -22,9 +22,11 @@ FIXTURES = re.compile(r"^skills/[^/]+/evals/files/|^evals/[^/]+/files/")
 TEST = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_(?:test|spec)\.py|check_cases\.py|[^/]+-harness\.mjs)$")
 # Tests that can't run on a developer's machine or in CI, with the reason.
 BY_HAND = {"skills/address-review/evals/test_post.py": "needs the fresh offline sandbox that EVAL.md describes"}
-UV_RUN = re.compile(r"\buv\b(?P<pre>(?:\s+(?:-[A-Za-z]|--[\w-]+)(?:=[^\s`|;&]+|\s+(?!run\b)[^\s`|;&]+)?)*)\s+run\b(?P<rest>[^\n`|;&]*)")
+UV_RUN = re.compile(
+    r"\buv\b(?P<pre>(?:[ \t\0]+(?:-[A-Za-z]+|--[\w-]+)(?:=[^\s\0`|;&]+|[ \t\0]+(?!-|run\b)[^\s\0`|;&]+)?)*)[ \t\0]+run\b(?P<rest>[^\n`|;&]*)"
+)
 UV_VALUE_FLAGS = {
-    "--directory", "-C", "--python", "-p", "--script", "--gui-script",
+    "--directory", "-C", "--python", "-p",
     "--with", "-w", "--with-requirements", "--with-editable", "--env-file",
     "--project", "--package", "--group", "--only-group", "--extra",
     "--index", "--index-url", "--extra-index-url", "--default-index",
@@ -60,7 +62,7 @@ def unrun_tests(files, read):
         for runner, text in runners.items():
             if runner == ".githooks/pre-commit" and not re.match(r"skills/[^/]+/(scripts|tests)/", f):
                 continue
-            if not re.search(rf"(?<![\w./-]){re.escape(f)}(?![\w./-])", text):
+            if not re.search(rf"(?:(?<![\w./-])|\$(?:\{{PWD\}}|PWD)/){re.escape(f)}(?![\w./-])", text):
                 found.append(f"{f}: {runner} never runs it. Add it there, or to BY_HAND in scripts/lint_repo.py with the reason")
     return found
 
@@ -82,8 +84,6 @@ def unsafe_uv(files, read):
                     break
                 if w in UV_VALUE_FLAGS:
                     uv_opts.extend(words[i : i + 2])
-                    if w == "--script":
-                        break
                     i += 2
                     continue
                 if not w.startswith("-"):
@@ -98,8 +98,9 @@ def unsafe_uv(files, read):
             pairs = [(w, uv_opts[j + 1] if j + 1 < len(uv_opts) else "") for j, w in enumerate(uv_opts)]
             dir_val = next((w.split("=", 1)[1] if "=" in w else nxt for w, nxt in pairs if w == "--directory" or w.startswith("--directory=")), "").strip("\"'")
             py_val = next((w.split("=", 1)[1] if "=" in w else nxt for w, nxt in pairs if w in ("--python", "-p") or w.startswith("--python=")), "").strip("\"'")
-            venv_safe = dir_val == "/" or py_val.startswith(("/", "$"))
-            missing = [o for o in ("--no-config", *(() if "--script" in uv_opts else ("--no-project",))) if o not in uv_opts]
+            venv_safe = dir_val == "/" or py_val.startswith("/")
+            is_script = any(o in uv_opts for o in ("--script", "-s", "--gui-script"))
+            missing = [o for o in ("--no-config", *(() if is_script else ("--no-project",))) if o not in uv_opts]
             if not venv_safe:
                 missing.append("--directory / (or --python <path>)")
             if missing:

@@ -4820,10 +4820,13 @@ class HookTest(unittest.TestCase):
 
         bin_dir = self.repo / ".fake-bin"
         bin_dir.mkdir()
-        for name in ("ruff", "shellcheck", "uv", "node"):
+        for name in ("ruff", "shellcheck", "node"):
             stub = bin_dir / name
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
+        stub = bin_dir / "uv"
+        stub.write_text('#!/bin/sh\nif [ "$1" = python ] && [ "$2" = find ]; then command -v true; fi\nexit 0\n')
+        stub.chmod(0o755)
         stub = bin_dir / "skillevaluator"
         stub.write_text(
             '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SE_LOG"\n'

@@ -29,7 +29,7 @@ The helper runs preview, install, repeat, update, add and prune twice: once with
 Every ID comes from the same command:
 
 ```bash
-uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
 ```
 
 The five skills directories are `$HOME/.agents/skills`, `$CLAUDE_CONFIG_DIR/skills`, `$CODEX_HOME/skills`, `$PI_CODING_AGENT_DIR/skills` and `$HOME/.config/opencode/skills`.

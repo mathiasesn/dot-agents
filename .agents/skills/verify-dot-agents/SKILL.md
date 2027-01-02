@@ -14,7 +14,7 @@ A temporary HOME is **not a sandbox**: the code under test runs as you and can r
 Nothing stays running and nothing needs a login or a download. From the repo root of a clean checkout or a clean export:
 
 ```bash
-uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
 ```
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
@@ -34,7 +34,7 @@ copy=$(mktemp -d) &&
     if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
 ) || (exit 2) &&
 cd "$copy" &&
-uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
 ```
 
 The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. Every stop there is exit 2: nothing was tested. Keep the full path of `find`: a hook such as RTK's rewrites a plain `find` into one that ignores `-L`, and then the block misses ignored files. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.

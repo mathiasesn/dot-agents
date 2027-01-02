@@ -365,12 +365,18 @@ class ReporterTest(Repo):
                 {"scripts/check.sh": "ruff check .\nrun_py scripts/test_sync.py\n"
                                      "uv run -q --script skills/orchestrate/scripts/test_orch.py\n"
                                      "uv run -q --script skills/orchestrate/scripts/orch.py --help >/dev/null\n"
-                                     "uv run --no-project python -I evals/ship-spec/tests/check_cases.py\n",
+                                     "uv run --no-project python -I evals/ship-spec/tests/check_cases.py\n"
+                                     "python3 scripts/test_a.py\npython3 scripts/test_b.py\n"
+                                     "python3 scripts/test_c.py\npython3 scripts/test_d.py\n",
                  "evals/demo/evals.json": evals(one, two)},
                 {"scripts/check.sh": "# moved\n\n  run_py scripts/test_sync.py\n  env -u VIRTUAL_ENV ruff check .\n"
                                      "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --no-config --python \"$py\" --script skills/orchestrate/scripts/test_orch.py\n"
                                      "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --script \"$PWD/skills/orchestrate/scripts/orch.py\" --help >/dev/null\n"
-                                     "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python \"$py\" python -I \"$PWD/evals/ship-spec/tests/check_cases.py\"\n",
+                                     "  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python \"$py\" python -I \"$PWD/evals/ship-spec/tests/check_cases.py\"\n"
+                                     "  env -u A env -u B env --unset C python3 $PWD/scripts/test_a.py\n"
+                                     "  env -i --ignore-environment - --unset=C FOO=1 python3 ${PWD}/scripts/test_b.py\n"
+                                     "  env -- python3 \"${PWD}/scripts/test_c.py\"\n"
+                                     "  uv run env -u FOO python3 scripts/test_d.py\n",
                  "evals/demo/evals.json": evals(two, one)},
                 {"Files touched": [
                     entry("modified · evaluations · `evals/demo/evals.json`"),
@@ -667,6 +673,7 @@ class ReporterTest(Repo):
         for call in ("python3 -m py_compile a.py", "python3 -Im pytest a.py", "python3 -c pass a.py", "python3 - a.py",
                      "uv run ruff check a.py", "uv run -m pytest a.py", "uv run true --script a.py", "node -e 1 a.py",
                      "uv run -q ; python3 a.py", "uv run -qm a.py",
+                     "env -0 python3 a.py", "env -C /tmp python3 a.py", "env -u FOO",
                      'python3 "$script" a.py', 'uv run "${tool}" a.py'):
             rows.append((f"only an argument: {call}", {check: "run_py a.py\n"}, {check: call + "\n"},
                          {"Observations": [entry(modified, GONE + "`a.py`")]}))

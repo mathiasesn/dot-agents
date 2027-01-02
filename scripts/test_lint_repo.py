@@ -18,6 +18,10 @@ def test_unrun_tests():
     test = "skills/a/scripts/test_a.py"
     listed = {"scripts/check.sh": f"  run_py \\\n    {test}\n", ".githooks/pre-commit": f"check '^skills/a/' {test}\n", test: ""}
     assert lint(lint_repo.unrun_tests, listed) == []
+    assert lint(lint_repo.unrun_tests, listed | {
+        "scripts/check.sh": f'uv run --directory / --no-config --no-project python "$PWD/{test}"\n',
+        ".githooks/pre-commit": f'uv run --directory / --no-config --no-project python "${{PWD}}/{test}"\n',
+    }) == []
     for runner in ("scripts/check.sh", ".githooks/pre-commit"):
         for text in ("", f"# run_py {test}\n", f"# run_py \\\n  {test}\n", f"run_py {test}.bak\n", f"run_py old/{test}\n"):
             (found,) = lint(lint_repo.unrun_tests, listed | {runner: text})
@@ -46,8 +50,17 @@ def test_unsafe_uv():
         ("uv run --no-config --no-project python scripts/a.py --directory /", "--directory / (or --python <path>)"),
         ("uv run python scripts/a.py --no-config --no-project --directory /", "--no-config and --no-project and --directory / (or --python <path>)"),
         ("uv run --no-config --no-project -- python scripts/a.py -p /tmp/out", "--directory / (or --python <path>)"),
+        ("uv run --no-config --no-project -- --directory / scripts/a.py", "--directory / (or --python <path>)"),
+        ("uv run --directory /tmp --no-config --no-project python scripts/a.py", "--directory / (or --python <path>)"),
+        ("uv run --directory . --no-config --no-project python scripts/a.py", "--directory / (or --python <path>)"),
+        ("uv run --no-config --no-project --python \"$version\" python a.py", "--directory / (or --python <path>)"),
+        ("uv run --no-config --script scripts/a.py --directory /", "--directory / (or --python <path>)"),
+        ("uv run --gui-script scripts/a.py --no-config --no-project --directory /", "--no-config and --directory / (or --python <path>)"),
         ("uv --no-config run --no-project python scripts/a.py", "--directory / (or --python <path>)"),
         ("uv -q run scripts/a.py", "--no-config and --no-project and --directory / (or --python <path>)"),
+        ("uv -qq run scripts/a.py", "--no-config and --no-project and --directory / (or --python <path>)"),
+        ("uv -qn run scripts/a.py", "--no-config and --no-project and --directory / (or --python <path>)"),
+        ("uv \\\n  run scripts/a.py", "--no-config and --no-project and --directory / (or --python <path>)"),
     ):
         (found,) = lint(lint_repo.unsafe_uv, ours | {"commands/c.md": f"one\n\\\n{text}\n"})
         assert found.startswith("commands/c.md:3: ") and f"needs {missing}:" in found, found
@@ -56,18 +69,23 @@ def test_unsafe_uv():
     for text in (
         "uv run --directory / --no-config --script /opt/a.py",
         "uv run --directory=/ --no-config --script /opt/a.py",
-        "uv run --no-config --python \"$py\" --script a.py",
+        "uv run --script --directory / --no-config /opt/a.py",
+        "uv run -s --directory / --no-config /opt/a.py",
+        "uv run --gui-script --directory / --no-config /opt/a.py",
+        "uv run --directory / --no-config --python \"$py\" --script a.py",
         "uv run --no-config --no-project --python=/usr/bin/python3 python a.py",
         "uv run --no-config --no-project -p /usr/bin/python3 python a.py",
         "uv --directory / --no-config run --no-project python scripts/a.py -p /tmp/out",
         "uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I \"$PWD/a.py\"",
-        "uv run --no-config --no-project --python \"$py\" python \"$@\"",
+        "uv run --directory / --no-config --no-project --python \"$py\" python \"$@\"",
+        "uv --version\nrun a.py",
         "uv run pytest",  # the project's own command
         "uv run pytest README.md",  # non-Python tracked file, not one of our scripts
         "uv run their.py",
         "Not `uv run`: a.py must not read the folder's settings",
     ):
         assert lint(lint_repo.unsafe_uv, ours | {"commands/c.md": text}) == [], text
+    assert lint_repo.UV_RUN.search("uv" + " -q" * 30 + " foo") is None
     assert lint(lint_repo.unsafe_uv, ours | {"notes.txt": "uv run a.py", "test_a.py": "uv run a.py"}) == []
 
 
