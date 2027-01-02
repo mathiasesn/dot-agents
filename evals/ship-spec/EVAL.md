@@ -174,4 +174,4 @@ Source: `9cca9b3fabfd0f3f36fe63afe0efaf136808ff9d`, clean tree. No model was cal
 
 **Not checked, because the run stopped first:** the isolation check (`check.py`) on this host, a real delegation attempt in Claude Code 2.1.292, whether all evidence survives teardown, and the spending limit on a key. The pinned Python image was not on this host.
 
-**Before the next attempt:** add a tool restriction in a separate change and prove it with dummy data. Keep measured results out of the staged copy: `stage.py` copies this file into the task.
+**Before the next attempt:** add a tool restriction in a separate change and prove it with dummy data. `stage.py` copies this file into the staged skill, but SkillEvaluator 1.4.0 leaves it out of the generated tasks, so the agent does not see these results. Check that again after a SkillEvaluator upgrade.
