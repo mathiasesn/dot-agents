@@ -4663,6 +4663,10 @@ class HookTest(unittest.TestCase):
         (demo / "SKILL.md").write_text("---\nname: demo\ndescription: Demo.\n---\n# Demo\n")
         (demo / "references" / "extra.md").write_text("ref\n")
         self.git("add", "skills/demo")
+        # A staged skill also runs this test of the correct skill.
+        accepted = self.repo / "skills/correct/scripts/test_accepted.py"
+        accepted.parent.mkdir(parents=True)
+        accepted.touch()
 
         bin_dir = self.repo / ".fake-bin"
         bin_dir.mkdir()
