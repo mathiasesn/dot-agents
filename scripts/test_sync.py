@@ -74,8 +74,9 @@ def python_3_9(test):
     except OSError:
         python = None
     if not python and shutil.which("uv"):
-        python = subprocess.run(["uv", "python", "find", "--no-project", "--no-config", "3.9"],
-                                capture_output=True, text=True, check=False).stdout.strip()
+        uv_env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
+        python = subprocess.run(["uv", "python", "find", "--system", "--no-project", "--no-config", "3.9"],
+                                capture_output=True, text=True, check=False, env=uv_env).stdout.strip()
     if not python:
         test.skipTest("no Python 3.9")
     return python
@@ -4823,10 +4824,13 @@ class HookTest(unittest.TestCase):
 
         bin_dir = self.repo / ".fake-bin"
         bin_dir.mkdir()
-        for name in ("ruff", "shellcheck", "uv", "node"):
+        for name in ("ruff", "shellcheck", "node"):
             stub = bin_dir / name
             stub.write_text("#!/bin/sh\nexit 0\n")
             stub.chmod(0o755)
+        stub = bin_dir / "uv"
+        stub.write_text('#!/bin/sh\nif [ "$1" = python ] && [ "$2" = find ]; then command -v true; fi\nexit 0\n')
+        stub.chmod(0o755)
         stub = bin_dir / "skillevaluator"
         stub.write_text(
             '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SE_LOG"\n'

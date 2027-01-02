@@ -33,7 +33,7 @@ Run these from the repo root, in addition to the helper. Each runs in an empty e
 Any change to `sync.py` or `sync.sh`:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py SyncTest
+env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv --no-config python dir)" uv run --offline --directory / --no-config --no-project python "$PWD/scripts/test_sync.py" SyncTest
 ```
 
 What it adds to the helper's run (to run one alone, put `SyncTest.` before its name):
@@ -45,13 +45,13 @@ What it adds to the helper's run (to run one alone, put `SyncTest.` before its n
 Hook changes (`scripts/git_identity_hook.py`, `scripts/address_review_post_hook.py`, `scripts/ui_screenshot_hook.py`, `scripts/secret_mention_hook.py`, `.githooks/`), and changes to `skills/address-review/scripts/` or `skills/review-pr/scripts/`, whose code the address-review hook uses:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" uv run --offline --no-config --no-project python scripts/test_sync.py GitIdentityHookTest AddressReviewPostHookTest UiScreenshotHookTest HookTest SyncTest.test_secret_mention_hook SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist
+env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv --no-config python dir)" uv run --offline --directory / --no-config --no-project python "$PWD/scripts/test_sync.py" GitIdentityHookTest AddressReviewPostHookTest UiScreenshotHookTest HookTest SyncTest.test_secret_mention_hook SyncTest.test_git_config_hooks_path_idempotent_and_mirrors_blocklist
 ```
 
 Whether a skill may be invoked implicitly: the `manual-only skills` section of `./scripts/check.sh`. It checks that the source flags agree (a skill is manual-only in both Claude Code and Codex, or in neither), not what a client does, and it does not look at this local skill.
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv python dir)" ./scripts/check.sh
+env -i PATH="$PATH" HOME="$(mktemp -d)" TMPDIR="${TMPDIR:-/tmp}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_INSTALL_DIR="$(uv --no-config python dir)" ./scripts/check.sh
 ```
 
 The full script also runs every test suite, so it needs `ruff`, `shellcheck`, `node` and `uv` or `python3`; `skillevaluator` is used when present. The smoke run needs none of these extras: do not install them for it. The runner image lacks `ruff`, `shellcheck` and `node`: for another author's PR report `check.sh` as NOT TESTED, and the lint checks of `pre-commit` too, because `HookTest.test_pre_commit_ruff_and_shellcheck` passes there without checking anything.

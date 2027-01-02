@@ -1,9 +1,7 @@
-#!/usr/bin/env -S uv run --no-config --script
-# /// script
-# requires-python = ">=3.11"
-# dependencies = []
-# ///
+#!/usr/bin/env python3
 """List my open PRs or the open PRs waiting on my review; claim or release a PR for review.
+
+Not `uv run`: uv reads uv.toml and .venv from the current directory, which can hold someone else's files.
 
 Usage:
     prs.py mine    [--repo owner/name | --org name] [--json]
@@ -19,11 +17,19 @@ if someone else holds an active claim (--force claims anyway); `release`
 deletes my claim comments. Needs an authenticated `gh`. Standard library only.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
+
+UTC = timezone.utc
+
+
+def parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts[:-1] + '+00:00' if ts.endswith('Z') else ts)
 
 CLAIM_MARKER = '<!-- review-queue:claim -->'
 CLAIM_BODY = f'Reviewing this one (claimed with /prs).\n\n{CLAIM_MARKER}'
@@ -70,7 +76,7 @@ def needs_reply(thread: dict, me: str) -> bool:
 
 
 def hours_since(ts: str) -> float:
-    return round((datetime.now(UTC) - datetime.fromisoformat(ts)).total_seconds() / 3600, 1)
+    return round((datetime.now(UTC) - parse_iso(ts)).total_seconds() / 3600, 1)
 
 
 def active_claimers(claims: list[tuple[str, str]], reviews: list[tuple[str, str]], author: str, now: datetime) -> list[str]:
@@ -82,7 +88,7 @@ def active_claimers(claims: list[tuple[str, str]], reviews: list[tuple[str, str]
         login for login, at in claims
         if login != author
         and last_review.get(login, '') < at
-        and (now - datetime.fromisoformat(at)).total_seconds() < CLAIM_HOURS * 3600
+        and (now - parse_iso(at)).total_seconds() < CLAIM_HOURS * 3600
     })
 
 

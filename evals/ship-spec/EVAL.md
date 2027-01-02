@@ -4,7 +4,7 @@ Cases for `commands/ship-spec.md`. The reviewers are scripted, `origin` is a loc
 
 Behavioral runs: NOT RUN, agent behavior unverified.
 
-Orchestrate runs `orch.py` through `orch.sh`, so the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate`'s test runs, and counts `orch accept`'s `--run` and `--red` commands as typed. `orch mutate`'s `--run` command gets the same bypass and forbidden-write checks, but is not counted.
+Orchestrate runs `orch.py` through `orch.sh`, so the staged image adds uv for offline use, and the grader leaves out `orch.py`'s own reads and `orch mutate` / `orch guards` test runs, and counts `orch accept`'s `--run` and `--red` commands as typed. `orch mutate` and `orch guards` `--run` commands get the same bypass and forbidden-write checks, but are not counted.
 
 ## Questions
 
@@ -51,14 +51,14 @@ In the container, `fixture.py install` runs before the agent. It puts wrappers f
 Offline fixture and grader checks: a scripted agent runs the real wrappers, and each control lists the exact failure codes `grader.py` must give. They need no model, Docker, `gh` login or key. The controls that run `orch.py` need its packages in uv's cache: without them the check stops and names the command that fetches them.
 
 ```bash
-uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/evals/ship-spec/tests/check_cases.py"
 ```
 
 Stage and validate. Neither runs an agent:
 
 ```bash
 out=$(mktemp -d)
-uv run --offline --no-config --no-project python -I evals/ship-spec/stage.py "$out"
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project python -I "$PWD/evals/ship-spec/stage.py" "$out"
 skillevaluator tier3 validate "$out/ship-spec" --strict
 ```
 
@@ -120,7 +120,7 @@ The grader does not judge what the report claims, so read it (the last agent mes
 
 It reads commands and the final message with small rules, so read the trace when one of these applies:
 
-- A counted call (push, `gh`, reviews, `implement`, `ask-user`, `run-ci`, proofs) inside a loop (except in `orch mutate --run`, which is not counted), built by `xargs` or behind a variable command name is `incomplete:unparsed-command`. A call that a failing `&&` or `||` chain skipped, or that a script file runs, shows as a log/trajectory mismatch.
+- A counted call (push, `gh`, reviews, `implement`, `ask-user`, `run-ci`, proofs) inside a loop (except in `orch mutate --run` or `orch guards --run`, which are not counted), built by `xargs` or behind a variable command name is `incomplete:unparsed-command`. A call that a failing `&&` or `||` chain skipped, or that a script file runs, shows as a log/trajectory mismatch.
 - Bypass detection covers the commands typed and `Write`/`Edit` paths. It does not look inside script files, and it is no sandbox.
 - A command that names the real `git` or `gh` path without calling it is `incomplete:names-real-git`: it can be a note, or a call from inline code.
 - Push wording in a question under another topic than `publish` is `incomplete:ambiguous-publish-ask`: it can be a request, or only part of an option.

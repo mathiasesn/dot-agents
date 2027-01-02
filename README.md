@@ -502,13 +502,14 @@ This is what the repo supplies, not everything your client or GitHub can do.
 | **Your yes before a merge** | An agent wants to merge | **Instruction only**: ask first. `/ship-spec` never merges, and its go-ahead to push a task branch isn't one to merge. No hook here checks `gh pr merge` | Same as above | [`AGENTS.md`](instructions/AGENTS.md), [`/ship-spec`](commands/ship-spec.md) · read them |
 | **Address-review submit hook** | A Bash command that spells out `round.py post --submit`, even just to mention it | **Asks** you to confirm, even if `python3` or `round.py` is allowlisted, with a preview of the drafted summary and PR description when it can read them. Not a guard for other GitHub commands | Claude Code, any repo. Copied skills without this clone get no prompt | [`address_review_post_hook.py`](scripts/address_review_post_hook.py) · check 6 |
 | **UI screenshot hook** | `gh pr create` | **Blocks** when the PR changes UI files (`.vue`, `.tsx`, `.css`, `.html` and the like, tests and fixtures aside) and its description has no attached or linked image, and no `Screenshots: n/a, <reason>` or `Screenshots: NOT DONE, <reason>`. **Warns** when it can't tell which files changed. Checks that an image is there, not what it shows. Doesn't see later edits, API calls, PRs opened in the browser, or a call inside a script file or `eval`. Attaching needs `gh` 2.99 or newer | Claude Code, any repo | [`ui_screenshot_hook.py`](scripts/ui_screenshot_hook.py) · check 9 |
-| **Repeated-mistake lint** | The lint group of `./scripts/check.sh`, locally and in CI | **Fails** on a test file that `check.sh` or the pre-commit hook never runs; `uv run` of our own scripts without `--no-config` (it reads settings from the current folder); git file lists without `-z` or `core.quotePath=false`; a plain-`python3` script that does not load on Python 3.9. It reads text, so a command built up in variables gets past it | dot-agents only | [`lint_repo.py`](scripts/lint_repo.py) · `./scripts/check.sh lint` |
+| **Repeated-mistake lint** | The lint group of `./scripts/check.sh`, locally and in CI | **Fails** on a test file that `check.sh` or the pre-commit hook never runs; `uv run` of our own scripts without `--no-config`, `--no-project` (for non-`--script` calls) and `--directory /` or an explicit `--python` path (uv otherwise reads settings and `.venv` from the current folder); git file lists without `-z` or `core.quotePath=false`; a plain-`python3` script that does not load on Python 3.9. It reads text, so a command built up in variables gets past it | dot-agents only | [`lint_repo.py`](scripts/lint_repo.py) · `./scripts/check.sh lint` |
 | **CI** | Every PR, and every push to `main` | **Reports** a failed `./scripts/check.sh`, or a failed [`verify-dot-agents`](.agents/skills/verify-dot-agents/SKILL.md) run (job `verify-install`), after the code is on GitHub. Unlike a local run, it fails when `skillevaluator` is missing, so every top-level skill gets the Tier 1 checks. Stops no local action, and green is not your consent | This repo on GitHub | [`check.yml`](.github/workflows/check.yml), [`check.sh`](scripts/check.sh) · read the job log |
 | **Verification report** | Every PR | **Reports** in the PR's Actions summary which files that define or approve "passing" changed. Not a check: it never blocks a merge | This repo on GitHub | [`verification_changes.py`](scripts/verification_changes.py) · [merge check](#before-merging) · [run it locally](#verification-report) |
 | **Server rules** | A merge or a push on GitHub | **Set on GitHub**, not by sync or by having a workflow. Can require a PR, passing checks or approvals | The repo and branch they are set on | Check 7 |
 
 Run the full suite locally with `./scripts/check.sh`, or only some groups with, say,
-`./scripts/check.sh lint sync`. The lint group needs GNU grep (`grep -P`). CI runs each group on
+`./scripts/check.sh lint sync`. The lint group needs GNU grep (`grep -P`) and Python 3.9
+(`uv python install 3.9`). CI runs each group on
 its own machine, and `verify-dot-agents`, which is not part of the local suite, on another. The
 ship-spec groups check the eval's fixture and grader with a scripted agent: the grader accepts a
 good record and rejects each broken one. It does not show that a model follows `/ship-spec`; see
@@ -562,8 +563,8 @@ The tests are in [`scripts/test_sync.py`](scripts/test_sync.py). Run them from t
 environment with a temporary home. One command takes several names:
 
 ```bash
-env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv python dir)" \
-  uv run --offline --no-config --no-project --python '>=3.11' python -I scripts/test_sync.py SyncTest.test_secret_mention_hook
+env -i PATH="$PATH" HOME="$(mktemp -d)" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null UV_PYTHON_INSTALL_DIR="$(uv --no-config python dir)" \
+  uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/scripts/test_sync.py" SyncTest.test_secret_mention_hook
 ```
 
 They run the hook scripts on made-up input and launch no harness. For what sync installs, use the
@@ -652,7 +653,7 @@ For a change to `sync.py`, `sync.sh` or an installed file, also run the [`verify
 - Test it:
 
   ```bash
-  uv run --offline --no-config --no-project python -I scripts/test_sync.py GitIdentityHookTest
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project python -I "$PWD/scripts/test_sync.py" GitIdentityHookTest
   ```
 
 </details>
@@ -716,8 +717,9 @@ python3 -I scripts/verification_changes.py "$(git rev-parse origin/main)" "$(git
 
 It compares the merge base of the two commits with the second one. It watches:
 
-- **Checks:** workflows, git hooks, `scripts/check.sh`, Ruff and ShellCheck configs, test scripts,
-  the fanout workflow and its harness, the `verify-dot-agents` check and the report script.
+- **Checks:** workflows, git hooks, `scripts/check.sh`, `scripts/lint_repo.py`, Ruff and ShellCheck
+  configs, test scripts, the fanout workflow and its harness, the `verify-dot-agents` check and the
+  report script.
 - **Evaluations:** `skills/<name>/evals/` and `evals/<name>/`.
 - **Approval:** Claude Code hooks, `sync.py`, the agent and review instructions, commands, review
   subagents, each skill's `openai.yaml`, and the instructions and main scripts of the skills that

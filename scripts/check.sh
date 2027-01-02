@@ -7,9 +7,16 @@ cd "$(dirname "$0")/.."
 
 groups=(lint sync skills orchestrate evals ship-spec-1 ship-spec-2)
 
+uv_py() {
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv python find --system --no-config --no-project '>=3.11' 2>/dev/null ||
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --directory / --no-config --no-project --python '>=3.11' python -c 'import sys; print(sys.executable)'
+}
+
 run_py() {
   if command -v uv >/dev/null; then
-    uv run -q --no-config --no-project --python '>=3.11' python "$@"
+    local py
+    py=$(uv_py) && [ -n "$py" ] || return
+    env -u VIRTUAL_ENV -u CONDA_PREFIX "$py" "$@"
   else
     python3 "$@"
   fi
@@ -145,7 +152,9 @@ check_skills() {
 check_orchestrate() {
   echo "==> orchestrate tests"
   if command -v uv >/dev/null; then
-    uv run -q --no-config --script skills/orchestrate/scripts/test_orch.py
+    local py
+    py=$(uv_py) && [ -n "$py" ] || return
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --python "$py" --script "$PWD/skills/orchestrate/scripts/test_orch.py"
   else
     echo "WARNING: uv not found on PATH; skipping test_orch.py, which needs pyyaml" >&2
   fi
@@ -169,11 +178,13 @@ check_ship_spec() { # check_ship_spec <part>/<parts>
   echo "==> ship-spec fixture/grader checks, part $1"
   export SHARD="$1"
   if command -v uv >/dev/null; then
+    local py
+    py=$(uv_py) && [ -n "$py" ] || return
     # The eval runs orch.py offline, directly and through orch.sh, which can pick another Python.
     # Each Python needs its own build of the dependencies in uv's cache first.
-    uv run -q --no-config --script skills/orchestrate/scripts/orch.py --help >/dev/null
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run -q --directory / --no-config --script "$PWD/skills/orchestrate/scripts/orch.py" --help >/dev/null
     skills/orchestrate/scripts/orch.sh --help >/dev/null
-    uv run --offline --no-config --no-project --python '>=3.11' python -I evals/ship-spec/tests/check_cases.py
+    env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python "$py" python -I "$PWD/evals/ship-spec/tests/check_cases.py"
   else
     python3 -I evals/ship-spec/tests/check_cases.py
   fi

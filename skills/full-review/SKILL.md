@@ -192,7 +192,7 @@ cd <scratchpad> && python3 -I ~/.claude/skills/full-review/scripts/contributions
 JSON
 ```
 
-Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `uv run --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text. Copy each launched reviewer's `model` and `effort` from the workflow's `reviewerModels`.
+Then `cd` back to the repo dir. The script needs Python 3.11 or newer; if `python3` is older, use `env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --directory / --no-config --no-project --python '>=3.11' python` in its place. Build the JSON as **Record input** in `references/contributions.md` says: only from values you know and the ones listed there, never from finding text. Copy each launched reviewer's `model` and `effort` from the workflow's `reviewerModels`.
 
 The script prints `Run ID: <run_id>`: put it in the report's **Run** line. If the script is missing or fails, keep the review as it is, write `**Run:** not recorded (<reason>)`, and don't retry or invent data. The verdict does not change.
 

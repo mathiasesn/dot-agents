@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --no-config --script
+#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
@@ -1525,10 +1525,47 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     before = sh('git rev-parse HEAD', box).strip()
     (box / 'app/g.py').write_text('def old(x):\n    if x:\n        return 0\n    return 1\n\n\ndef new(xs, é="é"):\n    if é == "é" and (\n            not xs):\n        raise ValueError\n'
                                  '    if len(xs) > 3:\n        sys.exit(1)\n    if xs:\n        xs = list(xs)\n    return [x for x in xs if x > 1]\n')
+    (box / 'app/notes.md').write_text('not: valid: python (\n')
+    (box / 'app/link.py').symlink_to('../g.py')
+    (box / 'app/[id].py').write_text('def keep(x):\n    if x < 0:\n        return 0\n    return x\n')
+    (box / 'app/i.py').write_text('X = 1\n')
     (box / 'app/test_g.py').write_text('from g import new\nif not new:\n    raise SystemExit(1)\nassert new([1, 2]) == [2]\ntry:\n    new([])\nexcept ValueError:\n    pass\nelse:\n    raise SystemExit(1)\n')
     sh('git rm -q app/gone.py; git add app; git commit -qm after', box)
     out = orch(box, 'guards', before, '--run', 'cd app && python3 -B test_g.py', rc=1)
-    has(out, 'KILLED   app/g.py: line 8: guard off: é == "é" and ( not xs)', 'SURVIVED app/g.py: line 11: guard off: len(xs) > 3', 'KILLED   app/g.py: line 15: filter off: x > 1', '2 of 3 killed')
+    has(out, 'KILLED   app/g.py: line 8: guard off: é == "é" and ( not xs)', 'SURVIVED app/g.py: line 11: guard off: len(xs) > 3', 'KILLED   app/g.py: line 15: filter off: x > 1', 'SURVIVED app/[id].py: line 2: guard off: x < 0', '2 of 4 killed')
+    # glob pathspec does not pull hunks from app/i.py into app/[id].py, and diff.relative=true from a subdir still finds files
+    mid = sh('git rev-parse HEAD', box).strip()
+    (box / 'app/[id].py').write_text('def keep(x):\n    if x < 0:\n        return 0\n    return x + 1\n')
+    (box / 'app/i.py').write_text('X = 1\nY = 2\n')
+    sh('git add app; git commit -qm glob', box)
+    has(orch(box, 'guards', mid, '--run', 'true'), 'adds no guard or filter')
+    sh('git config diff.relative true', box)
+    has(orch(box / 'app', 'guards', before, '--run', 'cd app && python3 -B test_g.py', rc=1), '2 of 4 killed')
+    sh(f'{sys.executable} -c "import sys; sys.path.insert(0, {str(ORCH.parent)!r}); import orch; '
+       f'assert \'app/g.py\' in orch.names({f"{before}..HEAD"!r}); '
+       f'assert \'b/app/g.py\' in orch.git_diff(\'-U0\', {f"{before}..HEAD"!r}, \'--\', \':(top,literal)app/g.py\')"', box / 'app')
+    sh('git config --unset diff.relative', box)
+    # UTF-8 BOM, latin-1 coding cookie, and .gitattributes eol=crlf filters
+    enc_base = sh('git rev-parse HEAD', box).strip()
+    (box / '.gitattributes').write_text('*.py text eol=crlf\n')
+    (box / 'app/bom.py').write_bytes(b'\xef\xbb\xbfif False:\n    raise SystemExit(1)\n')
+    (box / 'app/lat.py').write_bytes(b'# -*- coding: latin-1 -*-\ndef f(x):\n    if x == "caf\xe9" and x:\n        return 0\n    return 1\n')
+    sh('git add .gitattributes app/bom.py app/lat.py; git commit -qm enc', box)
+    enc_out = orch(box, 'guards', enc_base, '--run', 'python3 -c "import sys; sys.path.insert(0, \'app\'); import bom, lat; assert lat.f(\'ok\') == 1"', rc=1)
+    has(enc_out, 'SURVIVED app/bom.py: line 1: guard off: False', 'SURVIVED app/lat.py: line 3: guard off: x == "café" and x', '0 of 2 killed')
+    # Smudge filter sees command_env() (PYTHONDONTWRITEBYTECODE=1, caller PATH/VIRTUAL_ENV), and a failing required filter exits cleanly
+    (box / '.gitattributes').write_text('*.py filter=envsmudge\n')
+    sh("git config filter.envsmudge.clean cat; git config filter.envsmudge.smudge 'test \"${PYTHONDONTWRITEBYTECODE:-}\" = 1 && case \"${VIRTUAL_ENV:-}\" in */orch-*) exit 1;; esac && cat'; git config filter.envsmudge.required true", box)
+    sh('git add .gitattributes; git commit -qm envsmudge', box)
+    has(orch(box, 'guards', enc_base, '--run', 'true', rc=1), '0 of 2 killed')
+    sh('git config --remove-section filter.envsmudge', box)
+    (box / '.gitattributes').write_text('*.py filter=badsmudge\n')
+    sh('git config filter.badsmudge.clean cat; git config filter.badsmudge.smudge "echo boom >&2; exit 1"; git config filter.badsmudge.required true', box)
+    sh('git add .gitattributes; git commit -qm badsmudge', box)
+    bad_out = orch(box, 'guards', enc_base, '--run', 'true', rc=1)
+    has(bad_out, 'git cat-file --filters')
+    assert 'Traceback' not in bad_out and 'CalledProcessError' not in bad_out, bad_out
+    sh('git config --remove-section filter.badsmudge', box)
     (box / 'app/g.py').write_text('def f(:\n')
     sh('git commit -qam broken', box)
     has(orch(box, 'guards', before, '--run', 'true', rc=1), 'app/g.py: cannot read its guards')
@@ -1538,6 +1575,10 @@ with tempfile.TemporaryDirectory(prefix='test-orch-') as tmp:
     m = {'file': 'app/a.py', 'old': 'A = 1', 'new': 'A = 2'}
     check = ['--run', 'cd app && python3 -B test_a.py']
     has(mutate([m], *check), '1 of 1 killed')
+    # Relative mutation file resolved against caller's subdirectory before os.chdir(root)
+    (box / 'app/sub_muts.json').write_text(json.dumps([m]))
+    has(orch(box / 'app', 'mutate', 'sub_muts.json', *check), '1 of 1 killed')
+    (box / 'app/sub_muts.json').unlink()
     for path in (str(box / 'app/a.py'), '../' * 30 + str(box / 'app/a.py').lstrip('/'), 'linked/l.py'):
         has(mutate([m | {'file': path, 'old': 'L' if 'linked' in path else 'A = 1'}], *check, '--link', 'linked', rc=1), 'ERROR', 'inside the repo')
     assert sh('git status --porcelain', box) == '' and (box / 'linked/l.py').read_text() == 'L\n'

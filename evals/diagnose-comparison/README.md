@@ -129,10 +129,10 @@ Then check the grader against its known answers, and both datasets:
 
 ```bash
 mkdir "$root/home"
-cache=$(uv cache dir)
+cache=$(uv --no-config cache dir)
 (cd "$root/staged/controls/diagnose" &&
   HOME="$root/home" UV_CACHE_DIR="$cache" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-  uv run --offline --no-config --no-project python evals/tests/check_cases.py)
+  env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project python "$root/staged/controls/diagnose/evals/tests/check_cases.py")
 skillevaluator tier3 validate "$root/staged/current/diagnose" --strict
 skillevaluator tier3 validate "$root/staged/shorter/diagnose" --strict
 ```

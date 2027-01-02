@@ -14,7 +14,7 @@ A temporary HOME is **not a sandbox**: the code under test runs as you and can r
 Nothing stays running and nothing needs a login or a download. From the repo root of a clean checkout or a clean export:
 
 ```bash
-uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
 ```
 
 Needs `uv`, Python 3.11 or newer (also as `python3` in the interpreter's directory or a system one), Bash, Git 2.31 or newer, POSIX symlinks and a writable temporary directory outside the repo that allows running scripts (not mounted `noexec`).
@@ -34,7 +34,7 @@ copy=$(mktemp -d) &&
     if [ -n "$missing" ]; then printf 'ignored by git, but ./sync.sh installs them:\n%s\n' "$missing" >&2; false; fi
 ) || (exit 2) &&
 cd "$copy" &&
-uv run --offline --no-config --no-project --python '>=3.11' python -I .agents/skills/verify-dot-agents/verify.py
+env -u VIRTUAL_ENV -u CONDA_PREFIX uv run --offline --directory / --no-config --no-project --python '>=3.11' python -I "$PWD/.agents/skills/verify-dot-agents/verify.py"
 ```
 
 The loop leaves out files that you deleted but did not stage. If `tar` can't read a file, the block stops with its error before the helper starts. Every stop there is exit 2: nothing was tested. Keep the full path of `find`: a hook such as RTK's rewrites a plain `find` into one that ignores `-L`, and then the block misses ignored files. A `could not open directory` or `Permission denied` line from `git` means that the export is incomplete, even if the helper then runs.
@@ -114,7 +114,7 @@ if git cat-file -e "$trusted:.agents/skills/verify-dot-agents/verify.py" && mkdi
 then
   if docker run --rm --memory=4g --label review=1 --name "fr-verify-$$" --network none --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e TMPDIR=/out -v "$export:/w:ro" -v "$out:/out" -w / full-review-runner:py3.12 \
-    timeout -k 30 900 uv run --offline --no-config --no-project python -I /w/.agents/skills/verify-dot-agents/verify.py
+    timeout -k 30 900 uv run --offline --directory / --no-config --no-project python -I /w/.agents/skills/verify-dot-agents/verify.py
   then code=0; else code=$?; fi
   if [ "$code" -gt 2 ]; then echo "exit=$code NOT TESTED, the container failed: read nothing under $out"
   elif [ -z "$(find "$out" ! -type f ! -type d 2>&1)" ]; then echo "exit=$code evidence under $out"
@@ -127,6 +127,6 @@ Take the verdict only from the recipe's exit status, which the last line also pr
 
 The PR's code can write anything under `$out`, so `report.json` and the lines above the last one can be forged: use them to find a failure, never as proof of `works`. Read nothing there before the tamper check has passed: a link or other special entry could lead a read on the host to one of your files. `TAMPERED` also covers a directory that can't be read, which a merely broken PR can leave behind (then `LEFTOVER` lines name it). `works` says that the install behaved in this run, not that the code is harmless: read the diff too.
 
-To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --no-config --no-project python /w/scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
+To run the focused tests of the feature map, replace the last line of the `docker run` command with `timeout -k 30 900 uv run --offline --directory / --no-config --no-project python /w/scripts/test_sync.py <tests>`. `<tests>` is only the test names from the map, without its `env -i ...` prefix.
 
 The printed `/out/...` evidence path is the same path under `$out` on the host. The recipe leaves its `mktemp` directory in place, which also holds a copy of the PR's code: remove it when you are done.

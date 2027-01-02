@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --no-config --script
+#!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml"]
@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+import tokenize
 import tomllib
 from pathlib import Path
 
@@ -75,12 +76,12 @@ def git(*args, cwd=None):
 
 def git_diff(*args, moves='-M'):
     """A diff in the format diff_lines reads, whatever the user's git settings are."""
-    return git('diff', '--no-color', '--no-ext-diff', '--no-textconv', moves, '--src-prefix=a/', '--dst-prefix=b/', *args)
+    return git('-c', 'diff.relative=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', moves, '--src-prefix=a/', '--dst-prefix=b/', *args)
 
 
 def names(span):
     """The changed files, with both sides of a rename."""
-    return [f for f in git('diff', '--no-renames', '--name-only', '-z', span).split('\0') if f]
+    return [f for f in git('-c', 'diff.relative=false', 'diff', '--no-renames', '--name-only', '-z', span).split('\0') if f]
 
 
 def literal(paths):
@@ -900,21 +901,30 @@ def leaves(body):
 def added_guards(baseline):
     """A mutation for each condition on a line the range adds that leaves early (return, raise, continue, break, exit) or filters
     a comprehension: it still runs, but never leaves, or lets everything through."""
-    # ponytail: only these two forms, and only Python; other conditions, bounds and defaults go in mutate's list
+    # Only these two forms, and only Python; other conditions, bounds and defaults go in mutate's list.
     todo = []
     for f in names(f'{baseline}..HEAD'):
-        if not f.endswith('.py') or TEST.search(f) or run('git', 'cat-file', '-e', f'HEAD:{f}').returncode:
+        if not f.endswith('.py') or TEST.search(f):
             continue
-        code = subprocess.run(['git', 'show', f'HEAD:{f}'], capture_output=True, check=True).stdout
+        entry = git('ls-tree', '-z', 'HEAD', '--', f':(top,literal){f}').split('\0', 1)[0]
+        if not entry.startswith('100'):  # skip deleted files, symlinks (120000), and submodules (160000)
+            continue
+        r = subprocess.run(['git', 'cat-file', '--filters', f'HEAD:{f}'], capture_output=True, check=False, env=command_env())
+        if r.returncode:
+            sys.exit(f"git cat-file --filters HEAD:{f} failed: {r.stderr.decode(errors='replace').strip()[:600]}")
+        code = r.stdout
         added = set()
-        for start, count in re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', git_diff('-U0', f'{baseline}..HEAD', '--', f':/{f}', moves='--no-renames'), re.MULTILINE):
+        for start, count in re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))? @@', git_diff('-U0', f'{baseline}..HEAD', '--', f':(top,literal){f}', moves='--no-renames'), re.MULTILINE):
             added |= set(range(int(start), int(start) + int(count or 1)))
         try:
-            tree = ast.parse(code)
-        except (SyntaxError, ValueError) as e:
+            enc, _ = tokenize.detect_encoding(io.BytesIO(code).readline)
+            src = code.decode(enc)
+            utf8 = src.encode('utf-8')
+            tree = ast.parse(src)
+        except (SyntaxError, ValueError, LookupError) as e:
             sys.exit(f'{f}: cannot read its guards: {e}')
         starts = [0]
-        for line in code.splitlines(keepends=True):
+        for line in utf8.splitlines(keepends=True):
             starts.append(starts[-1] + len(line))
         for node in ast.walk(tree):
             tests = [(node.test, 'and False')] if isinstance(node, ast.If) and leaves(node.body) else [(x, 'or True') for x in node.ifs] if isinstance(node, ast.comprehension) else []
@@ -922,21 +932,29 @@ def added_guards(baseline):
                 if added.isdisjoint(range(x.lineno, x.end_lineno + 1)):
                     continue
                 a, b = starts[x.lineno - 1] + x.col_offset, starts[x.end_lineno - 1] + x.end_col_offset
-                text = ' '.join(code[a:b].decode(errors='replace').split())
+                text = ' '.join(utf8[a:b].decode('utf-8', errors='replace').split())
+                mutated_src = (utf8[:a] + b'((' + utf8[a:b] + b') ' + off.encode() + b')' + utf8[b:]).decode('utf-8')
+                ast.parse(mutated_src)
+                new_bytes = mutated_src.encode(enc)
                 todo.append({'file': f, 'old': code.decode(errors='surrogateescape'), 'what': f"line {x.lineno}: {'guard' if off == 'and False' else 'filter'} off: {text[:80]}",
-                             'new': (code[:a] + b'((' + code[a:b] + b') ' + off.encode() + b')' + code[b:]).decode(errors='surrogateescape')})
+                             'new': new_bytes.decode(errors='surrogateescape')})
     return sorted(todo, key=lambda m: (m['file'], int(m['what'].split()[1][:-1])))
 
 
 def mutate(a):
     root = git('rev-parse', '--show-toplevel')
+    mut_file = str(Path(a.file).resolve()) if a.cmd == 'mutate' else None
+    os.chdir(root)
     trees = [Path(x) for x in re.findall(r'^worktree (.+)$', git('worktree', 'list', '--porcelain'), re.MULTILINE)]
     if dirty := [p for s, p in changed(root) if not is_new_spec(s, p)]:
         print(f'WARNING: the copies are made from HEAD, without {len(dirty)} uncommitted files')
-    try:
-        todo = added_guards(a.baseline) if a.cmd == 'guards' else json.loads(read(a.file))
-    except ValueError as e:
-        sys.exit(f'{a.file} is not JSON: {e}')
+    if a.cmd == 'guards':
+        todo = added_guards(a.baseline)
+    else:
+        try:
+            todo = json.loads(read(mut_file))
+        except ValueError as e:
+            sys.exit(f'{a.file} is not JSON: {e}')
     if a.cmd == 'guards' and not todo:
         print(f'{a.baseline}..HEAD adds no guard or filter in a Python file')
         return 0

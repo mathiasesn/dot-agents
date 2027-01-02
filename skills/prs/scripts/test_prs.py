@@ -1,9 +1,12 @@
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import prs
@@ -142,4 +145,23 @@ assert claim(Args(), fake_gh) == 0
 assert any(a[0] == 'api' and a[1] == '-X' and a[2] == 'POST' for a in calls)
 assert is_claim(CLAIM_BODY, 'MEMBER') and is_claim(CLAIM_BODY, 'COLLABORATOR')
 assert not is_claim(CLAIM_BODY, 'NONE') and not is_claim(CLAIM_BODY, None) and not is_claim('hi', 'OWNER')
+
+# Exercise Z-suffix timestamp parsing under Python 3.9, where datetime.fromisoformat('...Z') fails.
+py39 = shutil.which('python3.9')
+if py39 and subprocess.run([py39, '-V'], capture_output=True, check=False).returncode:
+    py39 = None
+if not py39 and shutil.which('uv'):
+    uv_env = {k: v for k, v in os.environ.items() if k not in ('VIRTUAL_ENV', 'CONDA_PREFIX')}
+    py39 = subprocess.run(['uv', 'python', 'find', '--system', '--no-config', '--no-project', '3.9'], capture_output=True, text=True, check=False, env=uv_env).stdout.strip()
+if py39:
+    script_dir = str(Path(__file__).resolve().parent)
+    check_39 = (
+        "import sys; from datetime import datetime, timezone; "
+        f"sys.path.insert(0, {script_dir!r}); import prs; "
+        "assert prs.parse_iso('2026-11-17T10:00:00Z') == datetime(2026, 11, 17, 10, tzinfo=timezone.utc); "
+        f"assert prs.active_claimers({claims!r}, {reviews!r}, 'dev', datetime(2026, 11, 17, 12, tzinfo=timezone.utc)) == ['ann']"
+    )
+    r39 = subprocess.run([py39, '-I', '-B', '-c', check_39], capture_output=True, text=True, check=False)
+    assert r39.returncode == 0, f'Python 3.9 check failed: {r39.stderr}'
+
 print('ok')
